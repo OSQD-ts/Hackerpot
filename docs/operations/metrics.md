@@ -7,7 +7,7 @@ The Prometheus exposition, and the two series worth alerting on.
 ---
 
 `GET /metrics` on the [management API](management-api.md), authenticated like every endpoint but
-`/health`:
+`/health` and `/ready`:
 
 ```yaml
 scrape_configs:
@@ -41,8 +41,57 @@ scrape_configs:
 ```
 
 It is counted from published incidents like the management API's own `/metrics`, so both report the
-same numbers. Any path but `path` is a 404, and any method but `GET` and `HEAD` a 405. In the
-library, `new MetricsListener({ broker, engineCounters: () => engine.counters(), gauges })`.
+same numbers. Any path but `path`, `/health` and `/ready` is a 404, and any method but `GET` and
+`HEAD` a 405. In the library, `new MetricsListener({ broker, engineCounters: () => engine.counters(),
+gauges, readiness })`.
+
+## Probes without the management API
+
+The metrics listener also answers `GET /health` (`{ "status": "ok" }`) and `GET /ready`, the same
+readiness report the [management API](management-api.md#readiness) serves, from the same checks.
+A deployment that never enables the management API still gets a real readiness probe:
+
+```yaml
+livenessProbe:  { httpGet: { path: /health, port: 9502 } }
+readinessProbe: { httpGet: { path: /ready,  port: 9502 } }
+```
+
+They live here rather than on a `[server] health_port` of their own. Like the counters they carry
+nothing captured, so they can share the network this listener already sits on, and an exporter
+answering its own probes on its metrics port is the shape operators already expect. A separate port
+would be one more listener to bind, firewall and keep out of the public Service, for no information
+the metrics port does not already give away. There is one thing to know: `allowed_clients` applies
+to the probes too, so either list the address your probes come from or leave it empty and keep the
+port private by network policy, as the [Helm chart](../integration/kubernetes.md) does. If `path` is
+set to `/health` or `/ready`, the metrics win at that path, so no existing scrape target changes
+meaning.
+
+### Over TLS, with scraper certificates
+
+```toml
+[metrics]
+enabled = true
+host = "0.0.0.0"
+tls_cert = "/etc/hackerpot/tls/metrics.pem"
+tls_key = "/etc/hackerpot/tls/metrics.key"
+tls_ca = "/etc/hackerpot/tls/scrapers-ca.pem"
+client_auth = "require"              # "none" (default) | "optional" | "require"
+```
+
+```yaml
+scrape_configs:
+  - job_name: hackerpot
+    scheme: https
+    tls_config: { ca_file: ca.pem, cert_file: prometheus.pem, key_file: prometheus.key }
+    static_configs: [{ targets: ["honeypot:9502"] }]
+```
+
+The same keys as [the management API](management-api.md#tls-and-client-certificates). This listener
+takes no API key, so under `require` a certificate verified against `tls_ca` is the scraper's only
+credential, checked before anything is answered; under `optional` a scraper without one is served
+and one whose certificate does not verify is disconnected unanswered, like a peer outside
+`allowed_clients`. Certificates are re-read on SIGHUP without re-binding. Bound beyond loopback
+without TLS the listener starts and warns. In the library, pass `tls: { cert, key, ca?, clientAuth? }`.
 
 ## What is exposed
 
@@ -62,6 +111,10 @@ library, `new MetricsListener({ broker, engineCounters: () => engine.counters(),
 | `hackerpot_bypassed_total{reason}` | counter | requests exempted from detection — `allowlist`, `service-token` or `ignored-path` (`ignorePaths`) — counted once, at the front end that decided it. Every reason is present from the first scrape |
 | `hackerpot_evaluation_duration_ms` | histogram | time spent evaluating a request, per evaluation (a request whose body is inspected is evaluated twice), bucketed at bothandlerjs's own bounds from 0.05 to 100 ms |
 | `hackerpot_stream_dropped_total` | counter | live-feed incidents dropped for viewers that stopped reading |
+| `hackerpot_management_refused_total{reason}` | counter | management API requests refused: `unauthenticated` (no or wrong key), `expired`, `forbidden` (a valid key outside its [scopes](management-api.md#scoped-keys)), `throttled` (the failed-auth backoff). Management API only; every reason is present from the first scrape |
+| `hackerpot_sink_sent_total{sink}` | counter | events a [SIEM sink](alert-sinks.md#the-bounds-every-siem-sink-holds) delivered (`splunk`, `kafka`, `otel`); present once any sink is configured |
+| `hackerpot_sink_dropped_total{sink,reason}` | counter | events a sink dropped: `queue_full` before sending (for `syslog`, the collector unavailable or not draining), `failed` after every retry |
+| `hackerpot_sink_queued{sink}` | gauge | events waiting in a sink's queue |
 | `hackerpot_active_blocks` | gauge | standalone: current blocklist size |
 | `hackerpot_tracked_ips` | gauge | standalone: addresses with an activity window |
 
@@ -105,9 +158,45 @@ is off. It is the guard's own report card.
 The [traffic audit](audit.md) raises both as anomalies too, with a baseline and a cooldown, which is
 often the better alert: a counter cannot tell you a number is *unusual*.
 
+A third is worth having once a SIEM sink is configured: **`hackerpot_sink_dropped_total`**, because
+a sink that drops rather than queues is only safe if the drops are watched.
+
+```yaml
+- alert: HackerpotSinkDropping
+  expr: sum by (sink, reason) (increase(hackerpot_sink_dropped_total[15m])) > 0
+```
+
+## Pushed over OTLP
+
+```toml
+[otel]
+endpoint = "http://otel-collector:4318"
+interval_ms = 60000
+```
+
+With `[otel]` enabled the same series are pushed to `<endpoint>/v1/metrics` every `interval_ms`, as
+OTLP/HTTP JSON, with no OpenTelemetry SDK involved. They are not counted twice: the exporter renders
+the Prometheus exposition this page describes and re-shapes it, so a series means the same thing
+whichever way it is collected.
+
+| Prometheus | OTLP |
+| --- | --- |
+| counter | `sum`, monotonic, cumulative (temporality 2), `startTimeUnixNano` the process start |
+| gauge | `gauge` |
+| histogram | explicit-bucket `histogram`, cumulative; Prometheus's cumulative bucket counts are turned back into per-bucket counts, and `+Inf` becomes the last bucket |
+| labels | data-point attributes |
+
+Metric names are kept as they are (`hackerpot_incidents_total`), so a dashboard written against the
+scrape reads the push too. The resource carries `service.name = "hackerpot"` and `service.version`,
+plus `resource_attributes`. A push still running when the next is due is skipped rather than
+doubled; a failed push is reported once per outage and not retried, since the next carries the same
+cumulative totals. Incidents themselves go to `/v1/logs`; see
+[alert sinks](alert-sinks.md#opentelemetry).
+
 ## Related
 
 - [The audit](audit.md) — anomalies rather than counts
+- [Alert sinks](alert-sinks.md#opentelemetry) — incidents over OTLP, and the sinks whose drops are counted here
 - [Management API](management-api.md) — the other place `/metrics` lives
 - [Edge bans](edge-bans.md) — turning `verdict` lines into firewall bans
 - [The proof guard](../concepts/the-guard.md) — what `downgrades_total` counts

@@ -1,4 +1,6 @@
+import https from "node:https";
 import WebSocket from "ws";
+import { MIN_TLS_VERSION } from "../internal/tls.js";
 import type { HoneypotEngine } from "../core.js";
 import type { IncidentBroker } from "../management/broker.js";
 import { renderMetrics } from "../management/metrics.js";
@@ -11,6 +13,8 @@ import type { EvaluationResult, Notice } from "../core.js";
 import type { RequestFacts } from "../detectors/types.js";
 import type { ResponsePolicy } from "../policy/index.js";
 import { upgradeHit } from "../detectors/legacy.js";
+import type { SensorSummary } from "../sensor.js";
+import type { FleetReport } from "./merged.js";
 
 /**
  * Where a dashboard reads from.
@@ -55,6 +59,14 @@ export interface DashboardSource {
    * engine, so a management API has none to serve.
    */
   notices?(): readonly Notice[];
+  /**
+   * What the sensor behind this source says about itself (`GET /sensor`): identity, version,
+   * uptime, config hash. Resolves `undefined` for a sensor too old to have the route. Present for
+   * a management API source; the Fleet screen exists only where a source can answer this.
+   */
+  sensor?(): Promise<SensorSummary | undefined>;
+  /** Every sensor behind a merged source, with its status and any drift. See `mergedSource`. */
+  fleet?(): Promise<FleetReport>;
   /** Releases connections the source opened. */
   close?(): Promise<void>;
 }
@@ -135,6 +147,60 @@ export interface ManagementApiSourceOptions {
   timeoutMs?: number;
   /** Called when the live connection drops or a reconnect fails. */
   onError?: (error: unknown) => void;
+  /**
+   * For an `https` URL: a CA bundle to verify the management API's certificate against, and a
+   * client certificate and key for one that asks for them (`client_auth`). PEM contents.
+   * Unset: Node's bundled roots and no client certificate, through the global `fetch`.
+   */
+  tls?: { ca?: string | Buffer; cert?: string | Buffer; key?: string | Buffer };
+}
+
+/**
+ * Most bytes one REST answer may carry when read through the TLS client below. The global
+ * `fetch` streams; this path buffers, so it needs a ceiling of its own. The largest answer is
+ * an incident listing at the dashboard's window, well under this.
+ */
+const MAX_TLS_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A `fetch`-shaped GET over `node:https` with a CA and client certificate of our choosing.
+ *
+ * The global `fetch` cannot be handed either without a dependency on undici's dispatcher, and
+ * this project takes no new runtime dependencies for one client. So with TLS options set the
+ * source makes its requests here instead, and returns a standard `Response`, so nothing past
+ * this function knows which path a request took.
+ */
+function tlsGet(url: string, agent: https.Agent, headers: Record<string, string>, timeoutMs: number): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = https.get(url, { agent, headers }, (response) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_TLS_RESPONSE_BYTES) {
+          request.destroy(new Error(`management API answer for ${new URL(url).pathname} exceeded ${MAX_TLS_RESPONSE_BYTES} bytes`));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on("end", () => {
+        clearTimeout(deadline);
+        // `Response` refuses a status outside 200–599 and a body on 204/304; neither is an
+        // answer the management API gives, so both read as a failed source.
+        const status = response.statusCode !== undefined && response.statusCode >= 200 && response.statusCode <= 599 ? response.statusCode : 502;
+        resolve(new Response(status === 204 || status === 304 || size === 0 ? null : Buffer.concat(chunks), { status }));
+      });
+      response.on("error", reject);
+    });
+    // A deadline on the whole exchange, as `AbortSignal.timeout` gives the fetch path: a
+    // socket timeout alone would let a server trickling one byte at a time hold it forever.
+    const deadline = setTimeout(() => request.destroy(new Error(`management API did not answer within ${timeoutMs} ms`)), timeoutMs);
+    deadline.unref();
+    request.on("error", (error) => {
+      clearTimeout(deadline);
+      reject(error);
+    });
+  });
 }
 
 /** Longest a live connection waits before trying again, however many attempts have failed. */
@@ -151,7 +217,14 @@ const MAX_RECONNECT_MS = 30_000;
 export function managementApiSource(options: ManagementApiSourceOptions): DashboardSource {
   const base = new URL(options.url);
   if (base.protocol !== "http:" && base.protocol !== "https:") throw new Error(`management API URL must be http or https: ${options.url}`);
-  if (options.apiKey === "") throw new Error("management API source needs an API key");
+  // A client certificate can stand in for the key against a management API in
+  // client_cert_auth_only mode; with neither there is nothing to authenticate with.
+  if (options.apiKey === "" && options.tls?.cert === undefined) throw new Error("management API source needs an API key or a client certificate");
+  if (options.tls !== undefined && base.protocol !== "https:") throw new Error(`management API TLS options need an https URL: ${options.url}`);
+  const tlsOptions = options.tls ? { ...options.tls, minVersion: MIN_TLS_VERSION } : undefined;
+  // One agent for every REST request, so connections are reused rather than re-handshaken.
+  const agent = tlsOptions ? new https.Agent({ ...tlsOptions, keepAlive: true }) : undefined;
+  const authHeaders: Record<string, string> = options.apiKey !== "" ? { authorization: `Bearer ${options.apiKey}` } : {};
   const root = base.href.replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? 10_000;
   const listeners = new Set<(incident: Incident) => void>();
@@ -161,8 +234,9 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
   let closed = false;
 
   async function get(path: string, accept = "application/json"): Promise<Response> {
+    if (agent) return tlsGet(`${root}${path}`, agent, { ...authHeaders, accept }, timeoutMs);
     const response = await fetch(`${root}${path}`, {
-      headers: { authorization: `Bearer ${options.apiKey}`, accept },
+      headers: { ...authHeaders, accept },
       signal: AbortSignal.timeout(timeoutMs),
     });
     return response;
@@ -184,7 +258,7 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
   function connect(): void {
     if (closed || socket !== undefined || listeners.size === 0) return;
     const wsUrl = `${root.replace(/^http/, "ws")}/stream`;
-    const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${options.apiKey}` }, handshakeTimeout: timeoutMs });
+    const ws = new WebSocket(wsUrl, { headers: authHeaders, handshakeTimeout: timeoutMs, ...(tlsOptions ?? {}) });
     socket = ws;
     ws.on("open", () => {
       attempts = 0;
@@ -244,6 +318,8 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
         ? (await json<{ actors: ActorGroup[] }>("/actors")).actors
         : [(await json<{ actor?: ActorGroup }>(`/actors/${encodeURIComponent(fingerprint)}`, {})).actor].filter((a): a is ActorGroup => a !== undefined),
     ioc: async (minScore) => (await json<{ indicators: IocEntry[] }>(`/ioc?min_score=${minScore}`)).indicators,
+    // 404 is a sensor older than the route, which is a fact about its version, not a failure.
+    sensor: async () => (await json<{ sensor?: SensorSummary }>("/sensor", {})).sensor,
     metrics: async () => {
       const response = await get("/metrics", "text/plain");
       if (!response.ok) {
@@ -264,6 +340,7 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
       closed = true;
       listeners.clear();
       disconnect();
+      agent?.destroy();
     },
   };
 }

@@ -14,7 +14,15 @@ import { createDashboardHandler } from "@osqd/hackerpot";
 
 const dashboard = createDashboardHandler(server.engine, {
   basePath: "/_hackerpot",
-  auth: { authorize: (req) => sessionFrom(req)?.role === "admin" },
+  // Your admin session decides who gets in and with which dashboard role.
+  auth: {
+    authorize: (req) => {
+      const session = sessionFrom(req);
+      if (session === undefined) return false;
+      return { name: session.email, role: session.isAdmin ? "admin" : "viewer" };
+    },
+  },
+  onAccess: (event) => auditLog.write(event), // sign-ins, refusals, refused controls
 });
 admin.use("/_hackerpot", (req, res) => dashboard(req, res));
 ```
@@ -100,6 +108,23 @@ A handler with `auth` answers the element's background fetch with `401`, and a b
 raise the browser's sign-in prompt. Either sign in once by opening the handler's own URL (the browser
 then sends those credentials with the element's requests), put the host page behind the same credential
 as the demo does, or use an `authorize` check that reads the session the page already has.
+
+## Roles inside your admin page
+
+An `authorize` hook that returns `{ name, role }` gives each person of your admin application a
+[dashboard role](dashboard.md#roles): `viewer` reads, `analyst` may also try a request and preview a
+policy, `admin` may also replace it. The role narrows the handler's `controls` on the server, and the
+element hides what the role does not include. A bare `true` or name is an `admin`, as it always was.
+The `name` is what a policy change is attributed to, and what `onAccess` reports.
+
+The handler's own [single sign-on](single-sign-on.md) works mounted too: the redirect URI is
+`https://admin.example.com/_hackerpot/auth/callback`, and a person signs in by opening
+`/_hackerpot/auth/login` once (the element's background fetch cannot follow a redirect to the
+provider). The session cookie is then sent with the element's requests, and its writes carry the
+CSRF token from the bootstrap the element fetched. Inside an admin application that already has its
+sessions, `authorize` reading them is usually the shorter path. Behind a forward-auth proxy, the
+handler's [`forwardAuth`](single-sign-on.md#forward-auth-behind-a-proxy-that-signs-people-in) reads
+the same headers your application already trusts.
 
 ---
 
@@ -421,5 +446,6 @@ which of these it was:
 ## Related
 
 - [The dashboard](dashboard.md): every option, the security model, and what each screen shows
+- [Single sign-on](single-sign-on.md): OpenID Connect, forward auth, and roles from your identity provider
 - [Operations](index.md): where incidents go
 - [Try it locally](../testing/try-it.md): `npm run demo:embedded` beside the other demos

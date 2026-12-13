@@ -48,6 +48,7 @@ ESM and CommonJS, with declarations. Node 20 or later.
 | `trustProxy` | `false` | shorthand for `proxy: { trustProxy }`; see [the client IP](../integration/client-ip.md) |
 | `proxy` | — | `{ trustProxy, trustedProxies, hops, header }`; see [the client IP](../integration/client-ip.md) |
 | `ignorePaths` | `[]` | paths skipped entirely: a string ending in `/` is a prefix, any other string exact, a RegExp tested as written |
+| `sensor` | — | `{ id, site?, tags? }` stamped on every incident; see [running many sensors](../operations/fleet.md) |
 | `onHit` | — | every recorded incident |
 | `onError` | — | every absorbed failure, with `{ source }`: a detector id, `store`, `onHit`, `enricher`, `middleware`, `blocklist`, `subscriber`, `onShadow` |
 | `activityWindowMs` | `60000` | |
@@ -146,31 +147,65 @@ See [response actions](../responses/actions.md).
 
 | Export | |
 | --- | --- |
-| `MemoryStore`, `FileStore`, `RedisStore`, `ElasticStore`, `CompositeStore` | |
+| `MemoryStore`, `FileStore`, `RedisStore`, `ElasticStore`, `CompositeStore` | `RedisStore`, `ElasticStore` and `CompositeStore` implement the optional `HitStore.ping()` the readiness probe calls |
+| `ECS_INDEX_MAPPINGS`, `ecsIndexTemplate(index)`, `ElasticSchema` | the ECS layout `ElasticStore` writes with `schema: "ecs"`; see [stores](../operations/stores.md#ecs-documents) |
 | `RotatingJsonlWriter`, `ScoreLedger` | the file store's writer and score checkpoint |
 | `queryHits`, `applyQuery`, `matchesQuery`, `takeLatest` | the shared `HitQuery` semantics |
 | `MemoryBlocklist`, `RedisBlocklist`, `CompositeBlocklist` | |
 | `EnforcingBlocklist`, `commandEnforcer`, `webhookEnforcer` | firewall enforcement |
+| `RecordCipher`, `parseFileKey`, `fileKeyId`, `ENCRYPTED_LINE_PREFIX`, `RecordCipherOptions` | the file store's per-line AES-256-GCM |
+| `RetentionSweep`, `DEFAULT_SWEEP_INTERVAL_MS`, `MAX_SUBJECT_EXPORT` | retention sweeps; the file store's export cap |
+| `SubjectExport`, `SubjectErasure` | what a store's optional `exportSubject` / `eraseSubject` return |
+
+## Privacy
+
+| Export | |
+| --- | --- |
+| `Pseudonymizer`, `PseudonymizerOptions` | keyed tokens for addresses: `pseudonym(ip)`, `hit(hit)`, `text(s)`, `keyId` |
+| `PseudonymizingStore` | wraps a store so it writes tokens and reads by them; `reveal(token)`, `inner` |
+| `SubjectRequests`, `SubjectError` | access and erasure across a store and in-memory state; `export(ip, { by })`, `erase(ip, { by })` |
+| `PrivacyActionEvent`, `SubjectExportReport`, `SubjectErasureReport`, `Forgetter`, `SubjectRequestsOptions` | |
+| `pseudonymizingSink(sink, pseudonymizer)` | a notification sink that receives tokens |
+| `checkSharedKeyId(redis, prefix, keyId)` | warns when replicas sharing a Redis use different keys |
+| `canonicalAddress`, `isPseudonym`, `PSEUDONYM_PREFIX`, `MIN_PSEUDONYM_KEY_LENGTH`, `MAX_REVEALABLE` | |
+
+See [privacy and data governance](../operations/privacy.md). `engine.forgetAddress(ip)` clears one
+address from the engine's memory (the blocklist excepted).
 
 ## Operations
 
 | Export | |
 | --- | --- |
-| `ManagementServer` | REST, WebSocket, webhooks; `listen()`, `publish(hit)`, `announce(anomaly)`, `broker`, `close()` |
+| `ManagementServer` | REST, WebSocket, webhooks; `listen()`, `publish(hit)`, `announce(anomaly)`, `forwardOperatorEntry(entry)`, `setKeys(apiKeys, keys)`, `routes`, `refusals`, `broker`, `readiness`, `close()`; over TLS, `secure` and `reloadTls({ cert, key, ca? })`. See [TLS](../operations/management-api.md#tls-and-client-certificates) |
+| `ADMIN_ROUTES`, `PrivacyRequestHandler` | the routes limited to administrators; what the privacy routes call |
 | `IncidentBroker` | publish and subscribe for incidents |
-| `MetricsListener` | serves only `/metrics`, counted from a broker; `listen()`, `text()`, `close()`. See [metrics](../operations/metrics.md#a-listener-for-metrics-only) |
+| `MetricsListener` | serves `/metrics`, counted from a broker, and the `/health` and `/ready` probes; `listen()`, `text()`, `readiness`, `close()`; over TLS, `secure` and `reloadTls()`. See [metrics](../operations/metrics.md#a-listener-for-metrics-only) |
+| `Readiness`, `storeReadinessCheck`, `readinessStatus`, `STORE_CHECK_CACHE_MS` | what `/ready` reports: `new Readiness().add({ name, check, cacheMs })`, `shutdown()`, `report()`. Pass one as `readiness` to `ManagementServer` and `MetricsListener` so both agree. See [readiness](../operations/management-api.md#readiness) |
 | `WebhookDispatcher` | webhook delivery on its own |
 | `listIncidents`, `getIncident`, `computeStats`, `computeIoc`, `computeSessions`, `computeActors` | the functions behind the endpoints |
 | `IncidentCounters`, `renderMetrics` | Prometheus |
 | `extractApiKey`, `isAuthorized` | management authentication |
+| `KeyRing`, `MANAGEMENT_SCOPES`, `hasScope` | [scoped keys](../operations/management-api.md#scoped-keys): constant-time lookup by digest, expiry |
+| `RouteScopes`, `DEFAULT_ROUTE_SCOPES` | the route-to-scope table; unmapped routes need `admin` |
+| `FileOperatorLog`, `verifyOperatorLog`, `rotatedOperatorLogs`, `hashOperatorEntry`, `formatOperatorEntry`, `AuthFailureRecorder`, `NO_OPERATOR_LOG`, `GENESIS_HASH`, `MAX_OPLOG_QUERY`, `MAX_OPLOG_DETAIL_BYTES` | the [operator log](../operations/operator-log.md); `OperatorLog` is the interface to record through |
 | `redactIncident`, `isSecretHeader`, `REDACTED` | |
-| `renderAlert`, `renderAnomaly`, `escapeSlack`, `escapeDiscord` | Slack and Discord |
-| `SyslogSink`, `truncateBytes` | syslog |
+| `renderAlert`, `renderAnomaly`, `renderOperatorEntry`, `escapeSlack`, `escapeDiscord` | Slack and Discord |
+| `SyslogSink`, `truncateBytes` | syslog over UDP, TCP or TLS; `setTls()` replaces the certificates for the next connection |
 | `cefFormat`, `syslogLine` | CEF and RFC 3164 |
+| `ecsDocument`, `ecsFormat`, `leefFormat`, `ocsfEvent`, `ocsfFormat`, `hitFromEcs`, `ECS_VERSION`, `OCSF_VERSION`, `SiemFormatOptions`, `SiemRecordFormat` | ECS, LEEF 2.0 and OCSF; see [field mappings](field-mappings.md) |
+| `SplunkHecSink`, `KafkaSink`, `KafkaClientMissingError`, `OtlpExporter`, `SinkStats`, `SinkCounters` | the SIEM sinks; see [alert sinks](../operations/alert-sinks.md#splunk-http-event-collector) |
 | `formatTextLine`, `formatValue` | the injection-safe text log |
 | `TrafficAudit`, `DEFAULT_AUDIT_CHECKS` | |
+| `sensorStamp`, `defaultSensorId`, `SensorStatus`, `configHash`, `canonicalConfig`, `describeSensor` | sensor identity, the `/sensor` summary and the config hash. See [running many sensors](../operations/fleet.md) |
 | `fetchIocFeed`, `applyIocEntries`, `parseIps` | threat-intel ingest |
-| `Incident`, `ManagementConfig`, `WebhookConfig`, `StatsSummary`, `IocEntry`, `AttackSession`, `ActorGroup`, `TrafficAnomaly`, `AuditCheck`, … | |
+| `ManagementTlsOptions`, `ListenerTlsOptions`, `ClientAuthMode`, `SyslogTlsOptions` | TLS for the management API, the metrics listener and syslog |
+| `collectObservations`, `resolveIntelExportOptions` | this sensor's observations per address, from hits, and the export settings with defaults. See [intel export](../operations/intel-export.md) |
+| `buildStixBundle`, `buildStixObjects`, `stixConfidence`, `TLP_MARKING_IDS` | STIX 2.1, pure |
+| `buildMispEvent`, `buildMispFeed` | a MISP event and a static MISP feed, pure |
+| `DETECTOR_ATTACK_TECHNIQUES` | which ATT&CK technique each detector evidences |
+| `handleTaxii`, `TAXII_MEDIA_TYPE`, `STIX_MEDIA_TYPE`, `TAXII_MAX_LIMIT`, `INTEL_EXPORT_SCOPE` | the read-only TAXII 2.1 server, for a listener of your own |
+| `DEFAULT_INDICATOR_TTL_SECONDS`, `DEFAULT_TO_IDS_SCORE`, `MAX_INDICATOR_TTL_SECONDS`, `MAX_EXPORT_SOURCES`, `TLP_LEVELS` | export defaults and ceilings |
+| `Incident`, `ManagementConfig`, `ManagementKey`, `ManagementScope`, `OperatorLog`, `OperatorLogEntry`, `WebhookConfig`, `StatsSummary`, `IocEntry`, `AttackSession`, `ActorGroup`, `TrafficAnomaly`, `AuditCheck`, … | |
 
 See [operations](../operations/index.md).
 
@@ -181,12 +216,15 @@ See [operations](../operations/index.md).
 | `startDashboard(source, options?)` | on a listener of its own; resolves to `{ url, port, host, clients, close() }` |
 | `createDashboardHandler(source, options)` | a request handler to mount; `auth` required |
 | `engineSource`, `managementServerSource`, `brokerSource`, `storeSource`, `managementApiSource`, `toDashboardSource` | where it reads from |
+| `mergedSource({ sources, timeoutMs?, maxConcurrency? })` | several sources read as one, with a `fleet()` report; see [several sensors at once](../operations/dashboard.md#several-sensors-at-once) |
 | `DashboardConfigError` | thrown for a refused configuration (no auth on a public bind) |
 | `maskIp` | |
 | `renderDashboardPage`, `DASHBOARD_CSS`, `DASHBOARD_MARKUP` | the page itself |
 | `DashboardOptions`, `DashboardAuth`, `DashboardRefusal`, `DashboardSections`, `DashboardRedaction`, `DashboardSource`, … | |
+| `DashboardOidcOptions`, `DashboardForwardAuthOptions`, `DashboardRole`, `DashboardRoleMap`, `DashboardAuthorizeAnswer` | [single sign-on](../operations/single-sign-on.md), forward auth and [roles](../operations/dashboard.md#roles) |
+| `DashboardAccessEvent`, `DashboardIdentity`, `dashboardAccessLine(event)` | what `onAccess` reports, and the flat log line the service writes for it |
 
-See [the dashboard](../operations/dashboard.md) and [embedding](../operations/embedding.md).
+See [the dashboard](../operations/dashboard.md), [single sign-on](../operations/single-sign-on.md) and [embedding](../operations/embedding.md).
 
 ## Protocol honeypots
 
@@ -209,6 +247,8 @@ See [protocols](../protocols/index.md).
 | `applyEnvOverrides` | |
 | `buildHoneypotConfig`, `buildDetectors`, `buildResponseActions`, `buildPolicy`, `buildAudit`, `buildDashboardOptions`, `buildDashboardSource` | |
 | `configuredDecoys(config)`, `policyNotices(config)` | the decoys a config serves; what in `[policy]` decides nothing |
+| `createStore`, `createBlocklist`, `createManagementServer`, `createOperatorLog`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | |
+| `buildPseudonymizer(config)`, `fileEncryption(config)`, `parseDuration`, `StoreHooks`, `PrivacyConfig` | `[privacy]`, the file store's keys, retention durations |
 | `createStore`, `createBlocklist`, `createManagementServer`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | |
 | `planReload` | |
 | `ConfigError`, `Section`, `toRegExp` | the reader |

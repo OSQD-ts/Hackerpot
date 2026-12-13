@@ -1,0 +1,28 @@
+HackerPot {{ .Chart.AppVersion }} is deployed as {{ include "hackerpot.fullname" . }}.
+
+Honeypot (public): service/{{ include "hackerpot.fullname" . }} ({{ .Values.service.public.type }}), port {{ .Values.honeypot.http.servicePort }}
+{{- if or .Values.metrics.enabled .Values.management.enabled .Values.dashboard.enabled }}
+Operator (internal ClusterIP only): service/{{ include "hackerpot.fullname" . }}-internal
+{{- if .Values.metrics.enabled }}
+  metrics + probes  :{{ .Values.metrics.port }}  (/metrics, /health, /ready)
+{{- end }}
+{{- if .Values.management.enabled }}
+  management API    :{{ .Values.management.port }}
+{{- end }}
+{{- if .Values.dashboard.enabled }}
+  dashboard         :{{ .Values.dashboard.port }}
+    kubectl port-forward svc/{{ include "hackerpot.fullname" . }}-internal {{ .Values.dashboard.port }}
+{{- end }}
+{{- end }}
+
+Readiness: kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.internalFrom) (or .Values.metrics.enabled .Values.management.enabled .Values.dashboard.enabled) }}
+
+Note: networkPolicy.internalFrom is empty, so nothing in the cluster can reach the operator
+ports (probes from the kubelet still work). Add your Prometheus or dashboard namespace there.
+{{- end }}
+{{- if not (include "hackerpot.probePort" .) }}
+
+Note: neither metrics nor management is enabled, so the probes are TCP checks that cannot
+see a store outage. Set metrics.enabled=true for a real readiness probe.
+{{- end }}

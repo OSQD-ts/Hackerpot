@@ -65,6 +65,9 @@ export function isSecretHeader(name: string, extra: ReadonlySet<string> = NO_EXT
  * dashboard and the notification sinks must not disagree about what "masked" means.
  */
 export function maskIp(ip: string): string {
+  // A pseudonym is already as coarse as it is going to get, and reading "ph:K3F…" as IPv6
+  // groups would print nonsense.
+  if (ip.startsWith("ph:")) return ip;
   const v4 = /^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.\d+$/i.exec(ip);
   if (v4) return `${v4[1]}.${v4[2]}.${v4[3]}.0/24`;
   if (ip.includes(":")) {

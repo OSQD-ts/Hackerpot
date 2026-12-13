@@ -38,7 +38,7 @@ describe("hackerpot command line", () => {
   it("prints its version and usage", () => {
     expect(run(["--version"]).stdout).toMatch(/^hackerpot \d+\.\d+\.\d+/);
     const help = run(["--help"]).stdout;
-    for (const command of ["serve", "dashboard", "check", "config", "replay", "explain", "detectors", "robots"]) expect(help).toContain(`hackerpot ${command}`);
+    for (const command of ["serve", "dashboard", "check", "config", "replay", "explain", "detectors", "robots", "healthcheck"]) expect(help).toContain(`hackerpot ${command}`);
   }, 90_000);
 
   it("lists detectors and writes a robots.txt from the config", () => {

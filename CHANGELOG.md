@@ -8,6 +8,184 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Scoped, named, expiring management API keys.** `[[management.keys]]` takes a `name`, the secret as `key`
+  or as `key_sha256` (or from `MANAGEMENT_KEY_<NAME>`), `scopes` (`incidents:read`, `stats:read`,
+  `ioc:read`, `metrics:read`, `admin`) and an optional `expires`. A valid key outside its scopes is answered
+  `403`, distinct from the `401` for a wrong or expired key, and only the latter counts toward the
+  failed-auth backoff. Every key is held as a SHA-256 digest and compared in constant time against all of
+  them. Routes map to scopes through `ManagementServer.routes`; a route mapped to none needs `admin`.
+  `api_keys` keep working as full-access keys.
+- **Management keys reload on SIGHUP.** Revoking a key no longer needs a restart; the rest of `[management]`
+  still does. Expired keys are named at startup and on every reload that touches them.
+- **`hackerpot_management_refused_total{reason}`** counts refused management calls as `unauthenticated`,
+  `expired`, `forbidden` or `throttled`, each present from the first scrape.
+- **The operator log.** `[oplog] path` turns on an append-only JSONL record of startup, shutdown, every
+  SIGHUP reload with what it changed, policies applied from the dashboard, dashboard sign-ins and sign-outs,
+  access and erasure requests (naming the token when pseudonymising), and refused management keys, dashboard
+  sign-ins and controls (ten a minute in full, then a summary). Each entry carries the SHA-256 of the one
+  before it; `hackerpot oplog verify` finds an edited, inserted, removed or reordered entry. Rotated by size
+  (`max_bytes`, `keep`), forwarded to `[syslog]` (`syslog = true`) and to webhooks with `oplog = true`, and
+  readable at `GET /oplog` with the `admin` scope. `OperatorLog`, `FileOperatorLog` and `verifyOperatorLog`
+  are exported so other features can record through it.
+- **The dashboard signs people in through your identity provider.** `auth = "oidc"` (`auth: { oidc }`) runs
+  the OpenID Connect authorization code flow with PKCE, state and nonce, using `node:crypto` and `fetch`
+  only. It checks the ID token's signature against the provider's JWKS (RSA, RSA-PSS, ECDSA, Ed25519; never
+  `none` or an HMAC), along with its issuer, audience, authorized party, lifetime and nonce, and refetches
+  rotated keys at most once a minute. Sessions are kept on the server with idle and absolute timeouts and a
+  cap, behind an `HttpOnly`, `SameSite=Lax`, `__Host-` cookie, with a CSRF token on every write. Sign-out
+  ends the provider's session too when it offers an end-session endpoint. Works with authentik's
+  per-application issuer (trailing slash included), Keycloak, Okta and Entra ID; see [single
+  sign-on](docs/operations/single-sign-on.md).
+- **Forward auth behind authentik's proxy outpost, oauth2-proxy or Authelia.** `auth = "forward_auth"` reads
+  the user, email and groups from the headers a signing-in proxy sets (authentik's `X-authentik-*`,
+  pipe-separated groups, by default), only from `trusted_proxies`. A request from any other peer is refused
+  rather than admitted anonymously, and the headers are size-bounded.
+- **Roles: viewer, analyst, admin.** A role narrows `[dashboard.controls]` per person and is enforced on the
+  server for every control route. A viewer's `POST` to a control is a `403` naming the role. Roles are
+  mapped from the provider's groups (`role_claim`, dotted paths such as `realm_access.roles`; `[roles]`
+  tables; `default_role`, refuse by default). They can also be set on the Basic or token account with
+  `role`, or returned by an `authorize` hook as `{ name, role }`. The header shows who is signed in, their
+  role and a sign-out button.
+- **`onAccess`, an audit hook for the dashboard.** It reports sign-ins, sign-outs, refused sign-ins and
+  refused controls with the identity. The service logs each as a `dashboard-access` line, and
+  `dashboardAccessLine` gives embedders the same line.
+- **Syslog over TLS.** `[syslog] protocol = "tls"` ships incidents encrypted, framed by octet counting as
+  RFC 5425 requires, on port 6514 unless `port` says otherwise. `ca`, `cert` and `key` name PEM files (read
+  at startup, where an unreadable or mismatched one stops the service with the key named, and again on
+  SIGHUP), `servername` sets the name the collector's certificate must carry, and the floor is TLS 1.2. A
+  handshake that has not finished within 10 seconds is given up and its messages counted as dropped, like a
+  collector that is down. `reject_unauthorized = false` is accepted for a first test and marked `CERTIFICATE
+  NOT VERIFIED` on the startup line. Plain `tcp` keeps its newline framing.
+- **HTTPS and client certificates for the management API and the metrics listener.** `tls_cert` and
+  `tls_key` serve HTTPS (and `wss://` for the live feed); `client_auth = "optional" | "require"` asks for a
+  client certificate verified against `tls_ca`. A certificate is needed in addition to the API key;
+  `client_cert_auth_only = true` lets it replace the key. Certificates are re-read on SIGHUP and swapped in
+  without re-binding (`tls-reload`, or `tls-reload-failed` keeping the loaded one). Also
+  `MANAGEMENT_TLS_CERT`, `MANAGEMENT_TLS_KEY`, `MANAGEMENT_TLS_CA` and `MANAGEMENT_CLIENT_AUTH`.
+- **The dashboard reads an https management API.** `[dashboard] management_ca`, `management_cert` and
+  `management_key` (`--management-ca`, `--management-cert`, `--management-cert-key`;
+  `DASHBOARD_MANAGEMENT_CA`, `DASHBOARD_MANAGEMENT_CERT`, `DASHBOARD_MANAGEMENT_CERT_KEY`), and
+  `managementApiSource({ tls })` in code. `hackerpot dashboard` falls back to `https://` for a local
+  `[management]` that serves TLS.
+- **ECS, LEEF and OCSF.** `[syslog] format` takes `"leef"` (QRadar LEEF 2.0, `^` declared as the delimiter),
+  `"ecs"` (Elastic Common Schema 8.x) and `"ocsf"` (an OCSF 1.x Detection Finding), and `[logging] format`
+  takes `"ecs"`. Each escapes for its own format and clips every free-text field, and the two JSON formats
+  are clipped until the whole syslog line fits, so what arrives always parses; they need `max_bytes` of at
+  least 2048. `ecsDocument`, `ecsFormat`, `leefFormat`, `ocsfEvent` and `ocsfFormat` are exported. The
+  fields are mapped side by side, with CEF, in [field mappings](docs/reference/field-mappings.md).
+- **`[store.elastic] schema = "ecs"`.** Writes Elastic Common Schema documents and installs a matching index
+  template (`ECS_INDEX_MAPPINGS`, `ecsIndexTemplate`), so Kibana's security views read the index without an
+  ingest pipeline. Reads decode both layouts, so the dashboard works either way. The default stays
+  `"native"`.
+- **Splunk HTTP Event Collector, Kafka and OpenTelemetry sinks.** `[splunk]` posts batches to
+  `/services/collector/event` (token from `SPLUNK_HEC_TOKEN`); `[kafka]` produces to a topic through
+  `kafkajs`, an optional peer dependency the service names at startup if it is missing; `[otel]` exports
+  incidents as OTLP log records and the Prometheus metrics as OTLP metrics over HTTP/JSON, with no SDK, and
+  reads `OTEL_EXPORTER_OTLP_ENDPOINT`/`_HEADERS` as fallbacks that never switch it on. Each has a bounded
+  queue that drops new events past `max_queued`, retries a failing batch three times with backoff and then
+  drops it, applies the same redaction and `min_score` as syslog, and reports each outage once. All are off
+  by default.
+- **`hackerpot_sink_sent_total`, `hackerpot_sink_dropped_total{sink,reason}` and `hackerpot_sink_queued`.**
+  Every sink's deliveries and losses, syslog's included, on `/metrics` and in the OTLP push.
+- **Threat-intel export: STIX 2.1, TAXII 2.1 and MISP** (`[intel.export]`). This sensor's own observations,
+  per source address, as a STIX 2.1 bundle (an `indicator` valid until last seen plus
+  `indicator_ttl_seconds`, a `sighting` with first/last seen and count, `indicates` relationships to the
+  ATT&CK techniques a detector honestly evidences, TLP 2.0 marking, default TLP:AMBER), a MISP event
+  (`ip-src` attributes, `to_ids` only at or above `to_ids_score`, TLP and detector tags) and a static MISP
+  feed. Every id is a name-based UUID derived from `sensor_name`, so a re-export updates the same objects
+  instead of duplicating them. Only first-hand observations are published: addresses ingested from a feed
+  are never recorded as hits, so they never appear in an export. See [intel
+  export](docs/operations/intel-export.md).
+- **A read-only TAXII 2.1 server on the management API** (`[intel.export] taxii = true`, off by default):
+  discovery, one API root, the `hackerpot-indicators` collection, objects and manifest with `added_after`,
+  `limit` (at most 1000) and `next` paging, `match[type]`/`match[id]`, the `X-TAXII-Date-Added-*` headers,
+  406 on an unsupported `Accept` and 405 on any write. Same listener, keys and failed-auth limit as every
+  other route.
+- **`GET /misp/event.json`** on the management API: the MISP event, `?min_score=` to filter.
+- **`hackerpot export --format stix|misp|misp-feed [--min-score N] [--out <file|dir>]`**: the same documents
+  written from the configured store; `misp-feed` writes `manifest.json`, `<uuid>.json` and `hashes.csv` for
+  a MISP feed subscription.
+- **`collectObservations`, `buildStixBundle`, `buildMispEvent`, `buildMispFeed`, `handleTaxii` and
+  `DETECTOR_ATTACK_TECHNIQUES`** in the public API, for publishing from your own store or listener.
+- **A readiness probe that tells a load balancer when not to route here.** `GET /ready` on the management
+  API, and on the `[metrics]` listener for deployments without one, answers 200 or 503 with a status and,
+  per check, a name and pass or fail: config loaded, every enabled listener bound, the store reachable, and
+  not shutting down. It is unauthenticated like `/health` and says nothing else: no address, host or error
+  text. The store check is the new optional `HitStore.ping()` (Redis `PING`, a `HEAD` on the Elasticsearch
+  index; memory and file stores are always ready), cached for five seconds so a probe can never become load
+  on the store. On `SIGTERM` the probe turns 503 before any listener closes, so traffic drains first.
+  `/health` stays liveness only.
+- **`hackerpot healthcheck`, and the image uses it.** The container's `HEALTHCHECK` used to be a TCP
+  connect, which could not see a store outage or a shutdown. It now probes `/ready` on whichever of the
+  management API and the metrics listener is enabled, falling back to the same TCP connect when neither is,
+  with nothing in the image but Node and never a request to the honeypot listener itself. Exit 0 ready, 1
+  not.
+- **A Helm chart and plain Kubernetes manifests.** `deploy/helm/hackerpot` runs the service non-root on a
+  read-only root filesystem with every capability dropped and seccomp `RuntimeDefault`. The honeypot ports
+  and the operator ports (metrics, management, dashboard) go on separate Services, and a NetworkPolicy keeps
+  the operator ports unreachable from the public side. Liveness probes `/health`, readiness `/ready`. Config
+  and Secret checksums roll the pods. The chart refuses to render more than one replica without a shared
+  Redis, because each replica would otherwise judge an attacker on its fraction of the traffic and never
+  block it. `deploy/kubernetes/hackerpot.yaml` is the chart rendered with its defaults, for clusters without
+  Helm.
+- **Signed images, SBOMs and verifiable releases.** Every pushed image (release tags and `edge`) carries
+  BuildKit's SBOM and full (`mode=max`) provenance, is signed by digest with cosign keyless signing, and has
+  a signed CycloneDX SBOM attestation. Each GitHub release gets the npm package's CycloneDX SBOM, and the
+  publish workflow now refuses to release over a dependency whose registry signature does not verify. The
+  commands to check all of it are under "Verifying a release" in the Docker guide.
+- **Pseudonymised addresses at rest.** `[privacy] pseudonymize = true` replaces every source address the
+  file, Redis and Elasticsearch stores persist with a keyed token (`ph:` and 16 base32 characters of
+  HMAC-SHA256), the same token for the same address on every replica sharing the key. Detection, scoring,
+  the blocklist and the firewall keep working on real addresses in memory; score lookups key by the token.
+  `scope = ["stores", "sinks"]` sends tokens to syslog and webhooks too, and `keep_prefix_v4` /
+  `keep_prefix_v6` keep the network in clear. The IOC feed still lists real addresses for tokens this
+  process wrote, because its consumers are firewalls. `hackerpot privacy pseudonym <ip>` prints the token
+  for a known address. See [privacy](docs/operations/privacy.md), including what it does not cover.
+- **Retention by age in every store.** `retention = "30d"` in `[store.memory]`, `[store.redis]` (an atomic,
+  bounded sweep of the hit log; score keys expire within the period) and `[store.elastic]` (a bounded
+  `_delete_by_query`, or with `ilm = true` an ILM policy for your template). Sweeps never run on the request
+  path and log `kind: "retention"`.
+- **Access and erasure requests.** `GET` and `DELETE /privacy/subjects/:ip` on the management API (`admin`
+  scope), and `hackerpot privacy export|erase <ip>` offline, find one address in every configured store,
+  including rotated and compressed file archives, and either export or remove it with a per-store report.
+  Erasure also clears the running process's memory of the address; the blocklist is left alone. Each request
+  is logged as `kind: "privacy"` and recorded in the operator log, naming the token rather than the address
+  when pseudonymising. Stores of your own take part through the optional `HitStore.exportSubject` /
+  `eraseSubject`.
+- **Encryption at rest for the file store.** `[store.file] encrypt = true` seals each line with AES-256-GCM
+  (`HIT_LOG_KEY`, `key` or `key_file`); plain and encrypted lines can share a file, `old_keys` keeps retired
+  keys readable, and every reader decrypts transparently. `hackerpot store rekey` re-seals history under the
+  current key (or `--plain` decrypts it) and `hackerpot store decrypt <file>` reads a live file or archive.
+  The startup line says `encrypted` or `plain`.
+- **Sensor identity.** `[sensor] id`, `site` and `tags` (or `SENSOR_ID`, `SENSOR_SITE`, `SENSOR_TAGS`) are
+  stamped on every incident from every listener, and carried into the service log, stores, syslog (CEF
+  `dvchost`, `cs2` site, `cs3` tags; ECS `observer.name`, LEEF `devName`, OCSF `device.name`), the Splunk
+  and OTLP sinks, webhooks and Slack/Discord alerts. `/incidents` takes `?sensor=` and `?site=`.
+- **`GET /sensor`** on the management API (`stats:read`): identity, version, uptime, a secret-free config
+  hash, listeners, stores, counters and the last reload. The same summary is on the startup line and printed
+  by `hackerpot config` and `hackerpot check`.
+- **One dashboard over a fleet.** `[[dashboard.sources]]` or `hackerpot dashboard --source name=url` (keys
+  from `DASHBOARD_SOURCE_<NAME>_API_KEY`) read several management APIs as one, with per-source deadlines and
+  bounded concurrency. A sensor that is down is named rather than blanking the page. `mergedSource()` does
+  the same in code.
+- **The dashboard's Fleet screen.** Each sensor's status, version, uptime and config hash, with config drift
+  flagged within a site or tag and version skew called out. Incidents name their sensor, and the search box
+  takes `sensor:` and `site:`.
+
+### Changed
+
+- **`hackerpot config` redacts `key` and `key_sha256`** wherever they appear, as it already did `api_keys`.
+- **Existing dashboard authentication keeps every power it had.** Basic, token, `authorize` and `auth =
+  "none"` admit an `admin`, so every control the deployment granted still works with no change to the
+  config. Saving a filter now needs the analyst role or higher, which only matters once a viewer role is
+  configured.
+- **An operator listener bound beyond loopback without TLS now warns at startup.** The management API and
+  the metrics listener still start; the warning says the API key and the captured data cross the network in
+  the clear. The shipped compose stack, which binds the management API on its private network, prints it;
+  see the Docker page for the TLS variables that silence it.
+
 ## [0.4.0] - 2026-11-25
 
 ### Changed

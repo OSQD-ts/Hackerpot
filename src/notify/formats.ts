@@ -64,6 +64,20 @@ export function cefFormat(hit: HoneypotHit): string {
     externalId: hit.id,
     rt: String(Date.parse(hit.timestamp)),
   };
+  // The sensor that caught it, in CEF's own field for the reporting device, with the site and
+  // tags beside it. Last, so a stamp can only ever be what a byte cap truncates, never the
+  // fields above it.
+  if (hit.sensor !== undefined) {
+    ext["dvchost"] = hit.sensor.id;
+    if (hit.sensor.site !== undefined) {
+      ext["cs2Label"] = "site";
+      ext["cs2"] = hit.sensor.site;
+    }
+    if (hit.sensor.tags !== undefined && hit.sensor.tags.length > 0) {
+      ext["cs3Label"] = "sensorTags";
+      ext["cs3"] = hit.sensor.tags.join(",");
+    }
+  }
   const extStr = Object.entries(ext)
     .map(([k, v]) => `${k}=${cefEscapeExt(v)}`)
     .join(" ");

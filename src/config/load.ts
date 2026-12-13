@@ -83,7 +83,7 @@ const REDACTED = "«redacted»";
  * Config keys whose values are credentials. Matched on the key name alone, so a key
  * added later to any section is covered without anyone remembering to update a path.
  */
-const SECRET_KEYS = new Set(["apikey", "apikeys", "password", "secret", "token", "headers"]);
+const SECRET_KEYS = new Set(["apikey", "apikeys", "password", "secret", "token", "headers", "key", "keysha256", "clientsecret", "oldkeys"]);
 
 /**
  * Replaces the userinfo in a connection URL, keeping scheme, host, port and path so the

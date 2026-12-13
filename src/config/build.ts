@@ -37,6 +37,9 @@ import {
 import { TrafficAudit } from "../audit.js";
 import type { CrawlerRanges } from "../crawler-ranges.js";
 import { managementApiSource, type DashboardOptions, type DashboardSource } from "../dashboard/index.js";
+import { mergedSource } from "../dashboard/merged.js";
+import { sensorStamp, type SensorStamp } from "../sensor.js";
+import { dashboardSourceKeyEnv } from "./env.js";
 import type { DecoyPath, Detector, PortScanEvent, PortScanSentinelOptions } from "../detectors/index.js";
 import {
   blockAction,
@@ -58,8 +61,10 @@ import type { PresetThresholds } from "../policy/index.js";
 import type { ResponseAction } from "../actions/index.js";
 import type { ResponsePolicy, Rule } from "../policy/index.js";
 import { ManagementServer } from "../management/index.js";
+import { FileOperatorLog, type OperatorLogEntry } from "../oplog.js";
 import type { IncidentBroker } from "../management/broker.js";
 import type { EngineCounters, ManagementServerOptions } from "../management/index.js";
+import type { Readiness } from "../management/readiness.js";
 import { readFileSync } from "node:fs";
 import { CompositeBlocklist, MemoryBlocklist, RedisBlocklist, type Blocklist } from "../blocklist.js";
 import { EnforcingBlocklist, commandEnforcer, webhookEnforcer, type BlockEnforcer } from "../firewall.js";
@@ -72,7 +77,12 @@ import type { FtpHoneypotOptions } from "../protocols/ftp/index.js";
 import { TelnetHoneypot } from "../protocols/telnet/index.js";
 import type { TelnetHoneypotOptions } from "../protocols/telnet/index.js";
 import { SyslogSink } from "../notify/syslog.js";
-import type { SyslogSinkOptions } from "../notify/syslog.js";
+import type { SyslogSinkOptions, SyslogTlsOptions } from "../notify/syslog.js";
+import type { ListenerTlsOptions, ManagementTlsOptions } from "../management/index.js";
+import { readTlsFiles, type TlsMaterial } from "../internal/tls.js";
+import { SplunkHecSink, type SplunkHecSinkOptions } from "../notify/splunk.js";
+import { KafkaSink, type KafkaSinkOptions } from "../notify/kafka.js";
+import { OtlpExporter, type OtlpExporterOptions } from "../notify/otel.js";
 import { ConfigError, toRegExp } from "./reader.js";
 import { ActorLabels } from "../labels.js";
 import { MarkerCookie } from "../marker.js";
@@ -80,7 +90,27 @@ import type { ActorLabel } from "../labels.js";
 import { cachingResolver, nodeDnsResolver } from "../internal/dns.js";
 import { CompositeStore, ElasticStore, FileStore, MemoryStore, RedisStore } from "../stores/index.js";
 import type { HitStore, HoneypotConfig, HoneypotHit } from "../types.js";
-import type { ActorLabelConfig, HackerpotConfig, PolicyRuleConfig } from "./schema.js";
+import type { RetentionSweep } from "../stores/retention.js";
+import type { RecordCipherOptions } from "../stores/cipher.js";
+import { Pseudonymizer } from "../privacy/pseudonym.js";
+import { PseudonymizingStore } from "../privacy/store.js";
+import { dashboardForwardAuthOptions, dashboardOidcOptions } from "./schema.js";
+import { MAX_DASHBOARD_SOURCES, type ActorLabelConfig, type DashboardSourceConfig, type HackerpotConfig, type PolicyRuleConfig } from "./schema.js";
+
+const stamps = new WeakMap<object, Readonly<SensorStamp>>();
+
+/**
+ * The identity `[sensor]` describes, stamped on every hit the engine and the protocol listeners
+ * record. One frozen object per config, so every listener built from it shares the same stamp.
+ */
+export function buildSensorStamp(config: HackerpotConfig): Readonly<SensorStamp> {
+  let stamp = stamps.get(config.sensor);
+  if (stamp === undefined) {
+    stamp = sensorStamp(config.sensor);
+    stamps.set(config.sensor, stamp);
+  }
+  return stamp;
+}
 
 /**
  * Turns a validated config file into the live objects the engine runs on. Kept
@@ -333,12 +363,60 @@ export interface BuiltStore {
   redis?: Redis;
   /** Releases anything the store owns (currently the Redis connection). */
   close(): Promise<void>;
+  /** Present when `[privacy] pseudonymize` is on: the wrapper writing tokens, and its pseudonymiser. */
+  privacy?: { store: PseudonymizingStore; pseudonymizer: Pseudonymizer };
 }
 
-export function createStore(config: HackerpotConfig, onError?: (error: Error) => void): BuiltStore {
+/** What the stores report that is neither a hit nor an error. */
+export interface StoreHooks {
+  /** A retention sweep removed something. */
+  onSweep?: (sweep: RetentionSweep) => void;
+}
+
+/**
+ * The file store's encryption settings, with `key_file` read. Undefined when nothing is
+ * configured. A key file that cannot be read or holds no usable key is a config error: the
+ * alternative is a store that silently writes plain text, or refuses every write, at runtime.
+ */
+export function fileEncryption(config: HackerpotConfig): RecordCipherOptions | undefined {
+  const settings = config.store.file;
+  let key = settings.key;
+  if (key === "" && settings.keyFile !== "") {
+    try {
+      key = readFileSync(settings.keyFile, "utf8").trim();
+    } catch (err) {
+      throw new ConfigError(`[store.file] key_file "${settings.keyFile}" could not be read: ${(err as Error).message}`);
+    }
+    if (key === "") throw new ConfigError(`[store.file] key_file "${settings.keyFile}" is empty`);
+  }
+  if (settings.encrypt && key === "") throw new ConfigError("[store.file] encrypt is on but no key is set: set HIT_LOG_KEY, key or key_file (openssl rand -base64 32)");
+  // A key without `encrypt` is a decrypt-only key, like `old_keys`: it reads lines written
+  // while encryption was on, and nothing new is sealed.
+  const current = settings.encrypt ? key : "";
+  const old = [...settings.oldKeys, ...(!settings.encrypt && key !== "" ? [key] : [])];
+  if (current === "" && old.length === 0) return undefined;
+  const options: RecordCipherOptions = { oldKeys: old };
+  if (current !== "") options.key = current;
+  return options;
+}
+
+/** The pseudonymiser `[privacy]` describes, or undefined when pseudonymisation is off. */
+export function buildPseudonymizer(config: HackerpotConfig): Pseudonymizer | undefined {
+  const p = config.privacy;
+  if (!p.pseudonymize) return undefined;
+  if (p.key === "") throw new ConfigError("[privacy] pseudonymize is on but no key is set: set PRIVACY_KEY or [privacy] key");
+  return new Pseudonymizer({ key: p.key, keepPrefixV4: p.keepPrefixV4, keepPrefixV6: p.keepPrefixV6 });
+}
+
+export function createStore(config: HackerpotConfig, onError?: (error: Error) => void, hooks: StoreHooks = {}): BuiltStore {
   const backends: HitStore[] = [];
   const names: string[] = [];
   let redis: Redis | undefined;
+  /** Every backend with something to stop (a sweep timer), closed with the store. */
+  const closers: Array<{ close(): unknown }> = [];
+  // Both can refuse the config (a missing key), so they are resolved before any connection opens.
+  const pseudonymizer = buildPseudonymizer(config);
+  const encryption = config.store.file.enabled ? fileEncryption(config) : undefined;
 
   if (config.store.redis.enabled) {
     const settings = config.store.redis;
@@ -362,21 +440,36 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     });
     const options: ConstructorParameters<typeof RedisStore>[0] = { client: redis, keyPrefix: settings.keyPrefix, maxHits: settings.maxHits };
     if (settings.scoreTtlSeconds > 0) options.scoreTtlSeconds = settings.scoreTtlSeconds;
-    backends.push(new RedisStore(options));
-    names.push(`redis(${settings.url}${settings.scoreTtlSeconds > 0 ? `, ttl=${settings.scoreTtlSeconds}s` : ""})`);
+    if (settings.retentionSeconds > 0) {
+      options.retentionSeconds = settings.retentionSeconds;
+      if (hooks.onSweep) options.onSweep = hooks.onSweep;
+      if (onError) options.onError = onError;
+    }
+    const store = new RedisStore(options);
+    closers.push(store);
+    backends.push(store);
+    names.push(`redis(${settings.url}${settings.scoreTtlSeconds > 0 ? `, ttl=${settings.scoreTtlSeconds}s` : ""}${settings.retentionSeconds > 0 ? `, retention=${settings.retentionSeconds}s` : ""})`);
   }
   if (config.store.elastic.enabled) {
     const settings = config.store.elastic;
     const options: ConstructorParameters<typeof ElasticStore>[0] = { node: settings.node, index: settings.index, maxHits: settings.maxHits, refresh: settings.refresh };
     if (settings.timeoutMs > 0) options.timeoutMs = settings.timeoutMs;
+    if (settings.schema !== "native") options.schema = settings.schema;
     if (settings.apiKey) options.apiKey = settings.apiKey;
     if (settings.username) {
       options.username = settings.username;
       options.password = settings.password;
     }
     if (onError) options.onError = onError;
-    backends.push(new ElasticStore(options));
-    names.push(`elastic(${settings.node}/${settings.index})`);
+    if (settings.retentionSeconds > 0) {
+      options.retentionSeconds = settings.retentionSeconds;
+      options.retentionMode = settings.ilm ? "ilm" : "delete_by_query";
+      if (hooks.onSweep) options.onSweep = hooks.onSweep;
+    }
+    const store = new ElasticStore(options);
+    closers.push(store);
+    backends.push(store);
+    names.push(`elastic(${settings.node}/${settings.index}${settings.schema === "ecs" ? ", ecs" : ""}${settings.retentionSeconds > 0 ? `, retention=${settings.retentionSeconds}s${settings.ilm ? " via ILM" : ""}` : ""})`);
   }
   let file: FileStore | undefined;
   if (config.store.file.enabled) {
@@ -395,24 +488,43 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
       includeBody: settings.includeBody,
     };
     if (onError) options.onError = onError;
+    if (encryption) options.encryption = encryption;
     file = new FileStore(options);
     backends.push(file);
-    names.push(`file(${settings.path}${settings.maxBytes > 0 ? `, roll at ${Math.round(settings.maxBytes / 1024 / 1024)}MB x${settings.maxArchives}` : ""}${settings.redact ? ", redacted" : ", UNREDACTED"})`);
+    names.push(`file(${settings.path}${settings.maxBytes > 0 ? `, roll at ${Math.round(settings.maxBytes / 1024 / 1024)}MB x${settings.maxArchives}` : ""}${settings.redact ? ", redacted" : ", UNREDACTED"}${file.encrypted ? ", encrypted" : ", plain"})`);
   }
 
   const close = async (): Promise<void> => {
     // Flush buffered hits before the process exits — writes are batched and async now,
     // so a shutdown that skipped this would drop whatever had not reached disk yet.
     if (file) await file.close();
+    for (const closer of closers) await closer.close();
     if (redis) await redis.quit();
   };
 
-  const built: BuiltStore =
-    backends.length === 0
-      ? { store: new MemoryStore({ maxHits: config.store.memory.maxHits, maxScoreEntries: config.store.memory.maxScoreEntries }), describe: `memory(max ${config.store.memory.maxHits})`, close }
-      : backends.length === 1
+  let built: BuiltStore;
+  if (backends.length === 0) {
+    const memory = config.store.memory;
+    const options: ConstructorParameters<typeof MemoryStore>[0] = { maxHits: memory.maxHits, maxScoreEntries: memory.maxScoreEntries };
+    if (memory.retentionSeconds > 0) {
+      options.retentionMs = memory.retentionSeconds * 1000;
+      if (hooks.onSweep) options.onSweep = hooks.onSweep;
+    }
+    const store = new MemoryStore(options);
+    closers.push(store);
+    built = { store, describe: `memory(max ${memory.maxHits}${memory.retentionSeconds > 0 ? `, retention=${memory.retentionSeconds}s` : ""})`, close };
+  } else {
+    built =
+      backends.length === 1
         ? { store: backends[0]!, describe: names[0]!, close }
         : { store: new CompositeStore(backends[0]!, ...backends.slice(1)), describe: `composite[${names.join(" + ")}]`, close };
+    // Only persisting backends are wrapped: the memory store keeps nothing past the process,
+    // which is where real addresses are allowed to live.
+    if (pseudonymizer) {
+      const store = new PseudonymizingStore(built.store, pseudonymizer);
+      built = { ...built, store, describe: `pseudonymized(key ${pseudonymizer.keyId}) ${built.describe}`, privacy: { store, pseudonymizer } };
+    }
+  }
   if (redis) built.redis = redis;
   return built;
 }
@@ -539,6 +651,7 @@ export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onH
     maxBodyChars: settings.maxBodyChars,
     store,
     onHit,
+    sensor: buildSensorStamp(config),
   };
   if (onError) options.onError = onError;
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
@@ -581,6 +694,7 @@ export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHi
     maxSessionMs: settings.maxSessionMs,
     store,
     onHit,
+    sensor: buildSensorStamp(config),
   };
   // An empty list means "generate an ephemeral key at startup", which is what a
   // honeypot wants — never pass [] through as if it were a configured key set.
@@ -612,6 +726,7 @@ export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHi
     maxSessionMs: settings.maxSessionMs,
     store,
     onHit,
+    sensor: buildSensorStamp(config),
   };
   if (onError) options.onError = onError;
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
@@ -641,6 +756,7 @@ export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, o
     maxSessionMs: settings.maxSessionMs,
     store,
     onHit,
+    sensor: buildSensorStamp(config),
   };
   if (onError) options.onError = onError;
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
@@ -672,7 +788,114 @@ export function createSyslogSink(config: HackerpotConfig, onError?: (error: Erro
     maskIp: settings.maskIp,
   };
   if (onError) options.onError = onError;
+  const tls = syslogTlsOptions(config);
+  if (tls) options.tls = tls;
   return new SyslogSink(options);
+}
+
+/**
+ * Reads a CA bundle named in the file, at startup, so a wrong path is a startup error naming
+ * the key rather than every delivery failing with a TLS error later.
+ */
+function readCa(key: string, path: string): Buffer | undefined {
+  if (path === "") return undefined;
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    throw new ConfigError(`${key}: cannot read the CA bundle "${path}": ${(error as Error).message}`);
+  }
+}
+
+/** The Splunk HEC sink, if the config turns it on. */
+export function createSplunkSink(config: HackerpotConfig, onError?: (error: Error) => void): SplunkHecSink | undefined {
+  const s = config.splunk;
+  if (!s.enabled) return undefined;
+  const options: SplunkHecSinkOptions = {
+    url: s.url,
+    token: s.token,
+    index: s.index,
+    source: s.source,
+    sourcetype: s.sourcetype,
+    // Empty falls back to the sensor id, so a fleet's events say which sensor sent them.
+    host: s.host || buildSensorStamp(config).id,
+    format: s.format,
+    batchSize: s.batchSize,
+    flushMs: s.flushMs,
+    maxQueued: s.maxQueued,
+    timeoutMs: s.timeoutMs,
+    minScore: s.minScore,
+    redact: s.redact,
+    maskIp: s.maskIp,
+    includeBody: s.includeBody,
+  };
+  const ca = readCa("[splunk] ca", s.ca);
+  if (ca !== undefined) options.ca = ca;
+  if (onError) options.onError = onError;
+  return new SplunkHecSink(options);
+}
+
+/**
+ * The Kafka sink, if the config turns it on. Call `start()` on it before traffic: that is
+ * where a missing `kafkajs` is reported.
+ */
+export function createKafkaSink(config: HackerpotConfig, onError?: (error: Error) => void): KafkaSink | undefined {
+  const k = config.kafka;
+  if (!k.enabled) return undefined;
+  const options: KafkaSinkOptions = {
+    brokers: k.brokers,
+    topic: k.topic,
+    clientId: k.clientId,
+    format: k.format,
+    acks: k.acks,
+    batchSize: k.batchSize,
+    flushMs: k.flushMs,
+    maxQueued: k.maxQueued,
+    timeoutMs: k.timeoutMs,
+    minScore: k.minScore,
+    redact: k.redact,
+    maskIp: k.maskIp,
+    includeBody: k.includeBody,
+  };
+  if (k.sasl.mechanism !== "none") options.sasl = { mechanism: k.sasl.mechanism, username: k.sasl.username, password: k.sasl.password };
+  if (k.ssl.enabled) {
+    const ca = readCa("[kafka.ssl] ca", k.ssl.ca);
+    options.ssl = ca === undefined && k.ssl.rejectUnauthorized ? true : { ...(ca !== undefined ? { ca } : {}), rejectUnauthorized: k.ssl.rejectUnauthorized };
+  }
+  if (onError) options.onError = onError;
+  return new KafkaSink(options);
+}
+
+/**
+ * The OTLP exporter, if the config turns it on. `metricsSource` is the Prometheus exposition
+ * to push; without it only log records are exported.
+ */
+export function createOtelExporter(config: HackerpotConfig, metricsSource?: () => string | Promise<string>, onError?: (error: Error) => void): OtlpExporter | undefined {
+  const o = config.otel;
+  if (!o.enabled) return undefined;
+  const options: OtlpExporterOptions = {
+    endpoint: o.endpoint,
+    headers: o.headers,
+    logs: o.logs,
+    metrics: o.metrics,
+    intervalMs: o.intervalMs,
+    // The sensor's identity as OpenTelemetry resource attributes; the file's own win.
+    resourceAttributes: (() => {
+      const stamp = buildSensorStamp(config);
+      return { "service.instance.id": stamp.id, "host.name": stamp.id, ...(stamp.site !== undefined ? { "hackerpot.site": stamp.site } : {}), ...o.resourceAttributes };
+    })(),
+    batchSize: o.batchSize,
+    flushMs: o.flushMs,
+    maxQueued: o.maxQueued,
+    timeoutMs: o.timeoutMs,
+    minScore: o.minScore,
+    redact: o.redact,
+    maskIp: o.maskIp,
+  };
+  const ca = readCa("[otel] ca", o.ca);
+  if (ca !== undefined) options.ca = ca;
+  if (metricsSource) options.metricsSource = metricsSource;
+  if (onError) options.onError = onError;
+  return new OtlpExporter(options);
 }
 
 /**
@@ -690,6 +913,14 @@ export function createManagementServer(
   broker?: IncidentBroker,
   /** What the engine counts that no incident carries: exemptions and evaluation time. */
   engineCounters?: () => EngineCounters,
+  /** Where refused calls are recorded and what `GET /oplog` reads. See `createOperatorLog`. */
+  operatorLog?: ManagementServerOptions["operatorLog"],
+  /** What `GET /ready` reports, shared with the metrics listener. */
+  readiness?: Readiness,
+  /** Data-subject requests, IOC address reveal and the outgoing webhook transform. See `ManagementServerOptions`. */
+  privacy?: Pick<ManagementServerOptions, "privacy" | "revealAddress" | "outgoing">,
+  /** What `GET /sensor` answers. See `ManagementServerOptions.sensor`. */
+  sensor?: ManagementServerOptions["sensor"],
 ): ManagementServer | undefined {
   const settings = config.management;
   if (!settings.enabled) return undefined;
@@ -701,13 +932,75 @@ export function createManagementServer(
     websocket: settings.websocket,
     webhooks: settings.webhooks,
     webhookGlobalMaxPerMinute: settings.webhookGlobalMaxPerMinute,
+    keys: settings.keys,
   };
+  const tls = managementTlsOptions(config);
+  if (tls) options.tls = tls;
+  if (operatorLog) options.operatorLog = operatorLog;
   if (onError) options.onError = onError;
   if (metrics) options.metrics = metrics;
   if (detectorFailures) options.detectorFailures = detectorFailures;
   if (broker) options.broker = broker;
   if (engineCounters) options.engineCounters = engineCounters;
+  if (readiness) options.readiness = readiness;
+  options.intelExport = config.intel.export;
+  if (privacy?.privacy) options.privacy = privacy.privacy;
+  if (privacy?.revealAddress) options.revealAddress = privacy.revealAddress;
+  if (privacy?.outgoing) options.outgoing = privacy.outgoing;
+  if (sensor) options.sensor = sensor;
   return new ManagementServer(options);
+}
+
+/**
+ * Reads the PEM files a section names, turning a read or parse failure into a config error
+ * that names the key — at startup, and again on every SIGHUP for a certificate rotation.
+ */
+function tlsFiles(section: string, files: Parameters<typeof readTlsFiles>[1]): TlsMaterial {
+  try {
+    return readTlsFiles(section, files);
+  } catch (err) {
+    throw new ConfigError((err as Error).message);
+  }
+}
+
+/** `[syslog]`'s certificates, read from disk, or undefined when the transport is not TLS. */
+export function syslogTlsOptions(config: HackerpotConfig): SyslogTlsOptions | undefined {
+  const s = config.syslog;
+  if (s.protocol !== "tls") return undefined;
+  const material = tlsFiles("syslog", { ca: { key: "ca", path: s.ca }, cert: { key: "cert", path: s.cert }, key: { key: "key", path: s.key } });
+  return { ...material, rejectUnauthorized: s.rejectUnauthorized, ...(s.servername !== "" ? { servername: s.servername } : {}) };
+}
+
+/** `[management]`'s certificates, read from disk, or undefined when it serves plain HTTP. */
+export function managementTlsOptions(config: HackerpotConfig): ManagementTlsOptions | undefined {
+  const m = config.management;
+  if (m.tlsCert === "") return undefined;
+  const material = tlsFiles("management", { cert: { key: "tls_cert", path: m.tlsCert }, key: { key: "tls_key", path: m.tlsKey }, ca: { key: "tls_ca", path: m.tlsCa } });
+  return { cert: material.cert!, key: material.key!, ...(material.ca ? { ca: material.ca } : {}), clientAuth: m.clientAuth, clientCertAuthOnly: m.clientCertAuthOnly };
+}
+
+/** `[metrics]`'s certificates, read from disk, or undefined when it serves plain HTTP. */
+export function metricsTlsOptions(config: HackerpotConfig): ListenerTlsOptions | undefined {
+  const m = config.metrics;
+  if (m.tlsCert === "") return undefined;
+  const material = tlsFiles("metrics", { cert: { key: "tls_cert", path: m.tlsCert }, key: { key: "tls_key", path: m.tlsKey }, ca: { key: "tls_ca", path: m.tlsCa } });
+  return { cert: material.cert!, key: material.key!, ...(material.ca ? { ca: material.ca } : {}), clientAuth: m.clientAuth };
+}
+
+/**
+ * The operator log, if `[oplog]` turns it on. `onEntry` receives each entry once it is on
+ * disk, for forwarding; see `operatorLogForwarder`.
+ */
+export function createOperatorLog(config: HackerpotConfig, onError?: (error: Error) => void, onEntry?: (entry: OperatorLogEntry) => void): FileOperatorLog | undefined {
+  const settings = config.oplog;
+  if (!settings.enabled) return undefined;
+  return new FileOperatorLog({
+    path: settings.path,
+    maxBytes: settings.maxBytes,
+    keep: settings.keep,
+    ...(onError ? { onError } : {}),
+    ...(onEntry ? { onEntry } : {}),
+  });
 }
 
 export interface BuiltEngineConfig extends BuiltStore {
@@ -737,8 +1030,9 @@ export function buildHoneypotConfig(
    */
   onError?: (error: Error, source: BuiltErrorSource) => void,
   shared: SharedDetectorState = {},
+  storeHooks: StoreHooks = {},
 ): BuiltEngineConfig {
-  const built = createStore(config, onError && ((error) => onError(error, "store")));
+  const built = createStore(config, onError && ((error) => onError(error, "store")), storeHooks);
   const { blocklist, describe: blocklistDescribe, ingestTarget } = createBlocklist(
     config,
     built.redis,
@@ -755,6 +1049,7 @@ export function buildHoneypotConfig(
     fingerprintWindowMs: config.engine.fingerprintWindowMs,
     detectorTimeoutMs: config.engine.detectorTimeoutMs,
     shadowDetectors: config.engine.shadowDetectors,
+    sensor: buildSensorStamp(config),
     proxy: {
       trustProxy: config.server.trustProxy,
       ...(config.server.trustedProxies !== undefined ? { trustedProxies: config.server.trustedProxies } : {}),
@@ -782,6 +1077,27 @@ export function buildHoneypotConfig(
   const result: BuiltEngineConfig = { ...built, config: honeypot, blocklistDescribe };
   if (ingestTarget) result.ingestTarget = ingestTarget;
   return result;
+}
+
+/** Command-line sources when given, else the file's; each with a key, or a config error naming where to put one. */
+function resolveDashboardSources(config: HackerpotConfig, overrides: DashboardSourceOverrides): DashboardSourceConfig[] {
+  const env = overrides.env ?? process.env;
+  const fromEnv = (name: string): string => env[dashboardSourceKeyEnv(name)]?.trim() ?? "";
+  const listed: DashboardSourceConfig[] = (overrides.sources !== undefined && overrides.sources.length > 0 ? overrides.sources : config.dashboard.sources).map((source) => ({
+    name: source.name,
+    managementUrl: source.managementUrl,
+    apiKey: source.apiKey !== undefined && source.apiKey !== "" ? source.apiKey : fromEnv(source.name),
+  }));
+  if (listed.length > MAX_DASHBOARD_SOURCES) throw new ConfigError(`${listed.length} dashboard sources given; at most ${MAX_DASHBOARD_SOURCES} are read`);
+  const seen = new Set<string>();
+  for (const source of listed) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(source.name)) throw new ConfigError(`dashboard source "${source.name}": a name must be lowercase letters, digits, _ and -, at most 32 characters`);
+    if (seen.has(source.name)) throw new ConfigError(`dashboard source "${source.name}" is given twice`);
+    seen.add(source.name);
+    if (!/^https?:\/\//i.test(source.managementUrl)) throw new ConfigError(`dashboard source "${source.name}": the management URL must be http(s), got "${source.managementUrl}"`);
+    if (source.apiKey === "") throw new ConfigError(`dashboard source "${source.name}" has no API key: set api_key in [[dashboard.sources]], or ${dashboardSourceKeyEnv(source.name)}`);
+  }
+  return listed;
 }
 
 /** The traffic audit `[audit]` describes. Started by the caller, which decides where anomalies go. */
@@ -814,6 +1130,10 @@ export function buildDashboardOptions(config: HackerpotConfig): DashboardOptions
   if (d.auth.kind === "basic") options.auth = { username: d.auth.username, password: d.auth.password };
   else if (d.auth.kind === "token") options.auth = { token: d.auth.token };
   else if (d.auth.kind === "none") options.auth = false;
+  else if (d.auth.kind === "oidc") options.auth = { oidc: dashboardOidcOptions(d.oidc) };
+  else if (d.auth.kind === "forward_auth") options.auth = { forwardAuth: dashboardForwardAuthOptions(d.forwardAuth) };
+  // Only written when it says something: the default is what these modes always meant.
+  if (options.auth !== undefined && options.auth !== false && ("username" in options.auth || "token" in options.auth) && d.role !== "admin") options.auth.role = d.role;
   if (d.controls.testRequest || d.controls.previewPolicy || d.controls.editPolicy) options.controls = { ...d.controls };
   return options;
 }
@@ -821,6 +1141,17 @@ export function buildDashboardOptions(config: HackerpotConfig): DashboardOptions
 export interface DashboardSourceOverrides {
   managementUrl?: string | undefined;
   apiKey?: string | undefined;
+  /** PEM paths, overriding `[dashboard] management_ca`, `management_cert` and `management_key`. */
+  managementCa?: string | undefined;
+  managementCert?: string | undefined;
+  managementKey?: string | undefined;
+  /**
+   * Sources named on the command line (`--source name=url`). Replace `[[dashboard.sources]]` when
+   * given. A source without a key reads `DASHBOARD_SOURCE_<NAME>_API_KEY` from `env`.
+   */
+  sources?: ReadonlyArray<{ name: string; managementUrl: string; apiKey?: string }> | undefined;
+  /** Where per-source keys are read for `sources`. Default `process.env`. */
+  env?: NodeJS.ProcessEnv;
   onError?: (error: unknown) => void;
 }
 
@@ -830,10 +1161,38 @@ export interface DashboardSourceOverrides {
  * key. A dashboard beside the stack has no engine of its own to read.
  */
 export function buildDashboardSource(config: HackerpotConfig, overrides: DashboardSourceOverrides = {}): DashboardSource {
+  const sources = resolveDashboardSources(config, overrides);
+  if (sources.length > 0) {
+    if (overrides.managementUrl) throw new ConfigError("--management-url reads one sensor and --source / [[dashboard.sources]] several: use one or the other");
+    const onError = overrides.onError;
+    return mergedSource({
+      sources: sources.map((source) => ({
+        name: source.name,
+        endpoint: new URL(source.managementUrl).host,
+        source: managementApiSource({ url: source.managementUrl, apiKey: source.apiKey, timeoutMs: config.dashboard.sourceTimeoutMs, ...(onError ? { onError } : {}) }),
+      })),
+      timeoutMs: config.dashboard.sourceTimeoutMs,
+      maxConcurrency: config.dashboard.maxConcurrentSources,
+      ...(onError ? { onError } : {}),
+    });
+  }
   const m = config.management;
-  const url = overrides.managementUrl || config.dashboard.managementUrl || (m.enabled ? `http://${m.host.includes(":") ? `[${m.host}]` : m.host === "0.0.0.0" ? "127.0.0.1" : m.host}:${m.port}` : "");
-  const apiKey = overrides.apiKey || config.dashboard.managementApiKey || m.apiKeys[0] || "";
+  // This config's own listener is read over https when it serves TLS, so the default URL is not
+  // a plaintext request the listener would refuse.
+  const scheme = m.tlsCert !== "" ? "https" : "http";
+  const url = overrides.managementUrl || config.dashboard.managementUrl || (m.enabled ? `${scheme}://${m.host.includes(":") ? `[${m.host}]` : m.host === "0.0.0.0" ? "127.0.0.1" : m.host}:${m.port}` : "");
+  const apiKey = overrides.apiKey || config.dashboard.managementApiKey || m.apiKeys[0] || m.keys.find((key) => (key.key ?? "") !== "" && (key.scopes.includes("admin") || key.scopes.includes("incidents:read")))?.key || "";
+  const caPath = overrides.managementCa || config.dashboard.managementCa;
+  const certPath = overrides.managementCert || config.dashboard.managementCert;
+  const keyPath = overrides.managementKey || config.dashboard.managementKey;
+  if ((certPath === "") !== (keyPath === "")) throw new ConfigError("the dashboard's management client certificate needs both halves: set management_cert and management_key (or --management-cert and --management-key) together");
   if (url === "") throw new ConfigError("the dashboard has no management API to read: pass --management-url, set [dashboard] management_url, or enable [management] in this config");
-  if (apiKey === "") throw new ConfigError(`the dashboard needs an API key for ${url}: pass --api-key, set [dashboard] management_api_key, or DASHBOARD_MANAGEMENT_API_KEY`);
-  return managementApiSource({ url, apiKey, ...(overrides.onError ? { onError: overrides.onError } : {}) });
+  // A management API in client_cert_auth_only mode takes no key, so a client certificate can stand in for one.
+  if (apiKey === "" && certPath === "") throw new ConfigError(`the dashboard needs an API key for ${url}: pass --api-key, set [dashboard] management_api_key, or DASHBOARD_MANAGEMENT_API_KEY`);
+  const hasTls = caPath !== "" || certPath !== "";
+  if (hasTls && !url.toLowerCase().startsWith("https://")) {
+    throw new ConfigError(`the dashboard has a CA or client certificate for the management API, but ${url} is not https, so neither would be used`);
+  }
+  const tls = hasTls ? tlsFiles("dashboard", { ca: { key: "management_ca", path: caPath }, cert: { key: "management_cert", path: certPath }, key: { key: "management_key", path: keyPath } }) : undefined;
+  return managementApiSource({ url, apiKey, ...(tls ? { tls } : {}), ...(overrides.onError ? { onError: overrides.onError } : {}) });
 }

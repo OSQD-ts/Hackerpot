@@ -16,6 +16,8 @@ interface HitStore {
   list(): HoneypotHit[] | Promise<HoneypotHit[]>;       // retained hits, oldest first, bounded
   scoreFor(ip: string): number | Promise<number>;
   query?(query: HitQuery): HoneypotHit[] | Promise<HoneypotHit[]>;
+  exportSubject?(ip: string): SubjectExport[] | Promise<SubjectExport[]>;   // access requests
+  eraseSubject?(ip: string): SubjectErasure[] | Promise<SubjectErasure[]>;  // erasure requests
 }
 ```
 
@@ -68,6 +70,7 @@ incidents that produced them, so blocking still works on hits that have aged out
 | --- | --- | --- |
 | `maxHits` | `max_hits` | `10000` |
 | `maxScoreEntries` | `max_score_entries` | `100000`, least recently updated shed first |
+| `retentionMs` | `retention` | off (`"0"`); e.g. `"30d"`: hits, and scores not updated, older than this are dropped |
 
 With no durable store, the management API, the dashboard and the IOC feed all read from here, so
 `max_hits` is also how far back they can see. The config refuses `0` for either: `max_hits = 0`
@@ -87,6 +90,7 @@ Append-only JSONL, zero dependencies. Scores are rebuilt from the file on startu
 | `compressArchives` | `compress_archives` | `true` |
 | `maxScoreEntries` | `max_score_entries` | `100000` |
 | `maxReadBytes` | — | `67108864` (64 MB): the most one read pulls from the tail of the file |
+| `encryption` | `encrypt`, `key`, `key_file`, `old_keys` | off; AES-256-GCM per line, see [privacy](privacy.md#encryption-at-rest) |
 | `onError` | — | |
 
 **Writes are batched and asynchronous**, so the request path never blocks on the disk, and
@@ -145,6 +149,7 @@ balancer, where an attacker's requests land on different replicas.
 | `maxHits` | `max_hits` | `10000` |
 | — | `max_retries_per_request` | `3`; `0` waits forever, and hangs requests during an outage |
 | — | `command_timeout_ms` | `5000`; `0` disables |
+| `retentionSeconds` | `retention` | off (`"0"`); hit-log entries older than this are swept, score keys expire this long after the last hit |
 
 **Why a score TTL matters.** Without one, an address's suspicion only grows. A TTL on the score key,
 refreshed on each hit, lets a quiet address decay, so a shared address that tripped something once
@@ -176,11 +181,60 @@ than any other store. Dependency-free: it talks to the REST API over `fetch`.
 | `maxHits` | `max_hits` | `1000`: documents a read returns |
 | `refresh` | `refresh` | `false`; `true` makes each write immediately searchable (slower; for tests) |
 | `timeoutMs` | `timeout_ms` | `10000`; `scoreFor` is on the request path |
+| `schema` | `schema` | `"native"`; `"ecs"` writes Elastic Common Schema documents (below) |
+| `retentionSeconds` | `retention` | off (`"0"`); documents older than this are deleted |
+| `retentionMode` | `ilm` | `"delete_by_query"`; `ilm = true` installs an ILM policy instead |
 | `onError`, `fetch` | — | |
 
 Scores are a `sum` aggregation over an address's documents, with no decay. **`record()` never
 throws**: a cluster that is down cannot take the honeypot offline, and failures go to `onError`.
 Pair it in a `CompositeStore` with a `RedisStore` for fast shared scoring *and* searchable retention.
+
+### ECS documents
+
+```toml
+[store.elastic]
+node = "https://es.internal:9200"
+index = "hackerpot-ecs"
+schema = "ecs"
+```
+
+With `schema = "ecs"` each incident is written as an Elastic Common Schema 8.x document:
+`@timestamp`, `event.kind: alert`, `source.ip`, `url.*`, `http.request.method`,
+`user_agent.original`, `rule.*`, `observer.type: honeypot`, `threat.*` where a detector names an
+ATT&CK technique honestly, and HackerPot's own fields under `hackerpot.*`. Kibana's security
+views and ECS detection rules then read the index without an ingest pipeline. The whole mapping is
+in [field mappings](../reference/field-mappings.md#ecs).
+
+The store document is the **lossless** variant of the ECS rendering the sinks send: nothing is
+clipped, and the headers, the body, the full detections and the enrichment are kept under
+`hackerpot.*`, because a store is not a sink and the dashboard must get back exactly what was
+recorded. Those open-ended objects are mapped `enabled: false`, stored and not indexed: their keys
+are attacker-chosen, and dynamically mapping a thousand distinct header names would exhaust the
+index's field limit and start failing writes.
+
+Before the first write the store installs a composable index template named after the index
+(`PUT _index_template/<index>`, `ECS_INDEX_MAPPINGS`), then creates the index with the same
+mapping. A refused template is reported through `onError` and is not fatal: the key the honeypot
+holds is often scoped to its own index, and refusing to record over a missing template would trade
+a convenience for the evidence. `ecsIndexTemplate(index)` returns the template for installing it
+yourself.
+
+**Reads decode both layouts**, document by document, so the dashboard and every
+`queryHits` caller work whichever schema wrote a record. Filters are pushed down on the configured
+layout's field names (`source.ip`, `@timestamp`, and in ECS also `hackerpot.detectors` and
+`hackerpot.fingerprint`, which the ECS mapping declares as keywords), so switching an existing
+index from one layout to the other leaves the older documents out of filtered reads. Point `index`
+at a new name when you switch.
+
+## Retention by age, export and erasure
+
+Every store above can drop records past an age, and every one can export or erase everything it
+holds about one address, for data-subject requests. A `CompositeStore` fans both out to every
+store and reports per store. Sweeps run on their own timer, never on the request path, and log
+`kind: "retention"` when they remove something. See [privacy and data governance](privacy.md)
+for the details per backend, for pseudonymised addresses (`PseudonymizingStore`) and for the
+file store's encryption.
 
 ## `CompositeStore`
 
@@ -227,7 +281,11 @@ class PostgresStore implements HitStore {
 ```
 
 Keep `scoreFor` fast and give it a deadline: it runs on every flagged request. Keep `list()`
-bounded: the aggregate endpoints read all of it.
+bounded: the aggregate endpoints read all of it. Implement `exportSubject` and `eraseSubject`
+too if the store should take part in [access and erasure requests](privacy.md#access-and-erasure-requests);
+each returns one report per backend (`{ store, hits, truncated }` and
+`{ store, removed, scores, errors? }`), and receives the address as stored, which is the token
+when pseudonymisation is on.
 
 ## What a restart needs
 
@@ -239,3 +297,4 @@ The same is true of `[blocklist]`. See [runtime changes](runtime-changes.md).
 - [Management API](management-api.md) — what reads the store
 - [Scores and escalation](../concepts/scoring.md) — what `scoreFor` feeds
 - [Docker](../integration/docker.md) — the compose stack's Redis and volume
+- [Privacy and data governance](privacy.md) — pseudonyms, retention, export, erasure, encryption

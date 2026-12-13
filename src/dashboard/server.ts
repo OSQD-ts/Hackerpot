@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual, createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 import type { Socket } from "node:net";
@@ -14,6 +14,8 @@ import { parseRequest } from "../explain.js";
 import { candidatePolicy, parseRules, previewPolicy } from "./preview.js";
 import { FeedCounts } from "./counts.js";
 import { cleanSavedFilter, SavedFilterStore } from "./saved-filters.js";
+import { createAccessGate, validateAccess, type Admission } from "./access.js";
+import { controlsFor, mayWriteShared } from "./roles.js";
 
 /** The chips this dashboard draws, and so the ones a filter may be saved with: the response classes. */
 const FILTER_CHIPS: ReadonlySet<string> = new Set(["all", "decoy", "time cost", "block", "protocol capture", "silent 404"]);
@@ -24,7 +26,9 @@ import type { Incident } from "../management/types.js";
 import { VERSION } from "../version.js";
 import { renderDashboardPage } from "./page.js";
 import { toDashboardSource, type DashboardSource, type DashboardSourceLike } from "./source.js";
+import { mergedSource, type FleetReport } from "./merged.js";
 import type {
+  DashboardAccessEvent,
   DashboardAuth,
   DashboardBootstrap,
   DashboardHandlerOptions,
@@ -123,6 +127,11 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   const allowedClients = validateClients(options.allowedClients);
   const throttle = createAuthThrottle(options.authThrottle, options.clock ?? systemClock);
   const sections = resolveSections(options.sections);
+  // The Fleet screen needs a source that can say what sensor is behind it. One remote sensor is a
+  // fleet of one: still worth its version, uptime and config hash on screen.
+  const fleetOf: (() => Promise<FleetReport>) | undefined =
+    source.fleet !== undefined ? () => (source.fleet as () => Promise<FleetReport>)() : source.sensor !== undefined ? singleFleet(source) : undefined;
+  sections.fleet = sections.fleet && fleetOf !== undefined;
   const controls = resolveControls(options.controls, auth);
   const redaction: Required<DashboardRedaction> = { credentials: options.redact?.credentials !== false, maskIp: options.redact?.maskIp === true };
   const maxClients = Math.max(1, options.maxClients ?? 16);
@@ -130,6 +139,25 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   const showHiddenActors = options.showHiddenActors === true;
   const onError = options.onError ?? (() => undefined);
   const saved = new SavedFilterStore(options.savedFilters?.file, (message) => onError(new Error(message)), FILTER_CHIPS);
+  const onAccess = options.onAccess;
+  const emitAccess = (event: Omit<DashboardAccessEvent, "at">): void => {
+    if (onAccess === undefined) return;
+    try {
+      onAccess({ ...event, at: new Date(clock.now()).toISOString() });
+    } catch {
+      /* an audit hook that throws must not take the dashboard with it */
+    }
+  };
+  // Who is asking, in every mode: the older ones name an admin, as they always meant; single
+  // sign-on and forward auth bring a role from the identity provider. See access.ts.
+  const gate = createAccessGate(auth, {
+    base: basePath === "/" ? "" : basePath,
+    clock,
+    securityHeaders: SECURITY_HEADERS,
+    onError,
+    failed: (address) => throttle.failed(address),
+    emit: emitAccess,
+  });
 
   const bootstrap: DashboardBootstrap = {
     base: basePath === "/" ? "" : basePath,
@@ -144,6 +172,21 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   };
   const page = renderDashboardPage(bootstrap);
   const bootstrapJson = JSON.stringify(bootstrap);
+
+  /**
+   * The bootstrap as one viewer gets it: the controls their role may use, and who they are.
+   * A viewer the mode does not name, holding every granted control, gets the shared one, so a
+   * deployment without roles renders its page once, as it always did.
+   */
+  const viewerBootstrap = (admission: Admission): DashboardBootstrap | undefined => {
+    const { identity, session } = admission;
+    const named = identity.name !== "" || identity.via === "oidc" || identity.via === "forward-auth";
+    if (!named && identity.role === "admin") return undefined;
+    const viewer: NonNullable<DashboardBootstrap["viewer"]> = { name: identity.name, role: identity.role };
+    if (gate.signOutPath !== undefined) viewer.signOut = gate.signOutPath;
+    if (session !== undefined) viewer.csrf = session.csrf;
+    return { ...bootstrap, controls: controlsFor(identity.role, controls), viewer };
+  };
 
   const shape = (incident: Incident): Incident => {
     let shaped = redaction.credentials ? redactIncident(incident) : incident;
@@ -289,10 +332,20 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       return;
     }
 
-    const viewer = await authorize(request, url, auth);
-    if (viewer) throttle.succeeded(peer);
-    else throttle.failed(peer);
-    if (!viewer) {
+    // The sign-in routes answer the not-yet-signed-in, so they come before authentication.
+    if (path?.startsWith("/auth/") && (await gate.route(path, request, response, url, peer))) return;
+
+    const admission = await gate.authenticate(request, url, peer);
+    if (admission) throttle.succeeded(peer);
+    else if (gate.countsFailure(peer)) throttle.failed(peer);
+    if (!admission) {
+      // A browser opening the page without a session is sent to sign in; everything else
+      // gets the configured refusal, so the API cannot be mapped by whoever is not signed in.
+      if (gate.loginPath !== undefined && refusal === "unauthorized" && path === "/" && (request.method === "GET" || request.method === "HEAD")) {
+        response.writeHead(302, { ...SECURITY_HEADERS, location: gate.loginPath });
+        response.end();
+        return;
+      }
       refuse(request, response, refusal, () => {
         const headers: Record<string, string> = { ...SECURITY_HEADERS, "content-type": "text/plain; charset=utf-8" };
         if (auth !== false && "username" in auth) headers["www-authenticate"] = 'Basic realm="hackerpot dashboard", charset="UTF-8"';
@@ -306,6 +359,18 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       sendText(response, 404, "404 not found\n");
       return;
     }
+    const viewer = admission.identity.name;
+    const allowed = controlsFor(admission.identity.role, controls);
+    const denied = (control: string): void => {
+      emitAccess({ kind: "denied", address: peer, identity: admission.identity, control, reason: `the ${admission.identity.role} role does not include it` });
+      sendJson(response, 403, { error: `your role (${admission.identity.role}) does not include the ${control} control on this dashboard` });
+    };
+    // A single sign-on session's writes carry the token the page was handed, on top of the
+    // same-origin check above and the session cookie's SameSite=Lax.
+    if (request.method !== undefined && UNSAFE_METHODS.has(request.method) && !gate.csrfOk(request, admission)) {
+      sendJson(response, 403, { error: "this request is missing the page's CSRF token; reload the page" });
+      return;
+    }
     // The controls: each a POST, each refused unless the deployment granted it. Every unsafe
     // method already required a same-origin request above, so a page on another origin cannot
     // reach these even while carrying a viewer's credentials.
@@ -316,6 +381,8 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       if (!sections.incidents) return sectionOff(response, "incidents");
       if (request.method === "GET" || request.method === "HEAD") return sendJson(response, 200, { filters: saved.list() });
       if (request.method !== "POST") return sendJson(response, 405, { error: "use GET or POST" });
+      // Shared across every viewer, so a read-only role does not write it.
+      if (!mayWriteShared(admission.identity.role)) return denied("savedFilters");
       let payload: { action?: unknown; name?: unknown } | null;
       try {
         payload = JSON.parse((await readBody(request)) ?? "") as typeof payload;
@@ -347,6 +414,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
 
       if (path === "/api/test") {
         if (!controls.testRequest) return controlOff(response, "testRequest");
+        if (!allowed.testRequest) return denied("testRequest");
         if (source.evaluate === undefined) {
           sendJson(response, 404, { error: "this dashboard reads recorded incidents from another process, so there is no engine here to try a request against" });
           return;
@@ -376,6 +444,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       if (path === "/api/policy/preview" || path === "/api/policy/apply") {
         const applying = path.endsWith("/apply");
         if (applying ? !controls.editPolicy : !controls.previewPolicy) return controlOff(response, applying ? "editPolicy" : "previewPolicy");
+        if (applying ? !allowed.editPolicy : !allowed.previewPolicy) return denied(applying ? "editPolicy" : "previewPolicy");
         let rules: ReturnType<typeof parseRules>;
         try {
           rules = parseRules(payload["rules"]);
@@ -394,8 +463,9 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
           sendJson(response, 404, { error: "this dashboard reads recorded incidents from another process, so there is no engine here whose policy could be replaced" });
           return;
         }
-        const by = typeof viewer === "string" && viewer !== "" ? viewer : "dashboard";
+        const by = viewer !== "" ? viewer : "dashboard";
         source.applyPolicy(candidatePolicy(rules), by);
+        options.operatorLog?.record({ actor: by, action: "policy.apply", target: "dashboard", detail: { rules: rules.length, after: rules } });
         sendJson(response, 200, { applied: rules.length, by });
         return;
       }
@@ -416,10 +486,14 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
         "content-type": "text/html; charset=utf-8",
         "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       });
-      response.end(page(nonce));
+      const personal = viewerBootstrap(admission);
+      response.end(personal === undefined ? page(nonce) : renderDashboardPage(personal)(nonce));
       return;
     }
-    if (path === "/api/bootstrap") return send(response, 200, "application/json; charset=utf-8", bootstrapJson);
+    if (path === "/api/bootstrap") {
+      const personal = viewerBootstrap(admission);
+      return send(response, 200, "application/json; charset=utf-8", personal === undefined ? bootstrapJson : JSON.stringify(personal));
+    }
     if (path === "/api/events") {
       if (!sections.incidents && !sections.overview) return sectionOff(response, "incidents");
       return openStream(request, response);
@@ -488,6 +562,16 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
         const indicators = await source.ioc(minScore);
         return sendJson(response, 200, { indicators: redaction.maskIp ? indicators.map((entry) => ({ ...entry, ip: maskIp(entry.ip) })) : indicators });
       }
+      if (path === "/api/fleet") {
+        if (fleetOf === undefined) {
+          sendJson(response, 404, { error: "this dashboard reads one process directly, so there is no fleet of sensors behind it to describe" });
+          return;
+        }
+        if (!sections.fleet) return sectionOff(response, "fleet");
+        // Not masked with `maskIp`: that hides attackers' addresses, and nothing in a sensor
+        // summary is an attacker's — the listeners are this deployment's own bind addresses.
+        return sendJson(response, 200, { fleet: await fleetOf() });
+      }
       if (path === "/api/metrics") {
         if (!sections.intel) return sectionOff(response, "intel");
         return send(response, 200, "text/plain; version=0.0.4; charset=utf-8", await source.metrics());
@@ -515,6 +599,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       for (const stream of streams) stream.response.end();
       streams.clear();
       releaseIfIdle();
+      gate.close();
       await source.close?.();
     },
   };
@@ -758,6 +843,9 @@ function validateAuth(auth: DashboardAuth | undefined, host: string): DashboardA
     return false;
   }
   if (auth === false) return false;
+  const problem = validateAccess(auth);
+  if (problem !== undefined) throw new DashboardConfigError(problem);
+  if ("oidc" in auth || "forwardAuth" in auth) return auth;
   if ("username" in auth) {
     if (auth.username === "" || auth.password === "") throw new DashboardConfigError("The dashboard's basic auth needs a non-empty username and password.");
     return auth;
@@ -768,36 +856,6 @@ function validateAuth(auth: DashboardAuth | undefined, host: string): DashboardA
   }
   if (typeof auth.authorize !== "function") throw new DashboardConfigError("`auth.authorize` must be a function.");
   return auth;
-}
-
-/** Hashing first makes the comparison length-independent, so it reveals neither content nor length. */
-function sameSecret(presented: string, expected: string): boolean {
-  return timingSafeEqual(createHash("sha256").update(presented).digest(), createHash("sha256").update(expected).digest());
-}
-
-async function authorize(request: IncomingMessage, url: URL, auth: DashboardAuth): Promise<boolean> {
-  if (auth === false) return true;
-  if ("authorize" in auth) {
-    try {
-      const answer = await auth.authorize(request);
-      return typeof answer === "string" ? answer !== "" : answer === true;
-    } catch {
-      return false;
-    }
-  }
-  const header = request.headers.authorization ?? "";
-  if ("token" in auth) {
-    const presented = header.startsWith("Bearer ") ? header.slice(7) : (url.searchParams.get("token") ?? "");
-    return sameSecret(presented, auth.token);
-  }
-  if (!header.startsWith("Basic ")) return false;
-  const decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
-  const separator = decoded.indexOf(":");
-  if (separator === -1) return false;
-  // Both halves are always compared, so a wrong username is not faster than a wrong password.
-  const userOk = sameSecret(decoded.slice(0, separator), auth.username);
-  const passOk = sameSecret(decoded.slice(separator + 1), auth.password);
-  return userOk && passOk;
 }
 
 interface AuthThrottle {
@@ -861,9 +919,15 @@ function resolveControls(controls: DashboardControls | undefined, auth: NonNulla
   return resolved;
 }
 
+/** One remote sensor as a fleet of one. Only `fleet()` is used: the other reads still go to the source itself. */
+function singleFleet(source: DashboardSource): () => Promise<FleetReport> {
+  return mergedSource({ sources: [{ name: source.description, source }] }).fleet;
+}
+
 function resolveSections(sections: DashboardSections | undefined): Required<DashboardSections> {
   const on = (value: boolean | undefined): boolean => value !== false;
   return {
+    fleet: on(sections?.fleet),
     overview: on(sections?.overview),
     incidents: on(sections?.incidents),
     statistics: on(sections?.statistics),

@@ -53,6 +53,7 @@ require exposing a REST API over your captured attacker data.
 | `redact` | `true` | strip credentials from the delivered copy |
 | `mask_ip` | `false` | send the source address as its network (`/24`, `/48`) rather than in full |
 | `anomalies` | `true` | also deliver [traffic anomalies](audit.md) |
+| `oplog` | `false` | also deliver [operator log](operator-log.md) entries: reloads, policy edits, refused keys |
 
 And one across every hook:
 
@@ -120,6 +121,16 @@ Verify the **raw** body, before any JSON parser re-serialises it.
   front of a slow receiver is unbounded growth moved somewhere less visible.
 - **Anomalies** bypass `min_score`, dedupe and the per-hook throttle, which are about incidents;
   the audit's cooldown keeps them rare. The global and in-flight caps still apply.
+
+### A receiver behind a private CA
+
+Deliveries go through Node's global `fetch`, which verifies the receiver's certificate against
+Node's bundled roots. For a receiver whose certificate an internal CA issued, give the process
+that CA with `NODE_EXTRA_CA_CERTS=/etc/hackerpot/tls/internal-ca.pem`: Node reads it at startup
+and every outgoing TLS connection trusts it, webhooks and the NotifyJS sink included. There is
+no per-webhook `ca` key, because the global `fetch` cannot be handed one without a dependency
+this project does not take. Never set `NODE_TLS_REJECT_UNAUTHORIZED=0` instead: it switches
+verification off for every connection the process makes.
 
 ## Turning a firehose into an alert
 

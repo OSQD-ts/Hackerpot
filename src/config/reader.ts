@@ -46,6 +46,19 @@ export function toRegExp(value: string, onError: (message: string) => never): Re
   }
 }
 
+const DURATION_UNITS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86_400, w: 604_800 };
+
+/** Seconds in a duration value (see `Section.duration`), or undefined when it is not one. */
+export function parseDuration(value: unknown): number | undefined {
+  if (typeof value === "bigint") value = Number(value);
+  if (typeof value === "number") return Number.isInteger(value) && value >= 0 ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const match = /^\s*(\d+)\s*([smhdw]?)\s*$/i.exec(value);
+  if (!match) return undefined;
+  const seconds = Number(match[1]) * (DURATION_UNITS[(match[2] || "s").toLowerCase()] ?? 1);
+  return Number.isSafeInteger(seconds) ? seconds : undefined;
+}
+
 export class Section {
   readonly path: string;
   readonly source: string;
@@ -116,6 +129,19 @@ export class Section {
     if (value === undefined) return fallback;
     if (!Number.isInteger(value) || value < 0) this.fail(key, `must be a non-negative integer, got ${value}`);
     return value;
+  }
+
+  /**
+   * A duration, in whole seconds: an integer of seconds, or a string such as `"90s"`, `"15m"`,
+   * `"12h"`, `"30d"`, `"2w"`. `0` or `"0"` means off. Retention is written in days far more
+   * often than in seconds, and `2592000` is a number nobody reads at a glance as thirty days.
+   */
+  duration(key: string, fallback: number): number {
+    const value = this.take(key);
+    if (value === undefined) return fallback;
+    const parsed = parseDuration(value);
+    if (parsed === undefined) this.fail(key, `must be a duration such as "30d", "12h", "15m" or a whole number of seconds, got ${describe(value)}`);
+    return parsed as number;
   }
 
   /**

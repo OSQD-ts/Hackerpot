@@ -220,6 +220,14 @@ function bodyFor(event: NotifyEvent, channel: string): Record<string, unknown> {
     severity: proven ? "error" : event.type === "downgrade" ? "warning" : "info",
     // One alert per address, however many times it probes.
     dedupeKey: `hackerpot:${event.type}:${incident.ip}`,
-    data: { id: incident.id, ip: incident.ip, score: incident.score, totalScore: incident.totalScore, respondedWith: incident.respondedWith, proof: proven },
+    data: {
+      id: incident.id,
+      ip: incident.ip,
+      score: incident.score,
+      totalScore: incident.totalScore,
+      respondedWith: incident.respondedWith,
+      proof: proven,
+      ...(incident.sensor !== undefined ? { sensor: incident.sensor.id, ...(incident.sensor.site !== undefined ? { site: incident.sensor.site } : {}) } : {}),
+    },
   };
 }

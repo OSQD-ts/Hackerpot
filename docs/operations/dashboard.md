@@ -174,6 +174,17 @@ incident count and detectors, filtered by a minimum score, with **Copy IP list**
 Under it, the Prometheus exposition the source serves, verbatim, which is the same text a scrape of
 [`/metrics`](metrics.md) returns.
 
+### Fleet
+
+Present only when the source can say which sensor is behind it: a management API, or
+[several of them](#several-sensors-at-once). One row per sensor: its status (up, degraded or down,
+each said in words), when it last answered, its site and tags, version and Node version, uptime,
+the first twelve characters of its [config hash](fleet.md#the-config-hash), its incident count and
+anything it dropped or downgraded. Above the table, a sentence for each site or tag whose sensors run
+different configurations, and one for version skew. The screen reads each sensor's `/sensor` route
+and changes nothing. On a fleet dashboard each incident row also names its sensor, the search box
+takes `sensor:` and `site:`, and the feed can be grouped by sensor. See [Running many sensors](fleet.md).
+
 ### Policy
 
 The policy as data: a list of rules, in the order they are read, where the first whose match fits
@@ -189,7 +200,9 @@ row says so, because that is what the engine would do.
 **Apply** replaces the running policy, and appears only with `editPolicy`, which requires
 authentication. The change is recorded on the Overview's Notices panel with who made it, and on
 this screen's own **Changes** panel — what was replaced in this process at runtime, and by whom
-where the dashboard's authentication could say. **Export** downloads the rules being edited.
+where the dashboard's authentication could say. With the [operator log](operator-log.md) on
+(`operatorLog` in code), it is also written there as `policy.apply`, with the rules applied.
+**Export** downloads the rules being edited.
 
 An opened incident has a **Draft a rule** button: it writes a rule matching that incident's
 detector and path, answering exactly as it was answered — a rule that changes nothing, as a
@@ -364,9 +377,29 @@ drops, so one dashboard holds one connection however many browsers watch it.
 | Option | Default | |
 | --- | --- | --- |
 | `url` | required | `http` or `https`; anything else throws |
-| `apiKey` | required | one of the management API's `api_keys`; empty throws |
+| `apiKey` | required | one of the management API's `api_keys`; empty throws unless `tls.cert` is set |
 | `timeoutMs` | `10000` | per request, and for the WebSocket handshake |
 | `onError` | none | the live connection dropped or a reconnect failed |
+| `tls` | none | `{ ca?, cert?, key? }`, PEM contents, for an `https` URL; on an `http` URL it throws |
+
+**Over https.** A management API serving [TLS](management-api.md#tls-and-client-certificates) is read
+with an `https://` URL, and the live feed follows it as `wss://`. Its certificate is verified against
+Node's bundled roots, or against `tls.ca` for one an internal CA issued; `tls.cert` and `tls.key` are the
+client certificate for an API with `client_auth` set. With `tls` set, REST reads go through `node:https`
+rather than the global `fetch` (which cannot be handed a CA or a client certificate without a
+dependency), each answer capped at 64 MB, with the same per-request deadline. The key is still sent
+alongside the certificate, because the API asks for both unless it runs `client_cert_auth_only`; only
+then may `apiKey` be empty.
+
+```ts
+import { readFileSync } from "node:fs";
+
+const source = managementApiSource({
+  url: "https://10.0.0.5:9500",
+  apiKey: process.env.HACKERPOT_MANAGEMENT_API_KEY!,
+  tls: { ca: readFileSync("ca.pem"), cert: readFileSync("dashboard.pem"), key: readFileSync("dashboard.key") },
+});
+```
 
 **The key stays on the server.** The browser authenticates to the dashboard with the dashboard's own
 credential and never sees the management API key. That buys three things:
@@ -381,6 +414,37 @@ credential and never sees the management API key. That buys three things:
 When the management API cannot answer, the dashboard's route returns `502` with the reason ("the
 dashboard's source could not answer: management API answered 401 for /stats"), and the page shows that
 message rather than an empty store.
+
+### Several sensors at once
+
+```ts
+import { managementApiSource, mergedSource, startDashboard } from "@osqd/hackerpot";
+
+const source = mergedSource({
+  sources: [
+    { name: "eu-1", endpoint: "10.0.1.5:9500", source: managementApiSource({ url: "http://10.0.1.5:9500", apiKey: keyEu }) },
+    { name: "us-1", endpoint: "10.0.2.5:9500", source: managementApiSource({ url: "http://10.0.2.5:9500", apiKey: keyUs }) },
+  ],
+  timeoutMs: 5000,
+  maxConcurrency: 4,
+});
+await startDashboard(source, { auth: { token: process.env.DASHBOARD_TOKEN! } });
+```
+
+A merged source asks every source the same question, a few at a time and each against a deadline, and
+merges the answers into the shapes the page already draws. A source that fails or misses its deadline
+is left out of that answer and marked on the [Fleet screen](#fleet), and a notice above every screen
+names the sensors whose incidents are missing; a read fails with `502` only when no source answered.
+Incidents are re-sorted by time and rows from a sensor too old to stamp itself are given the source's
+name. Counts are summed, scores take the highest, addresses are unioned. The exact rules, and the
+limits on what a merge returns, are in [Running many sensors](fleet.md#how-the-merge-reads).
+
+| Option | Default | |
+| --- | --- | --- |
+| `sources` | required | `{ name, source, endpoint? }`, each name once |
+| `timeoutMs` | `5000` | per source, per read |
+| `maxConcurrency` | `4` | sources asked at once |
+| `onError` | none | each source's failure, naming the source |
 
 ---
 
@@ -414,12 +478,20 @@ hackerpot dashboard --management-url http://10.0.0.5:9500 --api-key "$KEY"
 | --- | --- | --- |
 | `--management-url <url>` | `DASHBOARD_MANAGEMENT_URL` | `[dashboard] management_url`, else this config's own `[management]` listener (`0.0.0.0` read as `127.0.0.1`) |
 | `--api-key <key>` | `DASHBOARD_MANAGEMENT_API_KEY` | `[dashboard] management_api_key`, else this config's first `[management] api_keys` entry |
+| `--management-ca <path>` | `DASHBOARD_MANAGEMENT_CA` | `[dashboard] management_ca`, else Node's bundled roots |
+| `--management-cert <path>` | `DASHBOARD_MANAGEMENT_CERT` | `[dashboard] management_cert`: a client certificate, for an API with `client_auth` |
+| `--management-cert-key <path>` | `DASHBOARD_MANAGEMENT_CERT_KEY` | `[dashboard] management_key`: its private key |
 | `--host <address>` | `DASHBOARD_HOST` | `127.0.0.1` |
 | `--port <port>` | `DASHBOARD_PORT` | `9501` |
+| `--source <name>=<url>` | `DASHBOARD_SOURCE_<NAME>_API_KEY` for its key | `[[dashboard.sources]]`; repeat for each sensor, replacing the file's list. See [Running many sensors](fleet.md) |
 | `-c, --config <path>` | `HACKERPOT_CONFIG` | `./hackerpot.toml`, else the defaults |
 
 The fallback to `[management]` means the same `hackerpot.toml` the honeypot runs from is enough for a
-dashboard on the same machine. Everything else (authentication, refusal, allowed hosts and clients,
+dashboard on the same machine; when that listener serves TLS the fallback URL is `https://`, and its CA
+still has to be given as `management_ca` unless a public CA issued the certificate. A CA or client
+certificate with an `http://` URL is refused at startup, since neither would be used. The flag and
+variable for the client key are spelled `cert-key` and `CERT_KEY` because a bare `MANAGEMENT_KEY`
+beside `DASHBOARD_MANAGEMENT_API_KEY` would read as the API key. Everything else (authentication, refusal, allowed hosts and clients,
 redaction, hidden sections, title) comes from `[dashboard]` and its environment variables;
 `[dashboard] enabled` is not read by this command.
 
@@ -482,20 +554,30 @@ defaults are cautious and the unsafe combinations do not start.
 | a token shorter than 16 characters | `DashboardConfigError` |
 | `refusal: "not-found"` or `"close"` with basic auth | `DashboardConfigError` (nobody could ever be prompted for the password) |
 | `allowedClients` with an entry that is not an address or CIDR | `DashboardConfigError` (nothing could reach it) |
+| `auth.oidc` with an `http` issuer or redirect URI on anything but loopback, or a redirect URI not ending in `/auth/callback` | `DashboardConfigError` |
+| `auth.forwardAuth` with no `trustedProxies`, or one that is not an address or CIDR | `DashboardConfigError` (anybody could send the headers) |
+| a `role` or `defaultRole` that is not `viewer`, `analyst`, `admin` (or `none` for a default) | `DashboardConfigError` |
 
 ### Authentication
 
 | `auth` | Accepts |
 | --- | --- |
-| `{ username, password }` | HTTP Basic. Both halves are hashed and compared in constant time, so a wrong username is no faster than a wrong password. |
-| `{ token }` | `Authorization: Bearer <token>`, or `?token=<token>` so a link can be opened directly. The page carries a `?token=` it was opened with onto its own requests. The query form lands in browser history and proxy logs: fine on a laptop, a poor idea for a shared deployment. |
-| `{ authorize(request) }` | Your own check on the raw `IncomingMessage`: a session cookie, a header your gateway sets, an mTLS subject. `true` or a non-empty string admits; `false`, `""` or a throw refuses. May be async. |
+| `{ username, password, role? }` | HTTP Basic. Both halves are hashed and compared in constant time, so a wrong username is no faster than a wrong password. |
+| `{ token, role? }` | `Authorization: Bearer <token>`, or `?token=<token>` so a link can be opened directly. The page carries a `?token=` it was opened with onto its own requests. The query form lands in browser history and proxy logs: fine on a laptop, a poor idea for a shared deployment. |
+| `{ authorize(request) }` | Your own check on the raw `IncomingMessage`: a session cookie, a header your gateway sets, an mTLS subject. `true` or a non-empty string admits; `{ name, role }` admits with a [role](#roles); `false`, `""`, an unknown role or a throw refuses. May be async. |
+| `{ oidc }` | Single sign-on against an OpenID Connect provider (authentik, Keycloak, Okta, Entra ID), with sessions kept on the server and roles from the provider's groups. See [single sign-on](single-sign-on.md). |
+| `{ forwardAuth }` | Identity asserted by a reverse proxy that already signed the person in (authentik's proxy outpost, oauth2-proxy, Authelia), believed only from `trustedProxies`. See [forward auth](single-sign-on.md#forward-auth-behind-a-proxy-that-signs-people-in). |
 | `false` | Nothing. An explicit, greppable statement that something in front already authenticates. |
 
 Authentication runs **before routing**: an unauthenticated caller gets the same refusal for every path,
-so it cannot map the endpoints. A custom `authorize` sends no `WWW-Authenticate`, so the browser shows no
-prompt; send people to your own sign-in page. The dashboard is read-only and keeps no audit trail, so a
-viewer name returned by `authorize` admits them and is not recorded anywhere.
+so it cannot map the endpoints. The one exception is single sign-on's `/auth/login`, `/auth/callback`
+and `/auth/logout`, which exist for somebody who is not signed in yet. A custom `authorize` sends no
+`WWW-Authenticate`, so the browser shows no prompt; send people to your own sign-in page. The name an
+`authorize` hook returns is what a policy change is attributed to and what `onAccess` reports.
+
+`onAccess(event)` is called with every sign-in, sign-out, refused sign-in and refused control, naming
+the person when the mode can — the hook an audit trail is built on. The standalone service logs each as
+a `dashboard-access` line. The event's shape is in [data shapes](../reference/data-shapes.md#dashboard-access-events).
 
 ### What a viewer may do
 
@@ -527,10 +609,34 @@ with it on, loopback or not. Reading captured data behind no authentication is a
 deployment can make; deciding what the honeypot does to every later request is a larger power, and
 "anything that can open this page" is the wrong set of people to hand it to.
 
-There is no role model here, deliberately. A role is one listener per capability over the same
-handler — a read-only dashboard on one port, an editing one on another, each with its own `auth`
-and `allowedClients`. A second copy of your user table, quietly disagreeing with the first, is
-worse than not having one.
+### Roles
+
+`controls` is what the deployment allows at all. A **role** narrows it per person:
+
+| Role | May |
+| --- | --- |
+| `viewer` | read every section this dashboard shows, and nothing else |
+| `analyst` | also `testRequest` and `previewPolicy`, and save filters |
+| `admin` | also `editPolicy` — every control the deployment granted |
+
+A role never widens `controls`: an admin on a dashboard whose `editPolicy` is off still finds the
+endpoint absent. The role is enforced on the server for every control route — a viewer's `POST` to
+`/api/policy/apply` is a `403` naming the role, reported to `onAccess` as `denied` — and the page
+hides what the role does not include, which is a convenience on top, not the check.
+
+Where the role comes from:
+
+- **Single sign-on and forward auth**: the provider's groups, through a `roles` table. The strongest
+  matching role wins, and somebody matching none is refused unless `defaultRole` says otherwise. See
+  [single sign-on](single-sign-on.md#roles).
+- **Basic and token**: `role` on the account (`role = "analyst"` in TOML). Default `admin`, which is
+  what these modes always meant, so a deployment that never set a role keeps every power it had.
+- **`authorize`**: the `role` your hook returns; a bare `true` or name is an `admin`.
+
+Roles read the identity provider's own groups and keep no user table here; the reasoning, and what
+it costs, is in [design decisions](../design/decisions.md#roles-narrow-controls-and-come-from-the-identity-provider).
+One listener per capability, each with its own `auth` and `allowedClients`, is still a valid way to
+split powers when there is no provider to ask.
 
 ### Saying less to a stranger
 
@@ -585,8 +691,12 @@ HTTP/1.1 405 Method Not Allowed
 
 ### Read-only, and hard to misuse from a browser
 
-- **Read-only.** Only `GET` and `HEAD` are served; anything else is `405`. There is no control on the
-  page that changes the honeypot.
+- **Read-only unless granted.** Only `GET` and `HEAD` are served, plus the `POST`s of
+  [controls](#what-a-viewer-may-do) the deployment granted and the role allows; anything else is
+  `405`.
+- **A CSRF token on single sign-on writes.** A session's page is handed a token in its bootstrap, and
+  every unsafe request from that session must carry it in `x-hackerpot-csrf`, on top of the
+  same-origin check and the cookie's `SameSite=Lax`.
 - **A nonce CSP on the page**, fresh per response:
 
   ```text
@@ -636,6 +746,7 @@ process. Hiding a screen in `<hackerpot-dashboard>` is cosmetic by comparison. I
 | `sessions` | `/api/sessions`, `/api/sessions/:ip` |
 | `actors` | `/api/actors`, `/api/actors/:fingerprint` |
 | `intel` | `/api/ioc`, `/api/metrics` |
+| `fleet` | `/api/fleet`. Also off, whatever this says, when the source cannot describe a sensor (an engine in this process) |
 
 **Read the `incidents` row carefully.** The Overview and Statistics screens are computed from the
 incident list, so with either of them on, the list and the live feed are still served, and each
@@ -654,7 +765,7 @@ the `[dashboard]` key that sets the same thing.
 | --- | --- | --- | --- |
 | `port` | `9501` | `port` | `0` binds an ephemeral port; read it from `dashboard.port`. Listener only. |
 | `host` | `"127.0.0.1"` | `host` | Anything but loopback publishes the page and requires `auth`. Listener only. |
-| `auth` | none on loopback | `username`/`password`, `token`, `auth` | Required mounted and on a public bind. See [Authentication](#authentication). |
+| `auth` | none on loopback | `username`/`password`, `token`, `role`, `auth`, `[dashboard.oidc]`, `[dashboard.forward_auth]` | Required mounted and on a public bind. See [Authentication](#authentication). |
 | `refusal` | `"unauthorized"` | `refusal` | What a refused caller is told. See [Saying less to a stranger](#saying-less-to-a-stranger). |
 | `basePath` | `"/"` | `base_path` | The path the browser reaches the page under. A listener answers `404` outside it. |
 | `title` | `"hackerpot"` | `title` | The header and the tab title. |
@@ -670,6 +781,7 @@ the `[dashboard]` key that sets the same thing.
 | `maxClients` | `16` | none | Concurrent live-feed viewers; past it the stream answers `503`. |
 | `maxEventsPerSecond` | `100` | none | Incidents per second per viewer; the surplus is skipped and counted. `0` removes the cap. |
 | `onError` | ignored | logged by the service | Failures the dashboard absorbs: a source that is down, a viewer's socket error. |
+| `onAccess` | ignored | logged by the service as `dashboard-access` | Sign-ins, sign-outs, refused sign-ins and refused controls, with who. |
 
 Every option except `port` and `host` applies to `createDashboardHandler`, where `auth` is required.
 
@@ -683,7 +795,9 @@ unless the table says otherwise.
 | Route | Returns |
 | --- | --- |
 | `/` | the page |
-| `/api/bootstrap` | `{ base, title, instance, version, sections, links, source, redaction }`; what the page and the element start from |
+| `/api/bootstrap` | `{ base, title, instance, version, sections, controls, links, source, redaction, viewer? }`; what the page and the element start from. `controls` is what this viewer's role may use; `viewer` is `{ name, role, signOut?, csrf? }` when the authentication names somebody |
+| `/auth/login`, `/auth/callback` | single sign-on only: start a sign-in at the provider, and finish it. Reachable without a session; rate-limited per address |
+| `POST /auth/logout` | single sign-on only: ends the session (with the CSRF token) and answers `{ signedOut, redirect }`, the provider's end-session URL when it offers one |
 | `/api/events` | the live feed: `text/event-stream` with `hello`, `incident`, `lagged` and `skipped` events |
 | `/api/filters` | `{ filters }`, the saved filters, newest first. `POST { name, query, filter }` saves one, replacing any with that name; `POST { action: "delete", name }` removes one; both answer the new list. Goes with the Incidents section |
 | `/api/incidents` | `{ incidents }`, redacted. The management API's filters: `ip`, `detector`, `since`, `limit` (default 100; at most 5000 here, and a remote management API caps at 1000) |
@@ -696,7 +810,9 @@ unless the table says otherwise.
 
 The three `POST` endpoints require a same-origin request, like every unsafe method here, and each
 answers `404` when its [control](#what-a-viewer-may-do) is off — the endpoint does not exist on that
-dashboard, and "forbidden" would tell a caller there is something to be let into. Any other `POST`
+dashboard, and "forbidden" would tell a caller there is something to be let into. A control the
+deployment granted but the viewer's [role](#roles) does not include is `403`: the person already
+knows the dashboard is there, and needs to know it is their role that stops them. Any other `POST`
 is still `405`.
 
 A preview is faithful about **which rule matches, what it decides, and whether the proof guard
@@ -708,14 +824,15 @@ a recorded incident carries its scores but not the window they came from.
 | `/api/sessions`, `/api/sessions/:ip` | `{ sessions }`, `{ session }` |
 | `/api/actors`, `/api/actors/:fingerprint` | `{ actors }`, `{ actor }` |
 | `/api/ioc` | `{ indicators }`; `?min_score=` |
-| `/api/metrics` | Prometheus text |
+| `/api/metrics` | Prometheus text; through a merged source, every sample labelled `sensor="<name>"` |
+| `/api/fleet` | `{ fleet }`: every sensor's status, summary, drift and version skew. `404` with the reason when the source is one process with no sensor to describe |
 
 The shapes are the management API's; see [data shapes](../reference/data-shapes.md). A source that fails
 answers `502` with the reason.
 
 ```text
 $ curl -s http://127.0.0.1:9501/api/bootstrap
-{"base":"","title":"hackerpot demo","instance":"demo","version":"0.1.0","sections":{"overview":true,"incidents":true,"statistics":true,"sessions":true,"actors":true,"intel":true},"links":[],"source":"this process","redaction":{"credentials":true,"maskIp":false}}
+{"base":"","title":"hackerpot demo","instance":"demo","version":"0.1.0","sections":{"overview":true,"incidents":true,"statistics":true,"sessions":true,"actors":true,"intel":true,"fleet":false},"links":[],"source":"this process","redaction":{"credentials":true,"maskIp":false}}
 ```
 
 ---
@@ -742,16 +859,18 @@ must be told not to, or the feed arrives in lumps.
 
 ---
 
-## It reports on one deployment's store
+## It reports on what its source reads
 
-A dashboard reads one store. Two honeypots with separate memory stores are two dashboards, each showing
-half. Honeypots sharing a Redis store show the whole deployment's incidents on either, but the live feed
-and the engine-only gauges (`active_blocks`, `tracked_ips`) still come from the one process the
-dashboard subscribes to, and a remote source reads through one management API.
+A dashboard reads one source. Two honeypots with separate memory stores are two dashboards, each showing
+half, unless one dashboard reads both through a [merged source](#several-sensors-at-once). Honeypots
+sharing a Redis store show the whole deployment's incidents on either, but the live feed and the
+engine-only gauges (`active_blocks`, `tracked_ips`) still come from the one process the dashboard
+subscribes to.
 
-The header names the instance (`instance`, defaulting to the hostname) and the source, so a partial
-picture does not look like a whole one. Aggregating a fleet is a job for Prometheus and your log
-pipeline, not a page.
+The header names the instance (`instance`, defaulting to the hostname) and the source ("3 sources: eu-1,
+eu-2, us-1"), and a merged dashboard says above every screen which sensors are not answering, so a
+partial picture does not look like a whole one. Long-term aggregation across a fleet is still a job for
+Prometheus and your log pipeline; the merged view is for reading what the sensors hold now.
 
 And it shows what the store retains. A memory store holds a bounded number of hits and forgets them on
 restart; "what happened last week" needs a [store](stores.md) that keeps last week.
@@ -760,8 +879,10 @@ restart; "what happened last week" needs a [store](stores.md) that keeps last we
 
 ## Related
 
+- [Single sign-on](single-sign-on.md): OpenID Connect and forward auth, with roles from your identity provider
 - [Embedding the dashboard](embedding.md): the same dashboard inside an admin page you already have
 - [Management API](management-api.md): the REST and WebSocket API a remote source reads
+- [Running many sensors](fleet.md): sensor identity, `/sensor`, the merged view and drift
 - [Metrics](metrics.md): the exposition on the Threat intel screen
 - [Threat model](../concepts/threat-model.md#exposure-of-the-management-api-and-the-dashboard): why the
   operator surfaces are bounded the way they are

@@ -1,4 +1,4 @@
-import { API } from "./boot.js";
+import { API, BOOT } from "./boot.js";
 import { isEmbedded } from "./dom.js";
 import { withToken } from "./query.js";
 
@@ -88,7 +88,7 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
-      headers: { accept: "application/json", "content-type": "application/json" },
+      headers: writeHeaders(),
       body: JSON.stringify(body),
     });
   } catch (error) {
@@ -96,6 +96,34 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
   }
   if (!response.ok) throw new ApiError(response.status, endpointName(path), await readError(response));
   return (await response.json()) as T;
+}
+
+/**
+ * A write's headers. A single sign-on session also carries the CSRF token the server stamped
+ * into this page, which a page on another origin cannot read and so cannot send.
+ */
+export function writeHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { accept: "application/json", "content-type": "application/json" };
+  const csrf = BOOT.viewer?.csrf;
+  if (csrf !== undefined && csrf !== "") headers["x-hackerpot-csrf"] = csrf;
+  return headers;
+}
+
+/**
+ * Ends the single sign-on session, then follows the server to wherever signing out finishes:
+ * the provider's own sign-out when it offers one, else the dashboard, which asks to sign in.
+ */
+export async function signOut(path: string): Promise<void> {
+  let redirect = "";
+  try {
+    const response = await fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store", headers: writeHeaders(), body: "{}" });
+    const answer = (await response.json().catch(() => ({}))) as { redirect?: unknown };
+    if (typeof answer.redirect === "string") redirect = answer.redirect;
+  } catch {
+    /* signed out or not, the page goes back to the start */
+  }
+  const target = /^(https?:\/\/|\/)/i.test(redirect) ? redirect : path.replace(/auth\/logout$/, "");
+  location.assign(target);
 }
 
 export async function getText(path: string): Promise<string> {

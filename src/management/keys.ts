@@ -1,0 +1,217 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+
+/**
+ * Named, scoped, expiring management API keys, and the table saying which scope each route
+ * needs.
+ *
+ * `[management] api_keys` was a flat list and every key read everything: the key a
+ * Prometheus scraper held could page through captured credentials, and the key handed to a
+ * reporting job could not be told apart from the operator's in any log. A structured key
+ * carries a name (what a log and the operator log record), the scopes it may use, and
+ * optionally a date after which it is refused. The flat list keeps working, each entry as a
+ * full-access key, so no existing configuration changes meaning.
+ */
+
+/**
+ * What a key may read. Small on purpose: each scope is one kind of data with one kind of
+ * consumer, and `admin` implies every other.
+ *
+ * - `incidents:read` — captured requests: `/incidents`, `/sessions`, `/actors`, the `/stream` feed.
+ * - `stats:read` — aggregate counts: `/stats`.
+ * - `ioc:read` — indicators for a blocklist or a sharing feed: `/ioc`, `/ioc.txt`.
+ * - `metrics:read` — the Prometheus exposition: `/metrics`.
+ * - `admin` — everything, including the operator log and any route not mapped to a scope.
+ */
+export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "admin"] as const;
+export type ManagementScope = (typeof MANAGEMENT_SCOPES)[number];
+
+/** A structured key, as `[[management.keys]]` describes it. */
+export interface ManagementKey {
+  /** Shown in logs and in the operator log instead of the secret. Unique. */
+  name: string;
+  /** The secret itself. Give this or `keySha256`. */
+  key?: string;
+  /**
+   * The SHA-256 of the secret, as 64 hex digits, so the secret itself need not sit in the
+   * file: `printf %s "$KEY" | sha256sum`.
+   */
+  keySha256?: string;
+  /** What this key may read. `admin` implies all of them. */
+  scopes: ManagementScope[];
+  /** ISO-8601 instant after which the key is refused. A bare date is midnight UTC at its start. */
+  expires?: string;
+}
+
+/** A key as the server holds it: the digest only, never the secret. */
+interface HeldKey {
+  name: string;
+  digest: Buffer;
+  scopes: ReadonlySet<ManagementScope>;
+  /** Epoch ms, or undefined for a key that never expires. */
+  expiresAt: number | undefined;
+}
+
+/** Who a request authenticated as. */
+export interface AuthenticatedKey {
+  name: string;
+  scopes: ReadonlySet<ManagementScope>;
+}
+
+export type KeyCheck =
+  | { ok: true; key: AuthenticatedKey }
+  /** `missing`: no key presented. `invalid`: matches no key. `expired`: matches a key past its date. */
+  | { ok: false; reason: "missing" | "invalid" | "expired"; name?: string };
+
+/** The name a flat `api_keys` entry is recorded under. Its position, never its value. */
+export function legacyKeyName(index: number): string {
+  return `api_keys[${index}]`;
+}
+
+/** Parses `expires`; undefined when the text is not a date. */
+export function parseExpiry(text: string): number | undefined {
+  const at = Date.parse(text);
+  return Number.isFinite(at) ? at : undefined;
+}
+
+const sha256 = (text: string): Buffer => createHash("sha256").update(text).digest();
+
+/**
+ * The accepted keys. Built once from the config and swapped whole on reload.
+ *
+ * Every key is held as a SHA-256 digest, so the comparison is between two 32-byte buffers
+ * whatever was presented: `timingSafeEqual` never sees two lengths, and neither the content
+ * nor the length of any key leaks through how long a refusal took. Every key is compared on
+ * every request, matched or not, so the time does not say which entry matched either.
+ */
+export class KeyRing {
+  private readonly keys: HeldKey[];
+
+  constructor(apiKeys: readonly string[] = [], keys: readonly ManagementKey[] = []) {
+    const held: HeldKey[] = apiKeys.map((secret, i) => ({ name: legacyKeyName(i), digest: sha256(secret), scopes: new Set(["admin"]), expiresAt: undefined }));
+    for (const key of keys) {
+      let digest: Buffer;
+      if (key.key !== undefined && key.key !== "") digest = sha256(key.key);
+      else if (key.keySha256 !== undefined && /^[0-9a-f]{64}$/i.test(key.keySha256)) digest = Buffer.from(key.keySha256, "hex");
+      // A key that matches nothing is a key somebody believes works. Refused here as well as
+      // by the config reader, for a caller building the server from code.
+      else throw new Error(`management key "${key.name}" has no secret: set key, or key_sha256 as 64 hex digits`);
+      let expiresAt: number | undefined;
+      if (key.expires !== undefined) {
+        expiresAt = parseExpiry(key.expires);
+        if (expiresAt === undefined) throw new Error(`management key "${key.name}": expires "${key.expires}" is not a date`);
+      }
+      held.push({ name: key.name, digest, scopes: new Set(key.scopes), expiresAt });
+    }
+    this.keys = held;
+  }
+
+  get size(): number {
+    return this.keys.length;
+  }
+
+  /** Checks a presented secret. Constant time in the number of keys, whatever matches. */
+  authenticate(presented: string | undefined, now: number = Date.now()): KeyCheck {
+    if (presented === undefined || presented === "") return { ok: false, reason: "missing" };
+    const digest = sha256(presented);
+    let found: HeldKey | undefined;
+    for (const key of this.keys) {
+      // No early exit: the loop runs the same length for the first key, the last, and none.
+      const equal = timingSafeEqual(digest, key.digest);
+      if (equal && found === undefined) found = key;
+    }
+    if (found === undefined) return { ok: false, reason: "invalid" };
+    if (found.expiresAt !== undefined && now >= found.expiresAt) return { ok: false, reason: "expired", name: found.name };
+    return { ok: true, key: { name: found.name, scopes: found.scopes } };
+  }
+
+  /** Names of the keys already past their date. */
+  expired(now: number = Date.now()): string[] {
+    return this.keys.filter((key) => key.expiresAt !== undefined && now >= key.expiresAt).map((key) => key.name);
+  }
+
+  /** Names of the keys that expire within `withinMs`, not counting those already expired. */
+  expiringSoon(withinMs: number, now: number = Date.now()): string[] {
+    return this.keys.filter((key) => key.expiresAt !== undefined && now < key.expiresAt && key.expiresAt - now <= withinMs).map((key) => key.name);
+  }
+}
+
+/** True when this key may use a route needing `scope`. */
+export function hasScope(key: AuthenticatedKey, scope: ManagementScope): boolean {
+  return key.scopes.has("admin") || key.scopes.has(scope);
+}
+
+/** What a route needs: a scope, or nothing at all (`public`, like `/health`). */
+export type RouteAccess = ManagementScope | "public";
+
+export interface RouteScope {
+  /** HTTP method, upper case. `GET` also covers `HEAD`. */
+  method: string;
+  /** The exact pathname, or a pattern tested against it. */
+  path: string | RegExp;
+  access: RouteAccess;
+}
+
+/**
+ * Which scope each management route needs.
+ *
+ * Public so a route added later (a TAXII collection, a readiness probe, a privacy export)
+ * declares its scope in the same table the built-in routes use, and so the documentation's
+ * table can be checked against it.
+ *
+ * A route found in no entry needs `admin`. Failing closed is the point: a handler added
+ * without a matching entry here is reachable only by full-access keys rather than by every
+ * key, which is the mistake that would otherwise go unnoticed.
+ */
+export class RouteScopes {
+  private readonly routes: RouteScope[] = [];
+
+  constructor(routes: readonly RouteScope[] = DEFAULT_ROUTE_SCOPES) {
+    for (const route of routes) this.register(route);
+  }
+
+  /** Adds a route. A later registration for the same method and path wins. */
+  register(route: RouteScope): void {
+    this.routes.unshift({ ...route, method: route.method.toUpperCase() });
+  }
+
+  /** The access a request needs. Unmapped routes need `admin`. */
+  accessFor(method: string, pathname: string): RouteAccess {
+    const verb = method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase();
+    for (const route of this.routes) {
+      if (route.method !== verb) continue;
+      if (typeof route.path === "string" ? route.path === pathname : route.path.test(pathname)) return route.access;
+    }
+    return "admin";
+  }
+
+  /** Every entry, most recently registered first. */
+  list(): RouteScope[] {
+    return this.routes.map((route) => ({ ...route }));
+  }
+}
+
+/** The built-in routes and their scopes. `/stream` is the WebSocket feed's upgrade request. */
+export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
+  { method: "GET", path: "/health", access: "public" },
+  { method: "GET", path: "/incidents", access: "incidents:read" },
+  { method: "GET", path: /^\/incidents\/[^/]+$/, access: "incidents:read" },
+  { method: "GET", path: "/sessions", access: "incidents:read" },
+  { method: "GET", path: /^\/sessions\/[^/]+$/, access: "incidents:read" },
+  { method: "GET", path: "/actors", access: "incidents:read" },
+  { method: "GET", path: /^\/actors\/[^/]+$/, access: "incidents:read" },
+  { method: "GET", path: "/stream", access: "incidents:read" },
+  { method: "GET", path: "/stats", access: "stats:read" },
+  { method: "GET", path: "/ioc", access: "ioc:read" },
+  { method: "GET", path: "/ioc.txt", access: "ioc:read" },
+  { method: "GET", path: "/metrics", access: "metrics:read" },
+  { method: "GET", path: "/oplog", access: "admin" },
+  { method: "GET", path: "/ready", access: "public" },
+  { method: "GET", path: "/sensor", access: "stats:read" },
+  // Threat-intel exports publish the same first-hand addresses as /ioc (INTEL_EXPORT_SCOPE).
+  { method: "GET", path: "/misp/event.json", access: "ioc:read" },
+  { method: "GET", path: /^\/taxii2(\/.*)?$/, access: "ioc:read" },
+  // Data-subject requests act on personal data, so they stay admin (ADMIN_ROUTES); listed so
+  // the table says so rather than relying on the unmapped default.
+  { method: "GET", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin" },
+  { method: "DELETE", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin" },
+];

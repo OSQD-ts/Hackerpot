@@ -1,0 +1,216 @@
+{{- $probePort := include "hackerpot.probePort" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hackerpot.fullname" . }}
+  labels:
+    {{- include "hackerpot.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "hackerpot.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # A changed config or Secret rolls the pods: the service reads both only at start
+        # (SIGHUP reloads part of the file, but nothing here sends one).
+        checksum/config: {{ include "hackerpot.config" . | sha256sum }}
+        {{- if and (include "hackerpot.needsSecret" .) (not .Values.secrets.existingSecret) }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "hackerpot.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "hackerpot.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: hackerpot
+          image: {{ include "hackerpot.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: HACKERPOT_CONFIG
+              value: /etc/hackerpot/hackerpot.toml
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: {{ .Values.honeypot.http.port | quote }}
+            {{- with .Values.persistence.hitLog }}
+            - name: HIT_LOG
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.management.enabled }}
+            - name: MANAGEMENT_HOST
+              value: "0.0.0.0"
+            - name: MANAGEMENT_PORT
+              value: {{ .Values.management.port | quote }}
+            - name: MANAGEMENT_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hackerpot.secretName" . }}
+                  key: management-api-keys
+            {{- end }}
+            {{- if .Values.dashboard.enabled }}
+            - name: DASHBOARD_ENABLED
+              value: "true"
+            - name: DASHBOARD_HOST
+              value: "0.0.0.0"
+            - name: DASHBOARD_PORT
+              value: {{ .Values.dashboard.port | quote }}
+            - name: DASHBOARD_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hackerpot.secretName" . }}
+                  key: dashboard-username
+            - name: DASHBOARD_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hackerpot.secretName" . }}
+                  key: dashboard-password
+            {{- with .Values.dashboard.allowedHosts }}
+            - name: DASHBOARD_ALLOWED_HOSTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.redis.enabled }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "hackerpot.secretName" . }}
+                  key: redis-url
+            {{- with .Values.redis.scoreTtlSeconds }}
+            - name: REDIS_SCORE_TTL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.redis.maxHits }}
+            - name: REDIS_MAX_HITS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.honeypot.http.port }}
+              protocol: TCP
+            {{- range $name, $p := (include "hackerpot.protocols" . | fromYaml) }}
+            {{- if $p.enabled }}
+            - name: {{ $name }}
+              containerPort: {{ $p.port | int }}
+              protocol: TCP
+            {{- end }}
+            {{- end }}
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.management.enabled }}
+            - name: management
+              containerPort: {{ .Values.management.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.dashboard.enabled }}
+            - name: dashboard
+              containerPort: {{ .Values.dashboard.port }}
+              protocol: TCP
+            {{- end }}
+          # Liveness asks "is the process wedged" and restarts it if so; readiness asks
+          # "route traffic here" and only removes it from the Service. A store outage fails
+          # readiness and never liveness, so a Redis blip drains traffic instead of
+          # restarting every replica at once.
+          {{- if $probePort }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ $probePort }}
+            {{- toYaml .Values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: {{ $probePort }}
+            {{- toYaml .Values.probes.readiness | nindent 12 }}
+          {{- else }}
+          # No metrics listener and no management API: a TCP check is all there is, and it
+          # cannot see a store outage. Enable metrics for a real readiness probe.
+          livenessProbe:
+            tcpSocket:
+              port: http
+            {{- toYaml .Values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            tcpSocket:
+              port: http
+            {{- toYaml .Values.probes.readiness | nindent 12 }}
+          {{- end }}
+          {{- if gt (int .Values.preStopSleepSeconds) 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", {{ .Values.preStopSleepSeconds | quote }}]
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/hackerpot
+              readOnly: true
+            - name: data
+              mountPath: /data
+            # readOnlyRootFilesystem: the one scratch path Node may want.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "hackerpot.fullname" . }}
+        - name: data
+          {{- if eq .Values.persistence.type "pvc" }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" (include "hackerpot.fullname" .)) .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.persistence.sizeLimit }}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

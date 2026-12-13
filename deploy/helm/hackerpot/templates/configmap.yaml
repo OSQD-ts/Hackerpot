@@ -1,0 +1,10 @@
+{{- include "hackerpot.validate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hackerpot.fullname" . }}
+  labels:
+    {{- include "hackerpot.labels" . | nindent 4 }}
+data:
+  hackerpot.toml: |
+    {{- include "hackerpot.config" . | nindent 4 }}

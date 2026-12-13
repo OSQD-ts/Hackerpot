@@ -133,7 +133,7 @@ describe("the metrics listener", () => {
   });
 
   it("is configured from [metrics], and refuses a path no request could reach", () => {
-    expect(parseConfig({}, "<test>").metrics).toEqual({ enabled: false, host: "127.0.0.1", port: 9502, path: "/metrics", allowedClients: [] });
+    expect(parseConfig({}, "<test>").metrics).toEqual({ enabled: false, host: "127.0.0.1", port: 9502, path: "/metrics", allowedClients: [], tlsCert: "", tlsKey: "", tlsCa: "", clientAuth: "none" });
     expect(() => parseConfig({ metrics: { path: "metrics" } }, "<test>")).toThrow(/path/);
     expect(() => parseConfig({ metrics: { enabled: true, port: 4004 } }, "<test>")).toThrow(/port 4004/);
   });

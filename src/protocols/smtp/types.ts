@@ -1,4 +1,5 @@
 import type { HitStore, HoneypotHit } from "../../types.js";
+import type { SensorStamp } from "../../sensor.js";
 
 export type SmtpFinding = "smtp-auth-bruteforce" | "smtp-open-relay" | "smtp-spam" | "smtp-user-enumeration";
 
@@ -42,6 +43,8 @@ export interface SmtpHoneypotOptions {
   store?: HitStore;
   /** Called for every SMTP incident, mapped into the same HoneypotHit shape as HTTP hits. */
   onHit?: (hit: HoneypotHit) => void | Promise<void>;
+  /** Stamped on every hit this listener maps, so a fleet can tell which sensor caught it. See `SensorStamp`. */
+  sensor?: SensorStamp;
   /** Protocol-native callback, if you want the raw SMTP incident too. */
   onIncident?: (incident: SmtpIncident) => void | Promise<void>;
   /** Surfaces an error from recording an incident (a failing store/onHit) — reporting never throws regardless. */

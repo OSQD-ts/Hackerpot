@@ -1,0 +1,15 @@
+apiVersion: v2
+name: hackerpot
+description: The HackerPot standalone honeypot, with its operator listeners kept off the public side.
+type: application
+# Kept equal to the package version by scripts/set-version.mjs at release time.
+version: 0.4.1
+appVersion: "0.4.1"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/OSQD-ts/Hackerpot
+sources:
+  - https://github.com/OSQD-ts/Hackerpot
+keywords:
+  - honeypot
+  - security
+  - deception

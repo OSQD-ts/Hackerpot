@@ -25,6 +25,10 @@ export { DEFAULT_MIN_OBSERVATIONS, DEFAULT_MIN_SERVED_PATHS, SiteBaseline, SiteP
 export type { BaselineSnapshot, PathStat, RequestOutcome, SiteBaselineOptions, SiteProfileOptions, SiteProfileSnapshot } from "./site/index.js";
 export { DEFAULT_AUDIT_CHECKS, TrafficAudit } from "./audit.js";
 export type { AnomalySeverity, AuditCheck, AuditContext, AuditRecord, AuditWindow, TrafficAnomaly, TrafficAuditOptions } from "./audit.js";
+// The operator log: who changed what, hash-chained. Public so a feature acting for an operator
+// records through the same interface, and so a chain can be verified outside the service.
+export { AuthFailureRecorder, FileOperatorLog, GENESIS_HASH, MAX_OPLOG_DETAIL_BYTES, MAX_OPLOG_QUERY, NO_OPERATOR_LOG, formatOperatorEntry, hashOperatorEntry, rotatedOperatorLogs, verifyOperatorLog } from "./oplog.js";
+export type { FileOperatorLogOptions, OperatorAction, OperatorLog, OperatorLogEntry, OperatorLogQuery, OperatorLogVerification, OperatorOutcome } from "./oplog.js";
 export { DEFAULT_SERVICE_TOKEN_HEADER, MIN_SERVICE_TOKEN_LENGTH, ServiceTokens } from "./service-tokens.js";
 export type { ServiceTokenOptions } from "./service-tokens.js";
 export { CrawlerRanges, PUBLISHED_CRAWLER_RANGES, fetchCrawlerRanges, refreshCrawlerRanges, startCrawlerRangeRefresh, validateRanges } from "./crawler-ranges.js";
@@ -36,6 +40,8 @@ export { HoneypotServer } from "./adapters/server.js";
 // either. The embeddable element is `@osqd/hackerpot/element`.
 export * from "./dashboard/index.js";
 export * from "./stores/index.js";
+// Pseudonymisation and data-subject requests. See docs/operations/privacy.md.
+export * from "./privacy/index.js";
 // The caps are public so a threshold above one can be refused rather than silently ignored.
 export { ActivityRegistry, DEFAULT_MAX_EVENTS, FingerprintRegistry, IpTracker, MAX_IPS_PER_FINGERPRINT, MAX_PATH_CHARS } from "./state.js";
 export type { RequestEvent } from "./state.js";
@@ -53,7 +59,21 @@ export type { SyslogOptions } from "./notify/formats.js";
 // Syslog forwarding, deliberately outside the management API: shipping to a SIEM
 // should not require standing up a REST service over the captured data too.
 export { SyslogSink, truncateBytes } from "./notify/syslog.js";
-export type { SyslogMessageFormat, SyslogSinkOptions } from "./notify/syslog.js";
+export type { SyslogMessageFormat, SyslogSinkOptions, SyslogTlsOptions } from "./notify/syslog.js";
+// The SIEM shapes beyond CEF, as pure formatters, so a custom `onHit` or a file a SIEM tails
+// gets the same escaping and the same field mapping the sinks use.
+export { ECS_VERSION, OCSF_VERSION, ecsDocument, ecsFormat, hitFromEcs, leefFormat, ocsfEvent, ocsfFormat } from "./notify/siem.js";
+export type { SiemFormatOptions, SiemRecordFormat } from "./notify/siem.js";
+// The SIEM sinks: each a NotifySink with its own bounded queue, for `NotificationHub.add()`.
+export { SplunkHecSink } from "./notify/splunk.js";
+export type { SplunkHecSinkOptions } from "./notify/splunk.js";
+// The error is public so an embedding can tell "kafkajs is not installed" from a broker failure.
+export { KafkaClientMissingError, KafkaSink } from "./notify/kafka.js";
+export type { KafkaProducerLike, KafkaSaslOptions, KafkaSinkOptions } from "./notify/kafka.js";
+export { OtlpExporter } from "./notify/otel.js";
+export type { OtlpExporterOptions } from "./notify/otel.js";
+export type { SinkStats } from "./notify/batch.js";
+export type { SinkCounters } from "./management/metrics.js";
 // The scripted shell the interactive SSH and Telnet honeypots present. Nothing here
 // executes anything — see the module for why it is shared between the two.
 export { FAKE_MOTD, fakeShellOutput } from "./protocols/shell.js";
@@ -72,10 +92,27 @@ export { randomBetween, resolveDelay, sleep } from "./internal/delay.js";
 export { ManualClock, systemClock } from "./internal/clock.js";
 export type { Clock } from "./internal/clock.js";
 export { VERSION } from "./version.js";
+// Which sensor recorded a hit, and what one sensor says about itself, for running several.
+export {
+  MAX_SENSOR_ID_CHARS,
+  MAX_SENSOR_TAGS,
+  MAX_SENSOR_TAG_CHARS,
+  SENSOR_NAME_PATTERN,
+  SensorStatus,
+  canonicalConfig,
+  configHash,
+  defaultSensorId,
+  describeSensor,
+  sensorNameProblem,
+  sensorStamp,
+  sensorTagsProblem,
+} from "./sensor.js";
+export type { SensorListener, SensorReload, SensorStamp, SensorStatusOptions, SensorSummary } from "./sensor.js";
 export { computeFingerprint, headerOrder, uaClass } from "./fingerprint.js";
 export { defaultIpEnricher } from "./enrichment.js";
 export type { IpEnricher, IpEnrichment } from "./enrichment.js";
 export type { HitQuery, HitStore, HoneypotConfig, HoneypotHit, ProxyConfig, ShadowEvent } from "./types.js";
+export type { SubjectErasure, SubjectExport } from "./types.js";
 
 export * from "./detectors/index.js";
 export * from "./actions/index.js";

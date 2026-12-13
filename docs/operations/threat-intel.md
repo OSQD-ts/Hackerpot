@@ -99,3 +99,4 @@ subscribe to should themselves have `trust_proxy` set correctly.
 - [Firewall enforcement](firewall.md) — what ingest is kept away from
 - [The client IP](../integration/client-ip.md) — the setting the attack starts from
 - [Management API](management-api.md) — the feed you publish
+- [Intel export](intel-export.md) — publishing as STIX, TAXII and MISP, first-hand only

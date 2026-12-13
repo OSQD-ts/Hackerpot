@@ -1,5 +1,9 @@
 import { ConfigError } from "./reader.js";
 import type { HackerpotConfig } from "./schema.js";
+import { parseOtlpHeaders } from "../notify/otel.js";
+import { parseFileKey } from "../stores/cipher.js";
+import { MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
+import { MAX_SENSOR_ID_CHARS, sensorNameProblem, sensorTagsProblem } from "../sensor.js";
 
 /**
  * Environment-variable overrides, applied on top of a loaded config file.
@@ -60,7 +64,7 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   const logFormat = read(env, "LOG_FORMAT");
   if (logFormat !== undefined) {
     const normalized = logFormat.toLowerCase();
-    if (normalized !== "json" && normalized !== "text") throw new ConfigError(`LOG_FORMAT: must be "json" or "text", got "${logFormat}"`);
+    if (normalized !== "json" && normalized !== "text" && normalized !== "ecs") throw new ConfigError(`LOG_FORMAT: must be "json", "text" or "ecs", got "${logFormat}"`);
     config.logging.format = normalized;
   }
 
@@ -99,6 +103,37 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   const redisMaxHits = read(env, "REDIS_MAX_HITS");
   if (redisMaxHits !== undefined) config.store.redis.maxHits = asInteger("REDIS_MAX_HITS", redisMaxHits);
 
+  // Keys belong in the environment rather than in a file baked into an image. Each goes
+  // through the same validation the file's value gets, and the cross-field checks run again
+  // because the environment can change the answer.
+  const hitLogKey = read(env, "HIT_LOG_KEY");
+  if (hitLogKey !== undefined) {
+    config.store.file.key = hitLogKey;
+    config.store.file.keyFile = "";
+  }
+  const hitLogOldKeys = read(env, "HIT_LOG_OLD_KEYS");
+  if (hitLogOldKeys !== undefined) config.store.file.oldKeys = asList(hitLogOldKeys);
+  for (const [name, value] of [["HIT_LOG_KEY", hitLogKey], ...(hitLogOldKeys !== undefined ? config.store.file.oldKeys.map((key) => ["HIT_LOG_OLD_KEYS", key]) : [])] as Array<[string, string | undefined]>) {
+    if (value === undefined) continue;
+    try {
+      parseFileKey(value);
+    } catch (err) {
+      throw new ConfigError(`${name}: ${(err as Error).message}`);
+    }
+  }
+  if (config.store.file.encrypt && config.store.file.key === "" && config.store.file.keyFile === "") {
+    throw new ConfigError("[store.file] encrypt is on but no key is set: set HIT_LOG_KEY, key or key_file");
+  }
+
+  const privacyKey = read(env, "PRIVACY_KEY");
+  if (privacyKey !== undefined) {
+    if (privacyKey.length < MIN_PSEUDONYM_KEY_LENGTH) throw new ConfigError(`PRIVACY_KEY: must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+    config.privacy.key = privacyKey;
+  }
+  const pseudonymize = read(env, "PRIVACY_PSEUDONYMIZE");
+  if (pseudonymize !== undefined) config.privacy.pseudonymize = asBoolean("PRIVACY_PSEUDONYMIZE", pseudonymize);
+  if (config.privacy.pseudonymize && config.privacy.key === "") throw new ConfigError("[privacy] pseudonymize is on but no key is set: set PRIVACY_KEY or [privacy] key");
+
   const honeytokens = read(env, "HONEYTOKENS");
   if (honeytokens !== undefined) {
     const tokens = asList(honeytokens).map((value) => ({ value, label: "env-honeytoken" }));
@@ -118,7 +153,52 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   const managementPort = read(env, "MANAGEMENT_PORT");
   if (managementPort !== undefined) config.management.port = asPort("MANAGEMENT_PORT", managementPort);
 
-  if (config.management.enabled && config.management.apiKeys.length === 0) {
+  // Certificate paths are deployment facts: a container mounts its secrets at paths only the
+  // orchestrator knows, so they are settable here the way the bind address is.
+  const managementTlsCert = read(env, "MANAGEMENT_TLS_CERT");
+  if (managementTlsCert !== undefined) config.management.tlsCert = managementTlsCert;
+  const managementTlsKey = read(env, "MANAGEMENT_TLS_KEY");
+  if (managementTlsKey !== undefined) config.management.tlsKey = managementTlsKey;
+  const managementTlsCa = read(env, "MANAGEMENT_TLS_CA");
+  if (managementTlsCa !== undefined) config.management.tlsCa = managementTlsCa;
+  const managementClientAuth = read(env, "MANAGEMENT_CLIENT_AUTH");
+  if (managementClientAuth !== undefined) {
+    if (managementClientAuth !== "none" && managementClientAuth !== "optional" && managementClientAuth !== "require") {
+      throw new ConfigError(`MANAGEMENT_CLIENT_AUTH: must be "none", "optional" or "require", got "${managementClientAuth}"`);
+    }
+    config.management.clientAuth = managementClientAuth;
+  }
+  // The same pairing rules [management] gets from the file, again, because the environment can
+  // change the answer.
+  const m = config.management;
+  if ((m.tlsCert === "") !== (m.tlsKey === "")) throw new ConfigError("MANAGEMENT_TLS_CERT and MANAGEMENT_TLS_KEY: the management API needs both to serve TLS, or neither");
+  if (m.clientAuth !== "none" && (m.tlsCert === "" || m.tlsCa === "")) {
+    throw new ConfigError(`MANAGEMENT_CLIENT_AUTH: "${m.clientAuth}" needs tls_cert and tls_ca (MANAGEMENT_TLS_CERT, MANAGEMENT_TLS_CA): client certificates only exist over TLS and are verified against that CA`);
+  }
+  if (m.clientAuth === "none" && m.tlsCa !== "") throw new ConfigError('MANAGEMENT_TLS_CA: only verifies client certificates, and client_auth = "none" never asks for one; set MANAGEMENT_CLIENT_AUTH');
+  if (m.clientCertAuthOnly && m.clientAuth !== "require") throw new ConfigError('MANAGEMENT_CLIENT_AUTH: client_cert_auth_only needs client_auth = "require"');
+
+  // MANAGEMENT_KEY_<NAME> supplies the secret of the [[management.keys]] entry with that name
+  // (upper-cased, "." and "-" as "_"), so the file can say what a key may do while the secret
+  // stays in the deployment. One naming no entry is refused: it would otherwise do nothing.
+  for (const variable of Object.keys(env).sort()) {
+    if (!variable.startsWith("MANAGEMENT_KEY_")) continue;
+    const secret = read(env, variable);
+    if (secret === undefined) continue;
+    const wanted = variable.slice("MANAGEMENT_KEY_".length);
+    const at = config.management.keys.findIndex((key) => key.name.toUpperCase().replace(/[.-]/g, "_") === wanted);
+    if (at === -1) throw new ConfigError(`${variable}: names no [[management.keys]] entry; add one with name = "${wanted.toLowerCase()}" and its scopes`);
+    // The environment wins over a digest in the file as well as over a key.
+    const { keySha256: _fromFile, ...rest } = config.management.keys[at]!;
+    config.management.keys[at] = { ...rest, key: secret };
+  }
+  for (const key of config.management.keys) {
+    if ((key.key ?? "") === "" && (key.keySha256 ?? "") === "") {
+      throw new ConfigError(`[[management.keys]] "${key.name}": has no secret; set key, key_sha256, or MANAGEMENT_KEY_${key.name.toUpperCase().replace(/[.-]/g, "_")}`);
+    }
+  }
+
+  if (config.management.enabled && config.management.apiKeys.length === 0 && config.management.keys.length === 0 && !config.management.clientCertAuthOnly) {
     throw new ConfigError("MANAGEMENT_API_KEYS: is required when the management API is enabled");
   }
 
@@ -145,6 +225,14 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
     config.dashboard.auth = { kind: "basic", username, password: dashboardPassword };
   }
 
+  // The single sign-on client secret, kept out of the file for the same reason as a password.
+  const dashboardOidcSecret = read(env, "DASHBOARD_OIDC_CLIENT_SECRET");
+  if (dashboardOidcSecret !== undefined) config.dashboard.oidc.clientSecret = dashboardOidcSecret;
+  const oidc = config.dashboard.oidc;
+  if (config.dashboard.auth.kind === "oidc" && oidc.clientSecret === "" && (oidc.tokenEndpointAuth === "client_secret_basic" || oidc.tokenEndpointAuth === "client_secret_post")) {
+    throw new ConfigError(`DASHBOARD_OIDC_CLIENT_SECRET: [dashboard.oidc] token_endpoint_auth is ${oidc.tokenEndpointAuth}, which needs a client secret; set it here or as client_secret`);
+  }
+
   // Behind a reverse proxy the dashboard is reached by a public name, which must be listed
   // or the rebinding check refuses it; a container is where that name is known.
   const dashboardAllowedHosts = read(env, "DASHBOARD_ALLOWED_HOSTS");
@@ -159,6 +247,46 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   const dashboardManagementKey = read(env, "DASHBOARD_MANAGEMENT_API_KEY");
   if (dashboardManagementKey !== undefined) config.dashboard.managementApiKey = dashboardManagementKey;
 
+  const dashboardManagementCa = read(env, "DASHBOARD_MANAGEMENT_CA");
+  if (dashboardManagementCa !== undefined) config.dashboard.managementCa = dashboardManagementCa;
+  const dashboardManagementCert = read(env, "DASHBOARD_MANAGEMENT_CERT");
+  if (dashboardManagementCert !== undefined) config.dashboard.managementCert = dashboardManagementCert;
+  // _CERT_KEY rather than _KEY: beside DASHBOARD_MANAGEMENT_API_KEY, a bare _KEY would read as the
+  // API key, and a key file path sent as a bearer token is a confusing way to find out.
+  const dashboardManagementTlsKey = read(env, "DASHBOARD_MANAGEMENT_CERT_KEY");
+  if (dashboardManagementTlsKey !== undefined) config.dashboard.managementKey = dashboardManagementTlsKey;
+  if ((config.dashboard.managementCert === "") !== (config.dashboard.managementKey === "")) {
+    throw new ConfigError("DASHBOARD_MANAGEMENT_CERT and DASHBOARD_MANAGEMENT_CERT_KEY: a client certificate is presented with its key, so set both or neither");
+  }
+  // Several sources, one key each. Named after the source so each key can live in its own
+  // secret, and so `[[dashboard.sources]]` in a file baked into an image needs no key at all.
+  for (const source of config.dashboard.sources) {
+    const name = dashboardSourceKeyEnv(source.name);
+    const key = read(env, name);
+    if (key !== undefined) source.apiKey = key;
+  }
+
+  // Which sensor this is: a deployment fact if anything is. The same rules `[sensor]` gets.
+  const sensorId = read(env, "SENSOR_ID");
+  if (sensorId !== undefined) {
+    const problem = sensorNameProblem(sensorId, MAX_SENSOR_ID_CHARS);
+    if (problem !== undefined) throw new ConfigError(`SENSOR_ID: ${problem}`);
+    config.sensor.id = sensorId;
+  }
+  const sensorSite = read(env, "SENSOR_SITE");
+  if (sensorSite !== undefined) {
+    const problem = sensorNameProblem(sensorSite, MAX_SENSOR_ID_CHARS);
+    if (problem !== undefined) throw new ConfigError(`SENSOR_SITE: ${problem}`);
+    config.sensor.site = sensorSite;
+  }
+  const sensorTags = read(env, "SENSOR_TAGS");
+  if (sensorTags !== undefined) {
+    const tags = asList(sensorTags);
+    const problem = sensorTagsProblem(tags);
+    if (problem !== undefined) throw new ConfigError(`SENSOR_TAGS: ${problem}`);
+    config.sensor.tags = tags;
+  }
+
   // The same checks `[dashboard]` gets when the file is parsed, again, because the environment
   // can change the answer: DASHBOARD_HOST=0.0.0.0 with no auth would otherwise pass here and
   // fail only once the service had bound every other listener.
@@ -170,5 +298,66 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
     throw new ConfigError(`DASHBOARD_USERNAME: basic auth cannot work with refusal "${config.dashboard.refusal}", because no browser would ever be asked for the password`);
   }
 
+  applySiemSinkEnv(config, env);
+
   return config;
+}
+
+/**
+ * The SIEM sinks' secrets and the OpenTelemetry fallbacks.
+ *
+ * The tokens are the reason these exist: a HEC token or a SASL password belongs in the
+ * environment rather than in a file baked into an image. The two `OTEL_EXPORTER_OTLP_*`
+ * variables are the ones every OpenTelemetry component reads, honoured here as *fallbacks*:
+ * they fill an empty `[otel]` endpoint or headers, and never switch the exporter on by
+ * themselves, because a container can carry them for some other process, and an existing
+ * deployment must not start pushing data somewhere because it was upgraded.
+ */
+function applySiemSinkEnv(config: HackerpotConfig, env: NodeJS.ProcessEnv): void {
+  const splunkToken = read(env, "SPLUNK_HEC_TOKEN");
+  if (splunkToken !== undefined) config.splunk.token = splunkToken;
+  const splunkUrl = read(env, "SPLUNK_HEC_URL");
+  if (splunkUrl !== undefined) {
+    if (!/^https?:\/\//i.test(splunkUrl)) throw new ConfigError(`SPLUNK_HEC_URL: must be an http(s) URL, got "${splunkUrl}"`);
+    config.splunk.url = splunkUrl;
+    config.splunk.enabled = true;
+  }
+  if (config.splunk.enabled && config.splunk.token === "") {
+    throw new ConfigError("[splunk] token: is required when the Splunk sink is enabled; set it in the file or, better, in SPLUNK_HEC_TOKEN");
+  }
+
+  const kafkaPassword = read(env, "KAFKA_SASL_PASSWORD");
+  if (kafkaPassword !== undefined) config.kafka.sasl.password = kafkaPassword;
+  const kafkaBrokers = read(env, "KAFKA_BROKERS");
+  if (kafkaBrokers !== undefined) {
+    config.kafka.brokers = asList(kafkaBrokers);
+    config.kafka.enabled = config.kafka.brokers.length > 0;
+  }
+  if (config.kafka.enabled && config.kafka.sasl.mechanism !== "none" && config.kafka.sasl.password === "") {
+    throw new ConfigError(`[kafka.sasl] password: is required with mechanism "${config.kafka.sasl.mechanism}"; set it in the file or, better, in KAFKA_SASL_PASSWORD`);
+  }
+
+  if (config.otel.endpoint === "") {
+    const endpoint = read(env, "OTEL_EXPORTER_OTLP_ENDPOINT");
+    if (endpoint !== undefined) {
+      if (!/^https?:\/\//i.test(endpoint)) throw new ConfigError(`OTEL_EXPORTER_OTLP_ENDPOINT: must be an http(s) URL, got "${endpoint}"`);
+      config.otel.endpoint = endpoint;
+    }
+  }
+  if (Object.keys(config.otel.headers).length === 0) {
+    const headers = read(env, "OTEL_EXPORTER_OTLP_HEADERS");
+    if (headers !== undefined) config.otel.headers = parseOtlpHeaders(headers);
+  }
+  if (config.otel.enabled && config.otel.endpoint === "") {
+    throw new ConfigError("[otel] endpoint: is required when the OpenTelemetry exporter is enabled; set it in the file or in OTEL_EXPORTER_OTLP_ENDPOINT");
+  }
+}
+
+/**
+ * The environment variable holding one dashboard source's API key: `DASHBOARD_SOURCE_<NAME>_API_KEY`,
+ * the name upper-cased with `-` written as `_`. Source names are validated to letters, digits, `_`
+ * and `-`, so every name maps to a valid variable.
+ */
+export function dashboardSourceKeyEnv(name: string): string {
+  return `DASHBOARD_SOURCE_${name.toUpperCase().replace(/-/g, "_")}_API_KEY`;
 }

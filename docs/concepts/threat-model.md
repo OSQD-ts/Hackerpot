@@ -121,6 +121,19 @@ headers and body fields, and those values wherever detectors quoted them. `hacke
 redacts secrets from the printed configuration. Service-token secrets are compared in
 constant time and never logged.
 
+### The stored data as a liability
+
+What a honeypot keeps is a list of who probed this host, with what and from where, held for
+weeks and copied into backups. Off by default and opt-in each: `[privacy] pseudonymize`
+replaces addresses with keyed tokens in everything persisted (and, optionally, in syslog and
+webhooks); `retention` bounds every store by age as well as count; `[store.file] encrypt`
+seals each line of the hit log with AES-256-GCM, so a stolen disk or a backup does not hand the
+log over. Access and erasure requests reach every store and the running process's memory. What
+these do not cover, the blocklist and the process log among them, is listed in
+[privacy and data governance](../operations/privacy.md#what-pseudonymisation-does-not-cover).
+None of it protects against an attacker on the running host, who can read the keys the way the
+service does.
+
 ### Exposure of the management API and the dashboard
 
 The management API binds loopback by default, requires an API key on everything but
@@ -169,6 +182,7 @@ address that `net.isIP` validated. Spawn rate is capped. See
 | `trust_proxy` wrongly on | attackers choose their address, impersonate your allowlist, get victims blocked | off by default; enable only behind an overwriting proxy |
 | `trust_proxy` wrongly off behind a proxy | every visitor shares the proxy's address and score, and the proxy is eventually blocked | read [the client IP](../integration/client-ip.md) |
 | the management API exposed | captured attacker data, including credentials, to anyone | loopback default; keys required |
+| the pseudonym key lost or leaked | lost: old tokens can no longer be looked up; leaked: tokens can be checked against guessed addresses | keep it in the environment or a secret mount; rotate by changing it, which starts every address over |
 | a feed enforced | someone else decides your firewall rules | `enforce = false` default |
 | an attack missed | nothing, beyond what you already had | this is a detection layer; keep your real defences |
 
@@ -181,3 +195,4 @@ public issue for anything exploitable. See [SECURITY.md](../../SECURITY.md).
 
 - [The proof guard](the-guard.md) · [Design decisions](../design/decisions.md)
 - [The client IP](../integration/client-ip.md) — the highest-consequence setting
+- [Privacy and data governance](../operations/privacy.md) — what is kept, for how long, and how to remove it

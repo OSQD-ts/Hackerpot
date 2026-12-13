@@ -57,6 +57,8 @@ export interface Incident {
   /** The verified marker this client presented. */
   marker?: string | undefined;
   downgradedFrom?: string | undefined;
+  /** Which sensor recorded it. A merged dashboard stamps rows from older sensors with the source's name. */
+  sensor?: { readonly id: string; readonly site?: string | undefined; readonly tags?: readonly string[] | undefined } | undefined;
 }
 
 export interface StatsSummary {
@@ -109,6 +111,46 @@ export interface IocEntry {
   lastSeen: string;
 }
 
+/** What `GET /sensor` answers: `SensorSummary` on the server. */
+export interface SensorSummary {
+  id: string;
+  site?: string | undefined;
+  tags: readonly string[];
+  version: string;
+  node: string;
+  startedAt: string;
+  uptimeSeconds: number;
+  configHash: string;
+  listeners: ReadonlyArray<{ name: string; address: string; protocol: string }>;
+  protocols: readonly string[];
+  stores: readonly string[];
+  counters: { hits: number; downgrades: number; drops: number };
+  lastReload?: { at: string; outcome: "applied" | "unchanged" | "failed"; applied?: readonly string[] | undefined; requiresRestart?: readonly string[] | undefined; error?: string | undefined } | undefined;
+}
+
+export type SensorHealth = "up" | "degraded" | "down";
+
+/** One sensor on the Fleet screen. `FleetMember` on the server. */
+export interface FleetMember {
+  name: string;
+  endpoint?: string | undefined;
+  status: SensorHealth;
+  lastSuccessAt?: string | undefined;
+  lastFailureAt?: string | undefined;
+  lastError?: string | undefined;
+  sensor?: SensorSummary | undefined;
+  drift: readonly string[];
+  versionSkew: boolean;
+}
+
+/** What `/api/fleet` answers inside `{ fleet }`. `FleetReport` on the server. */
+export interface FleetReport {
+  generatedAt: string;
+  members: readonly FleetMember[];
+  drift: ReadonlyArray<{ group: string; hashes: ReadonlyArray<{ hash: string; sensors: readonly string[] }> }>;
+  versions: ReadonlyArray<{ version: string; sensors: readonly string[] }>;
+}
+
 /** The server's `DashboardSections`, with every flag settled. */
 export interface Sections {
   overview: boolean;
@@ -117,6 +159,8 @@ export interface Sections {
   sessions: boolean;
   actors: boolean;
   intel: boolean;
+  /** Absent from a server older than the Fleet screen, which means no fleet to show. */
+  fleet?: boolean;
 }
 
 export type SectionName = keyof Sections;
@@ -155,4 +199,6 @@ export interface Boot {
   /** What this viewer may do. Absent from a server older than the controls, which means none. */
   controls?: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean } | undefined;
   view?: BootView | undefined;
+  /** Who is signed in, when the server's authentication names them. Absent from older servers. */
+  viewer?: { name: string; role: "viewer" | "analyst" | "admin"; signOut?: string; csrf?: string } | undefined;
 }

@@ -10,7 +10,7 @@ import type { Server } from "node:http";
  * needs 20s to send its headers, and there's no safe way for an operator to relax these
  * into the vulnerable case. Tune only if you have a genuine reason to.
  */
-export function hardenHttpServer(server: Server): void {
+export function hardenHttpServer(server: Pick<Server, "requestTimeout" | "headersTimeout" | "keepAliveTimeout" | "timeout" | "maxConnections">): void {
   // Full request (headers + body) must arrive within this long, or the socket is closed.
   server.requestTimeout = 30_000;
   // Headers specifically must complete well before that — the core Slowloris defense.

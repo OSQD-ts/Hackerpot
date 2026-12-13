@@ -404,6 +404,7 @@ export class SmtpHoneypot {
       score: incident.score,
       totalScore: priorScore + incident.score,
       respondedWith: "smtp-capture",
+      ...(this.opts.sensor !== undefined ? { sensor: this.opts.sensor } : {}),
     };
   }
 }

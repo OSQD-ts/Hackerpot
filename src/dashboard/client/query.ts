@@ -12,7 +12,7 @@ import type { Incident, Sections, TabName } from "./types.js";
  */
 
 /** The screens in tab-strip order. */
-export const TAB_ORDER: readonly TabName[] = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "policy", "reference"];
+export const TAB_ORDER: readonly TabName[] = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet", "policy", "reference"];
 
 export const TAB_LABELS: Readonly<Record<TabName, string>> = {
   overview: "Overview",
@@ -21,6 +21,7 @@ export const TAB_LABELS: Readonly<Record<TabName, string>> = {
   sessions: "Sessions",
   actors: "Actors",
   intel: "Threat intel",
+  fleet: "Fleet",
   policy: "Policy",
   reference: "Reference",
 };
@@ -134,6 +135,9 @@ export const INCIDENT_VOCABULARY = defineVocabulary<Incident>()({
       },
     },
     actor: { get: (incident) => incident.actor?.name },
+    // Where the row was caught, on a dashboard reading several sensors.
+    sensor: { kind: "exact", get: (incident) => incident.sensor?.id },
+    site: { kind: "exact", get: (incident) => incident.sensor?.site },
   },
   // A bare word searches what somebody scanning the table is already looking at. Not the
   // summary: it quotes attacker text, and a free word matching it would make half the table

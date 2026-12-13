@@ -271,6 +271,13 @@ export class TrafficAudit {
     this.campaigns = new TtlLru<CampaignPath>(MAX_CAMPAIGN_PATHS, this.windowMs + this.baselineMs, this.clock);
   }
 
+  /** Removes one address from every probed path that remembers it. Returns how many did. For erasure requests. */
+  forget(ip: string): number {
+    let mentioned = 0;
+    for (const [, tracked] of this.campaigns.entriesLive()) if (tracked.ips.delete(ip)) mentioned += 1;
+    return mentioned;
+  }
+
   /** Counts one evaluated request. */
   record(entry: AuditRecord): void {
     const bucket = this.bucketFor(entry.at);

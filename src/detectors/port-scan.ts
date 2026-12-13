@@ -90,6 +90,11 @@ export class PortScanSentinel {
     return entry.ports;
   }
 
+  /** True once every sentinel port is bound, until `close()`. Read by the readiness probe. */
+  get listening(): boolean {
+    return this.servers.length > 0 && this.servers.length === this.options.ports.length && this.servers.every((server) => server.listening);
+  }
+
   async listen(): Promise<void> {
     const threshold = this.options.scanThreshold ?? 2;
 

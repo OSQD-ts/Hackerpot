@@ -582,6 +582,7 @@ export class FtpHoneypot {
       score: incident.score,
       totalScore: priorScore + incident.score,
       respondedWith: "ftp-capture",
+      ...(this.opts.sensor !== undefined ? { sensor: this.opts.sensor } : {}),
     };
   }
 }

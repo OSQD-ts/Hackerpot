@@ -1,7 +1,8 @@
 import { createHmac } from "node:crypto";
 import { systemClock, type Clock } from "../internal/clock.js";
 import { TtlLru } from "../internal/lru.js";
-import { renderAlert, renderAnomaly, renderSuppressedSummary } from "./alerts.js";
+import { renderAlert, renderAnomaly, renderOperatorEntry, renderSuppressedSummary } from "./alerts.js";
+import type { OperatorLogEntry } from "../oplog.js";
 import type { TrafficAnomaly } from "../audit.js";
 import type { IncidentBroker } from "./broker.js";
 import { redactIncident } from "./redact.js";
@@ -118,6 +119,13 @@ export class WebhookDispatcher {
     }));
   }
 
+  /** Deliveries dropped because a hook's `maxInFlight` was reached, every hook together. */
+  get droppedCount(): number {
+    let total = 0;
+    for (const state of this.state) total += state.dropped;
+    return total;
+  }
+
   attach(broker: IncidentBroker): void {
     // This fires on every incident (attacker-driven), so it must never reject into the
     // void — dispatch() catches its own delivery errors, and this .catch is the backstop.
@@ -207,6 +215,28 @@ export class WebhookDispatcher {
       }
       state.inFlight += 1;
       this.post(hook, renderAnomaly(hook.format ?? "hackerpot", anomaly))
+        .catch((err) => this.onError?.(hook.url, err as Error))
+        .finally(() => (state.inFlight -= 1));
+    }
+  }
+
+  /**
+   * Delivers an operator log entry to every hook that asked for them (`oplog: true`). The
+   * operator log bounds its own rate, so dedupe, throttle and `minScore` do not apply; the
+   * global cap and in-flight cap do.
+   */
+  operation(entry: OperatorLogEntry): void {
+    const now = this.clock.now();
+    for (let i = 0; i < this.webhooks.length; i++) {
+      const hook = this.webhooks[i]!;
+      if (hook.oplog !== true) continue;
+      const state = this.state[i]!;
+      if (state.inFlight >= (hook.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT) || !this.allowGlobal(now)) {
+        this.suppress(hook, state);
+        continue;
+      }
+      state.inFlight += 1;
+      this.post(hook, renderOperatorEntry(hook.format ?? "hackerpot", entry))
         .catch((err) => this.onError?.(hook.url, err as Error))
         .finally(() => (state.inFlight -= 1));
     }

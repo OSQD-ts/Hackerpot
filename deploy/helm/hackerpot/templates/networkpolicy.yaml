@@ -1,0 +1,56 @@
+{{- if .Values.networkPolicy.enabled }}
+# Two ingress rules, never merged. The honeypot ports are open to `publicFrom` (anyone, by
+# default). The operator ports are open to `internalFrom` only, and with it empty there is
+# no rule for them at all: a rule that lists ports without `from` would admit every source,
+# which is exactly the mistake this policy exists to prevent.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hackerpot.fullname" . }}
+  labels:
+    {{- include "hackerpot.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "hackerpot.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    {{- if .Values.networkPolicy.egress }}
+    - Egress
+    {{- end }}
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+        {{- range $name, $p := (include "hackerpot.protocols" . | fromYaml) }}
+        {{- if $p.enabled }}
+        - port: {{ $name }}
+          protocol: TCP
+        {{- end }}
+        {{- end }}
+      {{- with .Values.networkPolicy.publicFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if and .Values.networkPolicy.internalFrom (or .Values.metrics.enabled .Values.management.enabled .Values.dashboard.enabled) }}
+    - ports:
+        {{- if .Values.metrics.enabled }}
+        - port: metrics
+          protocol: TCP
+        {{- end }}
+        {{- if .Values.management.enabled }}
+        - port: management
+          protocol: TCP
+        {{- end }}
+        {{- if .Values.dashboard.enabled }}
+        - port: dashboard
+          protocol: TCP
+        {{- end }}
+      from:
+        {{- toYaml .Values.networkPolicy.internalFrom | nindent 8 }}
+    {{- end }}
+  {{- with .Values.networkPolicy.egress }}
+  egress:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

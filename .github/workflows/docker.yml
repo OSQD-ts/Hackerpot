@@ -25,6 +25,10 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Keyless signing: cosign trades the workflow's OIDC token for a short-lived Sigstore
+      # certificate naming this workflow, this repository and this commit. A fork's pull
+      # request never receives the token, and nothing is signed without a push anyway.
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-qemu-action@v3
@@ -54,7 +58,8 @@ jobs:
             echo "::error::the container never served the .env decoy"
             exit 1
           fi
-          # The image's HEALTHCHECK is a TCP connect every 30s; wait for its first verdict.
+          # The image's HEALTHCHECK is `hackerpot healthcheck` every 30s. With the default config
+          # (no management API, no metrics listener) that is a TCP connect; wait for its verdict.
           status=starting
           for attempt in $(seq 1 45); do
             status=$(docker inspect -f '{{.State.Health.Status}}' hackerpot)
@@ -86,13 +91,38 @@ jobs:
             type=sha,format=short
 
       - name: Build and push edge (linux/amd64, linux/arm64)
+        id: push
         if: github.event_name == 'push'
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          provenance: true
+          # BuildKit attaches an SPDX SBOM and full SLSA provenance (mode=max: the build
+          # arguments and every step, not only the source) to the image index itself.
+          sbom: true
+          provenance: mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+
+      # By digest, never by tag: a tag can be moved after it is signed, a digest cannot.
+      - name: Install cosign
+        if: github.event_name == 'push'
+        uses: sigstore/cosign-installer@v3
+      - name: CycloneDX SBOM of the pushed image
+        if: github.event_name == 'push'
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign the image and attest its SBOM
+        if: github.event_name == 'push'
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate image.cdx.json "$REF"

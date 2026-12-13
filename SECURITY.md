@@ -9,6 +9,11 @@ acknowledgement within a few days.
 Supported versions: the latest published release of `@osqd/hackerpot` and the
 `ghcr.io/osqd-ts/hackerpot` image built from it.
 
+Every release is verifiable: the npm package carries npm provenance (`npm audit signatures`),
+each image is signed by digest with cosign keyless signing and carries a signed CycloneDX SBOM
+attestation, and the GitHub release has the package's SBOM attached. The commands are in
+[verifying a release](docs/integration/docker.md#verifying-a-release).
+
 ---
 
 ## What hackerpot is, in security terms
@@ -45,7 +50,7 @@ It runs in two positions, and they carry different risks:
 | **Alerting used as an amplifier** | Webhooks deduplicate per IP, throttle per hook, cap deliveries globally and in flight, and send a summary of what they held back. Audit anomalies have a per-check cooldown. |
 | **Injection into logs, alerts and metrics** | Captured values are escaped for each sink: text log lines, Slack and Discord messages (mentions neutered, link previews off), syslog and CEF, Prometheus label values. |
 | **Leaking captured credentials** | Webhook payloads are redacted by default: credential headers, secret-named headers and body fields, and those values wherever detectors quoted them. Service-token secrets are compared in constant time and never logged. |
-| **Management API exposure** | Bound to loopback by default, every endpoint except `/health` needs an API key, failed authentication is rate-limited per peer, and the dashboard refuses to bind beyond loopback without authentication, checks the `Host` header against DNS rebinding, throttles wrong credentials, and never sends the management key to a browser. |
+| **Management API exposure** | Bound to loopback by default, every endpoint except `/health` and `/ready` needs an API key (those two return only a status and check names, never an address, host or error text), failed authentication is rate-limited per peer, and the dashboard refuses to bind beyond loopback without authentication, checks the `Host` header against DNS rebinding, throttles wrong credentials, and never sends the management key to a browser. |
 | **A poisoned threat-intel feed** | Feeds must use HTTPS, are size- and entry-capped, never override the allowlist, expire, and by default cannot reach the firewall enforcer. |
 | **Command injection through firewall enforcement** | The enforcer runs an argv array without a shell, and substitutes only a validated IP address. |
 

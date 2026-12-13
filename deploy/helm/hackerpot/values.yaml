@@ -1,0 +1,208 @@
+# HackerPot Helm chart values. Every listener port is set here, once: the chart writes the
+# matching TOML sections, the container ports, the Services and the NetworkPolicy from the
+# same values, so they cannot drift apart. See README.md for the full table.
+
+# More than one replica needs a shared store, or every replica keeps its own scores and
+# blocks and an attacker spread over them is never blocked. The chart refuses to render
+# replicaCount > 1 unless redis.enabled is true or `config` enables [store.redis].
+replicaCount: 1
+
+image:
+  repository: ghcr.io/osqd-ts/hackerpot
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # A digest (sha256:…) pins the exact image and wins over the tag. Recommended in
+  # production; verify it first with `cosign verify` (see docs/integration/docker.md).
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# The rest of hackerpot.toml: detectors, policy, responses, logging, stores. Do not write
+# [metrics], [ssh], [ftp], [telnet] or [smtp] here: the chart generates those from the
+# values below, and a table written twice is a TOML error the pod reports at start. The
+# HTTP listener, management API and dashboard are configured through the environment
+# (PORT, MANAGEMENT_*, DASHBOARD_*), which overrides the file, so leave their host and port
+# out too. Empty means the built-in defaults, which are what the shipped hackerpot.toml
+# documents key by key.
+config: |
+  [logging]
+  format = "json"
+
+# The attacker-facing listeners. Each enabled one becomes a container port, a port on the
+# public Service and an ingress rule open to `networkPolicy.publicFrom`.
+honeypot:
+  # The HTTP honeypot ([server]); always on.
+  http:
+    port: 4004
+    servicePort: 80
+  # Protocol honeypots. `extraConfig` is appended inside the generated section, for any
+  # key other than enabled, host and port (banner, interactive, host_keys, ...).
+  ssh:
+    enabled: false
+    port: 2222
+    servicePort: 22
+    extraConfig: ""
+  ftp:
+    enabled: false
+    port: 2121
+    servicePort: 21
+    extraConfig: ""
+  telnet:
+    enabled: false
+    port: 2323
+    servicePort: 23
+    extraConfig: ""
+  smtp:
+    enabled: false
+    port: 2525
+    servicePort: 25
+    extraConfig: ""
+
+# The operator listeners. Each becomes a port on the internal ClusterIP Service only, and
+# the NetworkPolicy opens it to `networkPolicy.internalFrom` and nothing else.
+metrics:
+  # Counters plus the /health and /ready probes, with nothing captured: the default probe
+  # target, since it needs no key.
+  enabled: true
+  port: 9502
+  extraConfig: ""
+management:
+  # The REST API over captured data. Needs at least one key in the Secret.
+  enabled: false
+  port: 9500
+dashboard:
+  # The in-process dashboard. Needs a username and password in the Secret.
+  enabled: false
+  port: 9501
+  # Host names the dashboard answers to (DNS-rebinding defence), comma-separated.
+  allowedHosts: ""
+
+# Credentials, read from the environment rather than a file in the image. Either name an
+# existing Secret, or let the chart create one from the values below. The keys an existing
+# Secret must hold: management-api-keys (comma-separated), dashboard-username,
+# dashboard-password, redis-url, each only when the feature that reads it is enabled.
+secrets:
+  existingSecret: ""
+  managementApiKeys: ""
+  dashboardUsername: "ops"
+  dashboardPassword: ""
+  redisUrl: ""
+
+# A shared Redis for scores and blocks ([store.redis]); required for replicaCount > 1.
+# The URL comes from the Secret (redis-url), since it usually carries a password.
+redis:
+  enabled: false
+  scoreTtlSeconds: ""
+  # A memory bound, not a preference: see the comment on REDIS_MAX_HITS in docker-compose.yml.
+  maxHits: ""
+
+# Extra environment: plain values, and whole Secrets or ConfigMaps (for any variable the
+# config reads, e.g. HONEYTOKENS, TRUST_PROXY, TRUSTED_PROXIES).
+env: []
+envFrom: []
+
+# Where the hit log lives. emptyDir loses it with the pod; a PVC keeps it. Set
+# hitLog to "" to turn the file store off.
+persistence:
+  hitLog: /data/hits.jsonl
+  type: emptyDir # emptyDir | pvc
+  sizeLimit: 1Gi
+  existingClaim: ""
+  storageClassName: ""
+  size: 1Gi
+  accessModes: [ReadWriteOnce]
+
+# Which listener the probes use: metrics (default) or management. With neither enabled the
+# chart falls back to a TCP check on the HTTP port, which is liveness only.
+probes:
+  target: metrics
+  liveness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 3
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 2
+
+# Seconds a terminating pod keeps serving before the process receives SIGTERM (a preStop
+# sleep), so the endpoint removal reaches every load balancer before the listeners close.
+# The process then answers /ready with 503 for its own short shutdown. 0 turns it off.
+preStopSleepSeconds: 5
+terminationGracePeriodSeconds: 30
+
+service:
+  public:
+    # The attacker-facing Service. LoadBalancer or NodePort to receive internet traffic.
+    type: LoadBalancer
+    annotations: {}
+    # Keep the real client address: without it every hit is recorded from a node address.
+    externalTrafficPolicy: Local
+    loadBalancerSourceRanges: []
+  internal:
+    annotations: {}
+
+networkPolicy:
+  enabled: true
+  # Who may reach the honeypot ports. Empty means anyone, which is the point of a honeypot.
+  publicFrom: []
+  # Who may reach management, metrics and dashboard: NetworkPolicy peers, for example your
+  # Prometheus namespace. Empty means nobody (the kubelet's probes are not subject to it on
+  # common CNIs). Never 0.0.0.0/0.
+  internalFrom: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: monitoring
+  # Egress rules. Empty leaves egress unrestricted; set rules to confine a compromised pod.
+  egress: []
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: ""
+  maxUnavailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    # Memory is what an attacker inflates most directly; see the compose file.
+    memory: 512Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]

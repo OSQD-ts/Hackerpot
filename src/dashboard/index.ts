@@ -1,6 +1,11 @@
 export { DashboardConfigError, createDashboardHandler, maskIp, startDashboard } from "./server.js";
+// One access event as a flat log line, so the service's own log and an embedder's agree.
+export { dashboardAccessLine } from "./access.js";
 export { brokerSource, engineSource, managementApiSource, managementServerSource, storeSource, toDashboardSource } from "./source.js";
 export type { DashboardSource, DashboardSourceLike, ManagementApiSourceOptions, StoreSourceOptions } from "./source.js";
+// Several sensors read as one, and the Fleet screen's status and drift.
+export { DOWN_AFTER_MS, MAX_MERGED_ROWS, MAX_MERGED_TIMELINE, detectDrift, mergeActors, mergeExpositions, mergeIoc, mergeSessions, mergeStats, mergedSource } from "./merged.js";
+export type { DriftFinding, FleetMember, FleetReport, MergedSourceMember, MergedSourceOptions, SensorHealth } from "./merged.js";
 export { DASHBOARD_CSS, DASHBOARD_MARKUP, renderDashboardPage } from "./page.js";
 // Replaying a candidate rule set over recorded incidents, and reading a posted draft.
 export { candidatePolicy, parseRules, previewPolicy } from "./preview.js";
@@ -9,8 +14,15 @@ export type { PreviewChange, PreviewOptions, PreviewResult } from "./preview.js"
 export { FeedCounts } from "./counts.js";
 export type { CountsSnapshot, FeedCountsOptions } from "./counts.js";
 export type {
+  DashboardAccessEvent,
   DashboardAuth,
+  DashboardAuthorizeAnswer,
   DashboardBootstrap,
+  DashboardForwardAuthOptions,
+  DashboardIdentity,
+  DashboardOidcOptions,
+  DashboardRole,
+  DashboardRoleMap,
   DashboardControls,
   DashboardHandlerOptions,
   DashboardOptions,

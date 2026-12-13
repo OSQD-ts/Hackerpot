@@ -1,9 +1,12 @@
 import dgram from "node:dgram";
 import { redactIncident } from "../management/redact.js";
 import net from "node:net";
+import tls from "node:tls";
+import { MIN_TLS_VERSION } from "../internal/tls.js";
 import type { HoneypotHit } from "../types.js";
 import { syslogLine } from "./formats.js";
 import { formatTextLine } from "../internal/logfmt.js";
+import { ecsFormat, leefFormat, ocsfFormat } from "./siem.js";
 
 /**
  * Ships incidents to a syslog collector — the sink every SIEM already has an input
@@ -29,18 +32,58 @@ import { formatTextLine } from "../internal/logfmt.js";
  *    the loss is reported. A queue in front of an unavailable consumer is just
  *    unbounded memory growth moved somewhere less visible — the same call the webhook
  *    dispatcher and the firewall enforcer make.
+ *
+ * Framing differs by transport, on purpose. TCP keeps the newline framing it always used
+ * (RFC 6587's non-transparent framing), because that is what every collector configured
+ * for it today is parsing; changing it would break them silently. TLS is a new transport
+ * with a standard of its own, RFC 5425, which mandates octet counting — `MSG-LEN SP MSG` —
+ * so it uses that. The one-line rule still applies inside the frame: octet counting would
+ * carry a newline safely, but a collector that re-emits records line by line would not.
  */
 
+/** TLS settings for `protocol: "tls"` (RFC 5425). */
+export interface SyslogTlsOptions {
+  /** CA bundle the collector's certificate is verified against. Default: Node's bundled roots. */
+  ca?: string | Buffer;
+  /** Client certificate, for a collector that requires one. Needs `key`. */
+  cert?: string | Buffer;
+  /** Private key for `cert`. */
+  key?: string | Buffer;
+  /** Name the collector's certificate must carry. Default: `host`, when it is a name rather than an address. */
+  servername?: string;
+  /**
+   * Verify the collector's certificate. Default true.
+   *
+   * Off, the connection is encrypted to whoever answers — which on a network an attacker
+   * shares is the attacker. It exists for a first test against a collector with a
+   * self-signed certificate, and the service says so loudly when it is off.
+   */
+  rejectUnauthorized?: boolean;
+  /**
+   * How long a connection may take to finish its handshake, in ms. Default 10000.
+   *
+   * A collector that accepts the TCP connection and then never answers the TLS hello would
+   * otherwise hold the sink in "connecting" indefinitely: nothing errors, nothing reconnects,
+   * and every message is dropped against a socket that will never be ready.
+   */
+  handshakeTimeoutMs?: number;
+}
+
 /** Which rendering goes inside the syslog envelope. */
-export type SyslogMessageFormat = "cef" | "json" | "text";
+export type SyslogMessageFormat = "cef" | "json" | "text" | "ecs" | "leef" | "ocsf";
 
 export interface SyslogSinkOptions {
   /** Collector address. */
   host: string;
-  /** Collector port. Default 514. */
+  /** Collector port. Default 514, or 6514 for TLS. */
   port?: number;
-  /** Transport. UDP is fire-and-forget; TCP reconnects and reports what it drops. Default "udp". */
-  protocol?: "udp" | "tcp";
+  /**
+   * Transport. UDP is fire-and-forget; TCP reconnects and reports what it drops; TLS is TCP
+   * encrypted, with RFC 5425 octet-counting framing. Default "udp".
+   */
+  protocol?: "udp" | "tcp" | "tls";
+  /** Certificates and verification for `protocol: "tls"`. Ignored otherwise. */
+  tls?: SyslogTlsOptions;
   /** How the message inside the envelope is rendered. Default "cef" — what a SIEM parses natively. */
   format?: SyslogMessageFormat;
   /** Syslog facility (0-23). Default 13 (log audit). */
@@ -90,6 +133,9 @@ export interface SyslogSinkOptions {
 }
 
 const DEFAULT_PORT = 514;
+/** RFC 5425's registered port for syslog over TLS. */
+const DEFAULT_TLS_PORT = 6514;
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 1024;
 const DEFAULT_MAX_QUEUED_BYTES = 1024 * 1024;
 const RECONNECT_BASE_MS = 500;
@@ -118,7 +164,9 @@ function oneLine(text: string): string {
 export class SyslogSink {
   private readonly opts: SyslogSinkOptions;
   private readonly port: number;
-  private readonly protocol: "udp" | "tcp";
+  private readonly protocol: "udp" | "tcp" | "tls";
+  /** Replaced by `setTls()` on a reload; read when the next connection is opened. */
+  private tlsOptions: SyslogTlsOptions;
   private readonly format: SyslogMessageFormat;
   private readonly minScore: number;
   private readonly maxBytes: number;
@@ -129,6 +177,7 @@ export class SyslogSink {
 
   private udp: dgram.Socket | undefined;
   private tcp: net.Socket | undefined;
+  private handshakeTimer: NodeJS.Timeout | undefined;
   private tcpReady = false;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private reconnectAttempt = 0;
@@ -142,8 +191,9 @@ export class SyslogSink {
 
   constructor(options: SyslogSinkOptions) {
     this.opts = options;
-    this.port = options.port ?? DEFAULT_PORT;
     this.protocol = options.protocol ?? "udp";
+    this.port = options.port ?? (this.protocol === "tls" ? DEFAULT_TLS_PORT : DEFAULT_PORT);
+    this.tlsOptions = { ...options.tls };
     this.format = options.format ?? "cef";
     this.minScore = options.minScore ?? 0;
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
@@ -163,8 +213,17 @@ export class SyslogSink {
    * A no-op for UDP, which has nothing to establish.
    */
   start(): void {
-    if (this.closed || this.protocol !== "tcp") return;
+    if (this.closed || this.protocol === "udp") return;
     this.connectTcp();
+  }
+
+  /**
+   * Replaces the TLS certificates, for a reload. The open connection keeps the ones it was
+   * made with — it is already authenticated, and tearing it down would drop messages for
+   * nothing — and the next connection uses these.
+   */
+  setTls(options: SyslogTlsOptions): void {
+    this.tlsOptions = { ...options };
   }
 
   /** Subscribe to a broker. Returns nothing; use `detach()` to stop. */
@@ -196,11 +255,33 @@ export class SyslogSink {
     }
   }
 
+  /**
+   * Ships a message that is not an incident, such as an operator log entry, in the same
+   * envelope and over the same transport, with the same one-line and size guards. `minScore`
+   * does not apply. Never throws.
+   */
+  sendMessage(message: string, timestamp: string = new Date().toISOString()): void {
+    if (this.closed) return;
+    try {
+      const options: Parameters<typeof syslogLine>[1] = { message };
+      if (this.opts.hostname !== undefined) options.host = this.opts.hostname;
+      if (this.opts.facility !== undefined) options.facility = this.opts.facility;
+      if (this.opts.severity !== undefined) options.severity = this.opts.severity;
+      // With a message given, the envelope reads nothing from the incident but its timestamp.
+      const line = truncateBytes(oneLine(syslogLine({ timestamp } as HoneypotHit, options)), this.maxBytes);
+      if (this.protocol === "udp") this.sendUdp(line);
+      else this.sendTcp(line);
+    } catch (err) {
+      this.opts.onError?.(err as Error);
+    }
+  }
+
   /** Releases the transport. Safe to call when nothing was ever opened. */
   async close(): Promise<void> {
     this.closed = true;
     this.detach();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.clearHandshakeTimer();
     this.tcp?.destroy();
     this.tcp = undefined;
     this.tcpReady = false;
@@ -226,9 +307,42 @@ export class SyslogSink {
       // attacker-controlled fields for a line-oriented format.
       return syslogLine(hit, options);
     }
+    if (this.format === "leef") {
+      options.message = leefFormat(hit, { includeBody: this.includeBody, maxFieldChars: this.fieldBudget() });
+      return syslogLine(hit, options);
+    }
+    if (this.format === "ecs" || this.format === "ocsf") {
+      // The structured formats are clipped field by field until the whole line fits, because
+      // the final truncation in `send` cuts a JSON document into something no parser
+      // accepts. Each pass halves the per-field budget, down to 16 characters, which fits an
+      // ordinary incident well inside the 2048-byte floor the config enforces for these
+      // formats; only an incident with dozens of detections can still overrun. Measured on the
+      // finished line, envelope included, in bytes, since the ceiling is in bytes and a
+      // captured value can be three bytes a character.
+      const format = this.format === "ecs" ? ecsFormat : ocsfFormat;
+      let budget = this.fieldBudget();
+      let line = "";
+      for (let pass = 0; pass < 6; pass += 1) {
+        options.message = format(hit, { includeBody: this.includeBody, maxFieldChars: budget });
+        line = syslogLine(hit, options);
+        if (Buffer.byteLength(oneLine(line), "utf8") <= this.maxBytes || budget <= 16) break;
+        budget = Math.max(16, Math.floor(budget / 2));
+      }
+      return line;
+    }
     const event = this.event(hit);
     options.message = this.format === "json" ? JSON.stringify(event) : formatTextLine(event);
     return syslogLine(hit, options);
+  }
+
+  /**
+   * Characters one free-text field may take in the structured formats: a share of the
+   * message ceiling, so the handful of attacker-sized fields (path, User-Agent, summary,
+   * reason) fit together with the fixed fields. Below the ceiling it changes nothing; at
+   * 1024 bytes it keeps a long path from pushing the closing brace past the cut.
+   */
+  private fieldBudget(): number {
+    return Math.max(32, Math.floor(this.maxBytes / 8));
   }
 
   /** The field set the json/text renderings carry — the same shape the standalone log emits. */
@@ -245,6 +359,10 @@ export class SyslogSink {
       respondedWith: hit.respondedWith,
       detectors: hit.detections.map((d) => d.detector).join(","),
     };
+    if (hit.sensor !== undefined) {
+      event["sensor"] = hit.sensor.id;
+      if (hit.sensor.site !== undefined) event["site"] = hit.sensor.site;
+    }
     if (this.includeBody && hit.body !== undefined) event["body"] = hit.body;
     return event;
   }
@@ -279,7 +397,10 @@ export class SyslogSink {
       );
       return;
     }
-    this.tcp.write(`${line}\n`);
+    // RFC 5425 octet counting for TLS: the length is in bytes, not characters. TCP keeps
+    // its newline framing; see the module comment.
+    if (this.protocol === "tls") this.tcp.write(`${Buffer.byteLength(line, "utf8")} ${line}`);
+    else this.tcp.write(`${line}\n`);
   }
 
   /** Counts one dropped message, reporting the outage once rather than once per loss. */
@@ -292,7 +413,7 @@ export class SyslogSink {
 
   private connectTcp(): void {
     if (this.closed || this.tcp) return;
-    const socket = net.connect({ host: this.opts.host, port: this.port });
+    const socket = this.protocol === "tls" ? this.connectTls() : net.connect({ host: this.opts.host, port: this.port });
     this.tcp = socket;
     // Attach before anything else can emit: an 'error' with no listener is rethrown
     // as an uncaughtException, and a refused connection to a collector that is simply
@@ -302,7 +423,10 @@ export class SyslogSink {
       this.teardownTcp();
     });
     socket.on("close", () => this.teardownTcp());
-    socket.on("connect", () => {
+    // For TLS the socket is only usable once the handshake has verified the collector;
+    // `connect` fires before that, and a message written then would go to an unverified peer.
+    socket.on(this.protocol === "tls" ? "secureConnect" : "connect", () => {
+      this.clearHandshakeTimer();
       this.tcpReady = true;
       this.reconnectAttempt = 0;
       if (this.dropped > 0 && this.outageReported) {
@@ -314,7 +438,42 @@ export class SyslogSink {
     socket.unref();
   }
 
+  /**
+   * Opens the TLS connection, armed with a handshake deadline. A stalled handshake is torn
+   * down like any other failure, so it reconnects with backoff and its messages count as
+   * dropped rather than waiting on a socket that will never become ready.
+   */
+  private connectTls(): tls.TLSSocket {
+    const options = this.tlsOptions;
+    const servername = options.servername ?? (net.isIP(this.opts.host) === 0 ? this.opts.host : undefined);
+    const socket = tls.connect({
+      host: this.opts.host,
+      port: this.port,
+      minVersion: MIN_TLS_VERSION,
+      rejectUnauthorized: options.rejectUnauthorized !== false,
+      ...(servername !== undefined && servername !== "" ? { servername } : {}),
+      ...(options.ca !== undefined ? { ca: options.ca } : {}),
+      ...(options.cert !== undefined ? { cert: options.cert } : {}),
+      ...(options.key !== undefined ? { key: options.key } : {}),
+    });
+    const timeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    this.handshakeTimer = setTimeout(() => {
+      this.handshakeTimer = undefined;
+      if (this.tcp !== socket || this.tcpReady) return;
+      this.opts.onError?.(new Error(`syslog ${this.opts.host}:${this.port}: TLS handshake did not finish within ${timeoutMs} ms`));
+      this.teardownTcp();
+    }, timeoutMs);
+    this.handshakeTimer.unref?.();
+    return socket;
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer) clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = undefined;
+  }
+
   private teardownTcp(): void {
+    this.clearHandshakeTimer();
     this.tcp?.destroy();
     this.tcp = undefined;
     this.tcpReady = false;

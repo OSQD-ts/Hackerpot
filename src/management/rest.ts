@@ -11,6 +11,10 @@ export interface IncidentQuery {
   detector?: string;
   /** Max rows returned (most recent first). Default 100, max 1000. */
   limit?: number;
+  /** Only incidents stamped with this sensor id. */
+  sensor?: string;
+  /** Only incidents stamped with this site. */
+  site?: string;
 }
 
 export interface StatsSummary {
@@ -31,6 +35,12 @@ function parseQuery(search: URLSearchParams): IncidentQuery {
   if (ip) query.ip = ip;
   const detector = search.get("detector");
   if (detector) query.detector = detector;
+  // Compared for equality against the stamp, never parsed, so no length or grammar check is
+  // needed for safety; the cap only stops a pasted page of text being carried around.
+  const sensor = search.get("sensor");
+  if (sensor) query.sensor = sensor.slice(0, 256);
+  const site = search.get("site");
+  if (site) query.site = site.slice(0, 256);
   const limit = search.get("limit");
   // Only a value that actually parses becomes a limit. `Number("abc")` is NaN, and NaN
   // survives the `Math.min(Math.max(1, n), 1000)` clamp below unchanged — every
@@ -57,6 +67,8 @@ export async function listIncidents(store: HitStore, search: URLSearchParams): P
   const hitQuery: HitQuery = { limit };
   if (query.ip !== undefined) hitQuery.ip = query.ip;
   if (query.detector !== undefined) hitQuery.detector = query.detector;
+  if (query.sensor !== undefined) hitQuery.sensor = query.sensor;
+  if (query.site !== undefined) hitQuery.site = query.site;
   if (sinceMs !== undefined && !Number.isNaN(sinceMs)) hitQuery.sinceMs = sinceMs;
 
   const matched = await queryHits(store, hitQuery);

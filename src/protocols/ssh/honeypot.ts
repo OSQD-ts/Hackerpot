@@ -317,6 +317,7 @@ export class SshHoneypot {
       score: incident.score,
       totalScore: priorScore + incident.score,
       respondedWith: "ssh-capture",
+      ...(this.opts.sensor !== undefined ? { sensor: this.opts.sensor } : {}),
     };
   }
 }

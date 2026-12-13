@@ -34,7 +34,7 @@ function schemaKeys(): Array<[string, string]> {
         policy: { rules: [{ id: "r", respond_with: "block" }] },
         actors: [{ name: "a", ip: ["192.0.2.1"] }],
         webhooks: [{ url: "https://example.com/hook" }],
-        management: { webhooks: [{ url: "https://example.com/hook" }] },
+        management: { webhooks: [{ url: "https://example.com/hook" }], keys: [{ name: "k", key: "secret", scopes: ["admin"] }] },
         detectors: { "decoy-path": { decoys: [{ id: "d", path: "/x" }] } },
       },
       "<reference>",

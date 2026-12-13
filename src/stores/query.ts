@@ -15,6 +15,8 @@ export function matchesQuery(hit: HoneypotHit, query: HitQuery): boolean {
   if (query.ip !== undefined && hit.ip !== query.ip) return false;
   if (query.fingerprint !== undefined && hit.fingerprint !== query.fingerprint) return false;
   if (query.detector !== undefined && !hit.detections.some((d) => d.detector === query.detector)) return false;
+  if (query.sensor !== undefined && hit.sensor?.id !== query.sensor) return false;
+  if (query.site !== undefined && hit.sensor?.site !== query.site) return false;
   if (query.sinceMs !== undefined) {
     const at = Date.parse(hit.timestamp);
     // An unparseable timestamp cannot be shown to satisfy "at or after T", and a
@@ -22,6 +24,11 @@ export function matchesQuery(hit: HoneypotHit, query: HitQuery): boolean {
     if (Number.isNaN(at) || at < query.sinceMs) return false;
   }
   return true;
+}
+
+/** True when `query` narrows by anything but `limit`, so a store must look at each hit rather than take the newest N. */
+export function isFiltered(query: HitQuery): boolean {
+  return query.ip !== undefined || query.detector !== undefined || query.fingerprint !== undefined || query.sinceMs !== undefined || query.sensor !== undefined || query.site !== undefined;
 }
 
 /**
@@ -41,9 +48,7 @@ export function takeLatest<T>(hits: T[], limit: number | undefined): T[] {
  * fallback for any store without a native `query()`.
  */
 export function applyQuery(hits: HoneypotHit[], query: HitQuery): HoneypotHit[] {
-  const filtered = query.ip !== undefined || query.detector !== undefined || query.fingerprint !== undefined || query.sinceMs !== undefined
-    ? hits.filter((hit) => matchesQuery(hit, query))
-    : hits;
+  const filtered = isFiltered(query) ? hits.filter((hit) => matchesQuery(hit, query)) : hits;
   return takeLatest(filtered, query.limit);
 }
 

@@ -1,10 +1,14 @@
 export { ManagementServer } from "./server.js";
-export type { ManagementServerOptions } from "./server.js";
+export type { ManagementRefusal, ManagementServerOptions } from "./server.js";
+export { DEFAULT_ROUTE_SCOPES, KeyRing, MANAGEMENT_SCOPES, RouteScopes, hasScope } from "./keys.js";
+export type { AuthenticatedKey, KeyCheck, ManagementKey, ManagementScope, RouteAccess, RouteScope } from "./keys.js";
 export { IncidentBroker } from "./broker.js";
 export { MetricsListener } from "./metrics-listener.js";
 export type { MetricsListenerOptions } from "./metrics-listener.js";
+export { Readiness, STORE_CHECK_CACHE_MS, readinessStatus, storeReadinessCheck } from "./readiness.js";
+export type { ReadinessCheck, ReadinessOptions, ReadinessReport } from "./readiness.js";
 export { WebhookDispatcher } from "./webhooks.js";
-export { escapeDiscord, escapeSlack, renderAlert, renderAnomaly } from "./alerts.js";
+export { escapeDiscord, escapeSlack, renderAlert, renderAnomaly, renderOperatorEntry } from "./alerts.js";
 export type { AlertFormat, RenderedAlert } from "./alerts.js";
 export type { WebhookDispatcherOptions } from "./webhooks.js";
 export { extractApiKey, isAuthorized } from "./auth.js";
@@ -14,3 +18,10 @@ export { DURATION_BUCKETS_MS, IncidentCounters, SCORE_BUCKETS, renderMetrics } f
 export type { EngineCounters } from "./metrics.js";
 export { REDACTED, isSecretHeader, redactIncident } from "./redact.js";
 export type { Incident, ManagementConfig, WebhookConfig } from "./types.js";
+export type { ClientAuthMode, ListenerTlsOptions, ManagementTlsOptions } from "./types.js";
+// TAXII 2.1, for an application that mounts it on a listener of its own. The scope constant is
+// public so an authorisation layer can name what these routes need.
+export { INTEL_EXPORT_SCOPE, STIX_MEDIA_TYPE, TAXII_MAX_LIMIT, TAXII_MEDIA_TYPE, handleTaxii } from "./taxii.js";
+export type { TaxiiRequest, TaxiiResponse } from "./taxii.js";
+export { ADMIN_ROUTES } from "./server.js";
+export type { PrivacyRequestHandler } from "./server.js";

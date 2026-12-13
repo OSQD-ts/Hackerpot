@@ -21,7 +21,7 @@ const bootstrap: DashboardBootstrap = {
   title: 'ops </script><script>alert("x")</script> $& honeypot',
   instance: "edge-1",
   version: "0.1.0",
-  sections: { overview: true, incidents: true, statistics: true, sessions: true, actors: true, intel: true },
+  sections: { overview: true, incidents: true, statistics: true, sessions: true, actors: true, intel: true, fleet: false },
   controls: { testRequest: false, previewPolicy: false, editPolicy: false },
   links: [{ label: "Runbook", href: "https://runbook.example" }],
   source: "this process",
@@ -160,7 +160,7 @@ describe("dashboard page", () => {
     expect(ids.size).toBeGreaterThan(40);
     const missing = [...ids].filter((id) => !DASHBOARD_MARKUP.includes(`id="${id}"`));
     expect(missing).toEqual([]);
-    for (const tab of ["overview", "incidents", "statistics", "sessions", "actors", "intel"]) {
+    for (const tab of ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet"]) {
       expect(DASHBOARD_MARKUP).toContain(`id="tab-${tab}"`);
       expect(DASHBOARD_MARKUP).toContain(`id="pane-${tab}"`);
     }
@@ -168,14 +168,15 @@ describe("dashboard page", () => {
 
   it("makes every tab a keyboard-reachable tab bound to its panel", () => {
     const tabs = DASHBOARD_MARKUP.match(/<button[^>]*role="tab"[^>]*>/g) ?? [];
-    // One per screen: the six sections, plus Policy and Reference, which the client removes when
-    // no policy control was granted and never, respectively.
-    expect(tabs).toHaveLength(8);
+    // One per screen: the six sections, Fleet (removed unless the source has sensors to describe),
+    // plus Policy and Reference, which the client removes when no policy control was granted and
+    // never, respectively.
+    expect(tabs).toHaveLength(9);
     for (const tab of tabs) {
       expect(tab).toMatch(/aria-controls="pane-[a-z]+"/);
       expect(tab).toMatch(/type="button"/);
     }
     expect(DASHBOARD_MARKUP).toContain('role="tablist"');
-    expect(DASHBOARD_MARKUP.match(/role="tabpanel"/g)).toHaveLength(8);
+    expect(DASHBOARD_MARKUP.match(/role="tabpanel"/g)).toHaveLength(9);
   });
 });

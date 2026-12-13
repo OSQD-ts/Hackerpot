@@ -1,0 +1,250 @@
+# HackerPot for Kubernetes without Helm: the chart in deploy/helm/hackerpot rendered once
+# with its default values (one replica, the HTTP honeypot on a LoadBalancer, the metrics
+# listener with /health and /ready on an internal ClusterIP, a NetworkPolicy keeping the
+# operator port off the public side, an emptyDir for the hit log).
+#
+#   kubectl apply -n hackerpot -f deploy/kubernetes/hackerpot.yaml
+#
+# Regenerated from the chart with:
+#
+#   helm template hackerpot deploy/helm/hackerpot --set fullnameOverride=hackerpot \
+#     | grep -v -e '^# Source:' -e 'helm.sh/chart:' -e 'app.kubernetes.io/managed-by:'
+#
+# The config lives in the ConfigMap below; editing it there does not roll the pods (the
+# chart's checksum annotation does that), so run `kubectl rollout restart
+# deployment/hackerpot` after a change. For the management API, the dashboard, Redis or
+# the protocol honeypots, use the chart: each adds ports, Secrets and policy rules that
+# have to agree with one another. See docs/integration/kubernetes.md.
+---
+# Two ingress rules, never merged. The honeypot ports are open to `publicFrom` (anyone, by
+# default). The operator ports are open to `internalFrom` only, and with it empty there is
+# no rule for them at all: a rule that lists ports without `from` would admit every source,
+# which is exactly the mistake this policy exists to prevent.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hackerpot
+  labels:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+    app.kubernetes.io/version: "0.4.1"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hackerpot
+      app.kubernetes.io/instance: hackerpot
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hackerpot
+  labels:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+    app.kubernetes.io/version: "0.4.1"
+# The honeypot never talks to the Kubernetes API, and a token mounted in the one pod whose
+# job is to be attacked is a credential handed to whoever gets a shell in it.
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hackerpot
+  labels:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+    app.kubernetes.io/version: "0.4.1"
+data:
+  hackerpot.toml: |
+    
+    [logging]
+    format = "json"
+    
+    # --- written by the chart from its values; edit the values, not these -------------
+    [metrics]
+    enabled = true
+    host = "0.0.0.0"
+    port = 9502
+    
+    [ftp]
+    enabled = false
+    host = "0.0.0.0"
+    port = 2121
+    
+    [smtp]
+    enabled = false
+    host = "0.0.0.0"
+    port = 2525
+    
+    [ssh]
+    enabled = false
+    host = "0.0.0.0"
+    port = 2222
+    
+    [telnet]
+    enabled = false
+    host = "0.0.0.0"
+    port = 2323
+---
+# The operator Service: ClusterIP only, never a LoadBalancer. Everything on it shows
+# captured attacker data or how detection behaves; the NetworkPolicy narrows it further.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hackerpot-internal
+  labels:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+    app.kubernetes.io/version: "0.4.1"
+    app.kubernetes.io/component: operator
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+  ports:
+    - name: metrics
+      port: 9502
+      targetPort: metrics
+      protocol: TCP
+---
+# The attacker-facing Service: the honeypot ports and nothing else. Management, metrics and
+# the dashboard are on the internal Service, so no address this one is reachable on can
+# ever reach them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hackerpot
+  labels:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+    app.kubernetes.io/version: "0.4.1"
+    app.kubernetes.io/component: honeypot
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hackerpot
+  labels:
+    app.kubernetes.io/name: hackerpot
+    app.kubernetes.io/instance: hackerpot
+    app.kubernetes.io/version: "0.4.1"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hackerpot
+      app.kubernetes.io/instance: hackerpot
+  template:
+    metadata:
+      annotations:
+        # A changed config or Secret rolls the pods: the service reads both only at start
+        # (SIGHUP reloads part of the file, but nothing here sends one).
+        checksum/config: ccc206e376a7acc6019e715c48bdd902b835c40c6ca565341eb3279f1e9fbbf8
+      labels:
+        app.kubernetes.io/name: hackerpot
+        app.kubernetes.io/instance: hackerpot
+    spec:
+      serviceAccountName: hackerpot
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: hackerpot
+          image: ghcr.io/osqd-ts/hackerpot:0.4.1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env:
+            - name: HACKERPOT_CONFIG
+              value: /etc/hackerpot/hackerpot.toml
+            - name: HOST
+              value: "0.0.0.0"
+            - name: PORT
+              value: "4004"
+            - name: HIT_LOG
+              value: "/data/hits.jsonl"
+          ports:
+            - name: http
+              containerPort: 4004
+              protocol: TCP
+            - name: metrics
+              containerPort: 9502
+              protocol: TCP
+          # Liveness asks "is the process wedged" and restarts it if so; readiness asks
+          # "route traffic here" and only removes it from the Service. A store outage fails
+          # readiness and never liveness, so a Redis blip drains traffic instead of
+          # restarting every replica at once.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            failureThreshold: 3
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: metrics
+            failureThreshold: 2
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/hackerpot
+              readOnly: true
+            - name: data
+              mountPath: /data
+            # readOnlyRootFilesystem: the one scratch path Node may want.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: hackerpot
+        - name: data
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi

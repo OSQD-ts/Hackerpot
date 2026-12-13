@@ -1,4 +1,5 @@
 import type { HitStore, HoneypotHit } from "../../types.js";
+import type { SensorStamp } from "../../sensor.js";
 
 export type TelnetFinding = "telnet-auth-bruteforce" | "telnet-command" | "telnet-session" | "telnet-scan";
 
@@ -49,6 +50,8 @@ export interface TelnetHoneypotOptions {
   store?: HitStore;
   /** Called for every Telnet incident, mapped into the same HoneypotHit shape as HTTP hits. */
   onHit?: (hit: HoneypotHit) => void | Promise<void>;
+  /** Stamped on every hit this listener maps, so a fleet can tell which sensor caught it. See `SensorStamp`. */
+  sensor?: SensorStamp;
   /** Protocol-native callback, if you want the raw Telnet incident too. */
   onIncident?: (incident: TelnetIncident) => void | Promise<void>;
   /** Surfaces an error from recording an incident (a failing store/onHit) — reporting never throws regardless. */

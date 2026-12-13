@@ -370,6 +370,7 @@ export class TelnetHoneypot {
       score: incident.score,
       totalScore: priorScore + incident.score,
       respondedWith: "telnet-capture",
+      ...(this.opts.sensor !== undefined ? { sensor: this.opts.sensor } : {}),
     };
   }
 }

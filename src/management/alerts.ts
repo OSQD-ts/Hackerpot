@@ -1,5 +1,6 @@
 import type { TrafficAnomaly } from "../audit.js";
 import type { Incident } from "./types.js";
+import type { OperatorLogEntry } from "../oplog.js";
 
 /**
  * Alert rendering for the chat destinations.
@@ -86,6 +87,8 @@ function alertLines(incident: Incident, omitBody: boolean): string[] {
     `request: ${incident.method} ${incident.path}`,
     `response: ${incident.respondedWith}  ·  ${incident.timestamp}`,
   ];
+  // Short, and the operator's own words, but escaped with the rest all the same.
+  if (incident.sensor !== undefined) lines.push(`sensor: ${incident.sensor.id}${incident.sensor.site !== undefined ? ` (${incident.sensor.site})` : ""}`);
   const reason = incident.detections[0]?.summary;
   if (reason) lines.push(`reason: ${reason}`);
   const ua = incident.headers["user-agent"];
@@ -167,4 +170,15 @@ export function renderSuppressedSummary(format: AlertFormat, count: number, wind
   if (format === "slack") return JSON.stringify({ text, unfurl_links: false, unfurl_media: false });
   if (format === "discord") return JSON.stringify({ content: text, allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS });
   return JSON.stringify({ type: "suppressed", count, windowSeconds });
+}
+
+/**
+ * An operator log entry as a delivery. The actor and target can quote a client (a refused
+ * call records the route it asked for), so the chat formats escape them like any alert line.
+ */
+export function renderOperatorEntry(format: AlertFormat, entry: OperatorLogEntry): string {
+  if (format === "hackerpot") return JSON.stringify({ type: "oplog", entry });
+  const lines = [`hackerpot operator log — ${entry.action} (${entry.outcome})`, `by ${entry.actor}${entry.target !== undefined ? ` on ${entry.target}` : ""}`, `at ${entry.ts}`];
+  if (format === "slack") return JSON.stringify({ text: truncate(lines.map(escapeSlack).join("\n"), SLACK_LIMIT), unfurl_links: false, unfurl_media: false });
+  return JSON.stringify({ content: truncate(lines.map(escapeDiscord).join("\n"), DISCORD_LIMIT), allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS });
 }

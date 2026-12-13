@@ -207,6 +207,15 @@ Every release also pushes the container image `ghcr.io/osqd-ts/hackerpot` tagged
 linux/arm64. Every push to `main` pushes `edge`, after the image has been started and
 probed in CI.
 
+Supply chain, all from the workflows and nothing to do by hand: the publish job verifies
+dependency registry signatures (`npm audit signatures`), publishes with npm provenance, and
+attaches a CycloneDX SBOM of the package (`npm sbom`) to the GitHub release it creates for the
+tag. Every pushed image, release or `edge`, carries BuildKit's SBOM and `mode=max` provenance,
+is signed by digest with cosign keyless signing, and has a CycloneDX SBOM attestation. The
+Helm chart's `version`/`appVersion` and the plain manifests' image tag are set by
+`scripts/set-version.mjs` with everything else. How users check all of it is in
+[verifying a release](docs/integration/docker.md#verifying-a-release).
+
 Record user-facing changes under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) as part of the
 change itself; at release time that section is renamed to the version.
 

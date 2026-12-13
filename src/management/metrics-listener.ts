@@ -1,8 +1,12 @@
 import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { IpAllowlist } from "../allowlist.js";
 import type { IncidentBroker } from "./broker.js";
 import { type EngineCounters, IncidentCounters } from "./metrics.js";
+import type { ListenerTlsOptions } from "./types.js";
+import { clientCertificate, secureContextOptions, serverTlsOptions, validateListenerTls } from "../internal/tls.js";
+import { Readiness, readinessStatus } from "./readiness.js";
 
 export interface MetricsListenerOptions {
   /** Default 127.0.0.1. */
@@ -19,7 +23,18 @@ export interface MetricsListenerOptions {
   gauges?: () => Record<string, number> | Promise<Record<string, number>>;
   /** What the engine counts that no incident carries. Pass `() => engine.counters()`. */
   engineCounters?: () => EngineCounters;
+  /**
+   * What `/ready` reports. Share the service's one, so this listener and the management API
+   * agree. Omitted, only the shutdown latch is reported.
+   */
+  readiness?: Readiness;
   onError?: (error: Error) => void;
+  /**
+   * Serve HTTPS instead of plain HTTP. With `clientAuth: "require"` a scraper needs a
+   * certificate that verifies against `ca` — the only credential this listener has, since it
+   * takes no API key. Unset: plain HTTP, as before.
+   */
+  tls?: ListenerTlsOptions;
 }
 
 /**
@@ -30,6 +45,13 @@ export interface MetricsListenerOptions {
  * that, and a listener that can only ever answer with counters has nothing to leak, so it can
  * sit on a network the management API never should. Counted from published incidents, as the
  * management server's own `/metrics` is, so it never reads the store.
+ *
+ * It also answers the two probes, `/health` (alive) and `/ready` (route traffic here), for a
+ * deployment that runs without the management API. They belong here rather than on a port of
+ * their own: like the counters, they carry nothing captured, so they can share the network
+ * this listener already sits on, and an exporter answering its own probes on its metrics port
+ * is the shape operators already expect. The configured metrics path wins if it is set to one
+ * of them, so no existing scrape target changes meaning.
  */
 export class MetricsListener {
   private readonly counters = new IncidentCounters();
@@ -37,7 +59,9 @@ export class MetricsListener {
   private readonly port: number;
   private readonly path: string;
   private readonly allowed: IpAllowlist | undefined;
-  private server: http.Server | undefined;
+  private server: http.Server | https.Server | undefined;
+  private tls: ListenerTlsOptions | undefined;
+  readonly readiness: Readiness;
 
   constructor(private readonly options: MetricsListenerOptions) {
     this.host = options.host ?? "127.0.0.1";
@@ -45,6 +69,22 @@ export class MetricsListener {
     this.path = options.path ?? "/metrics";
     this.allowed = options.allowedClients && options.allowedClients.length > 0 ? new IpAllowlist([...options.allowedClients]) : undefined;
     options.broker.subscribe((incident) => this.counters.record(incident));
+    this.readiness = options.readiness ?? new Readiness();
+    this.tls = options.tls;
+    if (this.tls) validateListenerTls("metrics listener tls", this.tls);
+  }
+
+  /** True when the listener serves HTTPS. */
+  get secure(): boolean {
+    return this.tls !== undefined;
+  }
+
+  /** Swaps the certificate, key and CA bundle for new handshakes, without re-binding. See `ManagementServer.reloadTls`. */
+  reloadTls(material: Pick<ListenerTlsOptions, "cert" | "key" | "ca">): void {
+    if (!this.tls) throw new Error("the metrics listener is not serving TLS, so there is no certificate to reload");
+    const next: ListenerTlsOptions = { ...this.tls, ...material };
+    if (this.server instanceof https.Server) this.server.setSecureContext(secureContextOptions(next));
+    this.tls = next;
   }
 
   /** The exposition text this listener serves. */
@@ -55,13 +95,14 @@ export class MetricsListener {
   }
 
   async listen(): Promise<void> {
-    const server = http.createServer((request, response) => {
+    const handler = (request: http.IncomingMessage, response: http.ServerResponse): void => {
       void this.handle(request, response).catch((error: unknown) => {
         this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
         if (!response.headersSent) response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
         response.end("Internal Server Error");
       });
-    });
+    };
+    const server = this.tls ? https.createServer(serverTlsOptions(this.tls), handler) : http.createServer(handler);
     // A scrape is one small request; nothing legitimate holds a connection open for long.
     server.requestTimeout = 10_000;
     server.headersTimeout = 10_000;
@@ -83,7 +124,29 @@ export class MetricsListener {
       request.socket.destroy();
       return;
     }
+    // `optional` lets a scraper connect with a certificate that does not verify; it is
+    // refused the same way as a peer outside allowed_clients.
+    const mode = this.tls?.clientAuth ?? "none";
+    if (mode !== "none") {
+      const certificate = clientCertificate(request);
+      if (certificate === "rejected" || (mode === "require" && certificate !== "verified")) {
+        request.socket.destroy();
+        return;
+      }
+    }
     const path = (request.url ?? "/").split("?")[0];
+    if (path !== this.path && (path === "/health" || path === "/ready") && (request.method === "GET" || request.method === "HEAD")) {
+      let status = 200;
+      let body: unknown = { status: "ok" };
+      if (path === "/ready") {
+        const report = await this.readiness.report();
+        status = readinessStatus(report);
+        body = report;
+      }
+      response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(request.method === "HEAD" ? undefined : JSON.stringify(body));
+      return;
+    }
     if (path !== this.path) {
       response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       response.end("Not Found");
@@ -106,6 +169,7 @@ export class MetricsListener {
   async close(): Promise<void> {
     const server = this.server;
     if (!server) return;
+    this.readiness.shutdown();
     this.server = undefined;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeAllConnections?.();

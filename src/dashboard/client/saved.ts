@@ -1,6 +1,6 @@
 // Kept identical in hackerpot and bothandlerjs. Change both, or neither.
 
-import { apiUrl } from "./api.js";
+import { apiUrl, writeHeaders } from "./api.js";
 import { isEmbedded } from "./dom.js";
 
 /**
@@ -75,7 +75,7 @@ async function send(body: unknown): Promise<{ ok: boolean; filters?: SavedFilter
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
-      headers: { accept: "application/json", "content-type": "application/json" },
+      headers: writeHeaders(),
       body: JSON.stringify(body),
     });
     const text = await response.text();

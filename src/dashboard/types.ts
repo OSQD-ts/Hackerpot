@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Clock } from "../internal/clock.js";
+import type { OperatorLog } from "../oplog.js";
 
 /**
  * How a viewer proves they may read the dashboard.
@@ -12,26 +13,171 @@ import type { Clock } from "../internal/clock.js";
  * Adapted from bothandlerjs.
  */
 export type DashboardAuth =
-  /** HTTP Basic. Both halves are compared in constant time. */
-  | { username: string; password: string }
+  /**
+   * HTTP Basic. Both halves are compared in constant time. `role` is what the one account may
+   * do; default `"admin"`, which is what this mode always meant: every granted control.
+   */
+  | { username: string; password: string; role?: DashboardRole }
   /**
    * A shared secret, accepted as `Authorization: Bearer <token>` or as `?token=<token>` so a
    * link can be opened directly. The query form lands in browser history and proxy logs:
-   * fine for a laptop, a poor idea for a shared deployment.
+   * fine for a laptop, a poor idea for a shared deployment. `role` as for Basic, default
+   * `"admin"`.
    */
-  | { token: string }
+  | { token: string; role?: DashboardRole }
   /**
    * Your own check: a session cookie, an SSO header your gateway sets, an mTLS subject.
    * Return `true` or a non-empty string (such as the viewer's name) to admit, and anything
-   * else, including `""`, to refuse. A throwing check is a refusal. The dashboard is
-   * read-only, so the name is not recorded anywhere.
+   * else, including `""`, to refuse. A throwing check is a refusal. Return `{ name, role }`
+   * to admit with a role; a bare `true` or name is an `"admin"`, as it always was. The name
+   * is what a policy change is attributed to and what {@link DashboardOptions.onAccess} reports.
    */
-  | { authorize: (request: IncomingMessage) => boolean | string | Promise<boolean | string> }
+  | { authorize: (request: IncomingMessage) => DashboardAuthorizeAnswer | Promise<DashboardAuthorizeAnswer> }
+  /** Single sign-on against an OpenID Connect provider. See {@link DashboardOidcOptions}. */
+  | { oidc: DashboardOidcOptions }
+  /**
+   * Identity asserted by a reverse proxy that already authenticated the person (authentik's
+   * proxy outpost, oauth2-proxy, Authelia). See {@link DashboardForwardAuthOptions}.
+   */
+  | { forwardAuth: DashboardForwardAuthOptions }
   /**
    * No authentication. An explicit, greppable opt-out: write it when something in front of
    * the dashboard already authenticates, never merely to make the startup error go away.
    */
   | false;
+
+/** What an `authorize` hook may answer: refuse, admit, admit by name, or admit with a role. */
+export type DashboardAuthorizeAnswer = boolean | string | { name: string; role?: DashboardRole };
+
+/**
+ * What a signed-in person may do, within the controls the deployment granted.
+ *
+ * - `viewer` reads every section the deployment shows, and nothing else.
+ * - `analyst` may also probe: try a request (`testRequest`), preview a rule set
+ *   (`previewPolicy`), and keep saved filters.
+ * - `admin` may also change the engine: replace the running policy (`editPolicy`).
+ *
+ * A role narrows {@link DashboardControls}; it never widens them.
+ */
+export type DashboardRole = "viewer" | "analyst" | "admin";
+
+/** Group (or role) names from the identity provider, per dashboard role. The strongest match wins. */
+export interface DashboardRoleMap {
+  admin?: readonly string[];
+  analyst?: readonly string[];
+  viewer?: readonly string[];
+}
+
+/**
+ * OpenID Connect sign-in: the authorization code flow with PKCE (S256), `state` and `nonce`.
+ *
+ * The provider is found by discovery from `issuer`. The ID token is verified here, with
+ * nothing but `node:crypto`: its signature against the provider's published keys (RSA,
+ * RSA-PSS, ECDSA, Ed25519; never `none`, never an HMAC), its issuer, audience, authorized
+ * party, lifetime and nonce. A session is then kept on the server and the browser holds an
+ * opaque random id in an `HttpOnly`, `SameSite=Lax` cookie.
+ */
+export interface DashboardOidcOptions {
+  /**
+   * The provider's issuer, exactly as it publishes it. authentik's has a trailing slash
+   * (`https://auth.example.com/application/o/hackerpot/`); write it as the provider does.
+   * `https` is required except on a loopback host.
+   */
+  issuer: string;
+  clientId: string;
+  /** Omit for a public client (no secret; PKCE alone protects the code). */
+  clientSecret?: string;
+  /**
+   * The callback registered with the provider: this dashboard's `<base>/auth/callback`, as a
+   * browser reaches it. Its scheme decides the cookie: `https` gives a `Secure`, `__Host-`
+   * cookie; `http` is accepted only on a loopback host.
+   */
+  redirectUri: string;
+  /** Default `["openid", "profile", "email"]`. `openid` is always sent. */
+  scopes?: readonly string[];
+  /** How the secret is presented at the token endpoint. Default `client_secret_basic` with a secret, `none` without. */
+  tokenEndpointAuth?: "client_secret_basic" | "client_secret_post" | "none";
+  /**
+   * Presets for one provider. `"authentik"` sets `roleClaim = "groups"` and the default
+   * scopes; anything set explicitly still wins. Default `"generic"`.
+   */
+  provider?: "generic" | "authentik";
+  /** The claim holding groups or roles, as a dotted path (`realm_access.roles`). Default `"groups"`. */
+  roleClaim?: string;
+  roles?: DashboardRoleMap;
+  /** The role of somebody whose groups match nothing. Default `"none"`: refused. */
+  defaultRole?: DashboardRole | "none";
+  /** Admit only these email domains (from a verified `email` claim). Empty admits any. */
+  allowedDomains?: readonly string[];
+  /** Claims that must hold a value: `{ "email_verified": "true" }`. An array claim must contain it. */
+  requiredClaims?: Readonly<Record<string, string>>;
+  /** Where the provider sends the browser after it signs the person out. Default the dashboard itself. */
+  postLogoutRedirectUri?: string;
+  /** Idle timeout of a session. Default 30 minutes. */
+  sessionIdleMs?: number;
+  /** Absolute lifetime of a session, however busy. Default 12 hours. */
+  sessionMaxMs?: number;
+  /** Most concurrent sessions; past it the oldest is ended. Default 1000. */
+  maxSessions?: number;
+  /** Clock skew tolerated on `exp`, `iat` and `nbf`. Default 60 seconds. */
+  clockSkewMs?: number;
+  /** How long discovery is trusted before it is fetched again. Default 1 hour. */
+  discoveryTtlMs?: number;
+}
+
+/**
+ * Identity from a reverse proxy that authenticates in front of the dashboard.
+ *
+ * The headers are believed only from `trustedProxies`. A request from any other peer is
+ * refused, whatever headers it carries — falling back to "anonymous" would turn a
+ * misrouted request into an admission. Defaults are authentik's proxy outpost headers.
+ */
+export interface DashboardForwardAuthOptions {
+  /** Addresses or CIDRs of the proxies allowed to assert identity. Required and non-empty. */
+  trustedProxies: readonly string[];
+  /** Default `"x-authentik-username"`. Authelia: `"remote-user"`; oauth2-proxy: `"x-forwarded-user"`. */
+  userHeader?: string;
+  /** Default `"x-authentik-email"`. */
+  emailHeader?: string;
+  /** Default `"x-authentik-groups"`. Authelia: `"remote-groups"`; oauth2-proxy: `"x-forwarded-groups"`. */
+  groupsHeader?: string;
+  /** Default `"|"` (authentik). Authelia and oauth2-proxy use `","`. */
+  groupsSeparator?: string;
+  roles?: DashboardRoleMap;
+  /** The role of somebody whose groups match nothing. Default `"none"`: refused. */
+  defaultRole?: DashboardRole | "none";
+}
+
+/** Who is looking at the dashboard, as far as the configured authentication can say. */
+export interface DashboardIdentity {
+  /** A name for people to read: a username, an email, a subject. `""` when the mode names nobody. */
+  name: string;
+  role: DashboardRole;
+  /** How they got in. */
+  via: "none" | "basic" | "token" | "authorize" | "oidc" | "forward-auth";
+}
+
+/**
+ * One access decision, for an audit trail.
+ *
+ * `login` and `logout` are single sign-on sessions starting and ending; `login-failed` is a
+ * sign-in the dashboard refused (a bad token signature, a group that maps to no role, a
+ * wrong password); `denied` is a signed-in person reaching for a control their role does
+ * not include.
+ */
+export interface DashboardAccessEvent {
+  kind: "login" | "logout" | "login-failed" | "denied";
+  /** ISO-8601. */
+  at: string;
+  /** The socket peer. */
+  address: string;
+  /** Present when the dashboard could tell who it was. */
+  identity?: DashboardIdentity;
+  /** For `login-failed` and `denied`: why, in a sentence. */
+  reason?: string;
+  /** For `denied`: the control reached for, or `"savedFilters"`. */
+  control?: string;
+}
 
 /**
  * What a caller the dashboard will not serve is told.
@@ -74,6 +220,12 @@ export interface DashboardSections {
   actors?: boolean;
   /** Indicators of compromise and the Prometheus exposition. */
   intel?: boolean;
+  /**
+   * Every sensor behind the source: status, version, uptime, config hash, and drift between
+   * sensors that should match. Shown only when the source can report sensors — a management API
+   * or several of them — since an engine in this process has no fleet to describe.
+   */
+  fleet?: boolean;
 }
 
 /**
@@ -87,10 +239,12 @@ export interface DashboardSections {
  * unless you turn them off. A section reveals something the dashboard already holds; a control
  * reaches back into the engine, to probe it or to change it, so silence has to mean no.
  *
- * There is no role model in here, deliberately. A role is one listener per capability over the
- * same handler: a read-only dashboard on one port, an editing one on another, each with its own
- * `auth` and its own `allowedClients`. A second copy of your user table, quietly disagreeing
- * with the first, is worse than not having one.
+ * These are the deployment's ceiling. A {@link DashboardRole} narrows them per person: a
+ * `viewer` gets none of them, an `analyst` the two that only probe, an `admin` all that are
+ * granted here. Roles came late and on purpose: they are read from the identity provider's
+ * own groups (single sign-on, a forward-auth proxy, your `authorize` hook), never from a user
+ * table kept here, so there is still no second copy of your users to disagree with the first.
+ * One listener per capability, each with its own `auth`, remains a valid way to split powers.
  */
 export interface DashboardControls {
   /**
@@ -194,6 +348,16 @@ export interface DashboardOptions {
   clock?: Clock;
   /** Called with failures the dashboard absorbs: a source that is down, a viewer's socket error. */
   onError?: (error: unknown) => void;
+  /**
+   * Where changes made from the page are recorded: a policy applied with `editPolicy`, with
+   * the viewer it was attributed to and the rules. Reads and previews are not recorded.
+   */
+  operatorLog?: OperatorLog;
+  /**
+   * Called with every sign-in, sign-out, refused sign-in and refused control, naming who when
+   * the authentication can. For an audit trail. A throwing callback is ignored.
+   */
+  onAccess?: (event: DashboardAccessEvent) => void;
 }
 
 /**
@@ -238,4 +402,10 @@ export interface DashboardBootstrap {
   /** Where the data comes from, e.g. `"this process"` or `"management API at http://10.0.0.5:9500"`. */
   source: string;
   redaction: Required<DashboardRedaction>;
+  /**
+   * Who is looking, when the authentication names them, and how to sign out. Absent when the
+   * mode names nobody. `csrf` is the token a single sign-on session's writes must carry in
+   * `x-hackerpot-csrf`.
+   */
+  viewer?: { name: string; role: DashboardRole; signOut?: string; csrf?: string };
 }

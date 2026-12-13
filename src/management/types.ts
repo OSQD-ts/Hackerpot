@@ -1,5 +1,9 @@
 import type { AlertFormat } from "./alerts.js";
 import type { HoneypotHit } from "../types.js";
+import type { ClientAuthMode } from "../internal/tls.js";
+import type { ManagementKey } from "./keys.js";
+
+export type { ClientAuthMode };
 
 /** An incident is a recorded honeypot hit — the detections that fired plus the response that was served. */
 export type Incident = HoneypotHit;
@@ -80,6 +84,12 @@ export interface WebhookConfig {
    * throttle, which are about incidents; the audit's own cooldown keeps them rare.
    */
   anomalies?: boolean;
+  /**
+   * Also deliver operator log entries (a reload, a policy applied, a refused key). Default
+   * false: they describe what operators did, which is a different audience from an alert
+   * channel. Bounded at the source, so dedupe, the throttle and `minScore` do not apply.
+   */
+  oplog?: boolean;
 }
 
 export interface ManagementConfig {
@@ -97,10 +107,53 @@ export interface ManagementConfig {
   port?: number;
   /** Accepted API keys. Requests must present one via `Authorization: Bearer` or `X-API-Key`. */
   apiKeys?: string[];
+  /**
+   * Named keys with scopes and an optional expiry. Accepted alongside `apiKeys`, which stay
+   * full-access keys. See `src/management/keys.ts`.
+   */
+  keys?: ManagementKey[];
   /** Enable the WebSocket live feed at `/stream`. Default true. */
   websocket?: boolean;
   /** Webhook destinations pushed to on every incident. */
   webhooks?: WebhookConfig[];
   /** Cap on webhook deliveries started per minute across all hooks together. Unset or 0: unlimited. */
   webhookGlobalMaxPerMinute?: number;
+  /**
+   * Serve HTTPS (and WSS for the live feed) instead of plain HTTP. Unset: plain HTTP, as before.
+   * See `ManagementTlsOptions` for how client certificates combine with API keys.
+   */
+  tls?: ManagementTlsOptions;
+}
+
+/**
+ * TLS for an operator listener: its certificate, and whether clients must present one.
+ *
+ * `clientAuth`:
+ * - `none` (default): no client certificate is asked for.
+ * - `optional`: one is asked for; a client without one is still served, a client whose
+ *   certificate does not verify against `ca` is refused. The step between the two, for
+ *   rolling certificates out to clients one at a time.
+ * - `require`: the handshake fails without a certificate that verifies against `ca`.
+ */
+export interface ListenerTlsOptions {
+  /** PEM certificate (chain) the listener presents. */
+  cert: string | Buffer;
+  /** PEM private key for `cert`. */
+  key: string | Buffer;
+  /** PEM CA bundle client certificates are verified against. Required unless `clientAuth` is `none`. */
+  ca?: string | Buffer;
+  clientAuth?: ClientAuthMode;
+}
+
+export interface ManagementTlsOptions extends ListenerTlsOptions {
+  /**
+   * With `clientAuth: "require"`, let a verified client certificate authenticate on its own,
+   * without an API key. Default false: the certificate is needed IN ADDITION to the key.
+   *
+   * Two factors by default because they fail differently: a key leaks through a shell history
+   * or a pasted config, a client key through a stolen machine. Requiring both means either leak
+   * alone is not enough. Turning this on trades that for not having a shared secret to rotate
+   * at all — reasonable when certificates are short-lived and issued per client.
+   */
+  clientCertAuthOnly?: boolean;
 }

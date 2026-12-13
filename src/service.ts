@@ -14,6 +14,9 @@ import {
   createFtpHoneypot,
   createTelnetHoneypot,
   createSyslogSink,
+  createSplunkSink,
+  createKafkaSink,
+  createOtelExporter,
   describeConfig,
   loadConfig,
   planReload,
@@ -21,9 +24,15 @@ import {
 } from "./config/index.js";
 import type { HackerpotConfig } from "./config/index.js";
 import { MetricsListener } from "./management/index.js";
+import { Readiness, storeReadinessCheck } from "./management/readiness.js";
 import type { ManagementServer } from "./management/index.js";
 import type { SyslogSink } from "./notify/syslog.js";
+import type { SplunkHecSink } from "./notify/splunk.js";
+import { KafkaClientMissingError, type KafkaSink } from "./notify/kafka.js";
+import type { OtlpExporter } from "./notify/otel.js";
+import { IncidentCounters, type EngineCounters, type SinkCounters } from "./management/metrics.js";
 import { formatTextLine } from "./internal/logfmt.js";
+import { ecsLogEvent } from "./notify/siem.js";
 import type { IpAllowlist } from "./allowlist.js";
 import type { Blocklist } from "./blocklist.js";
 import { applyIocEntries, fetchIocFeed } from "./intel/index.js";
@@ -34,11 +43,20 @@ import { formatReplaySummary, readLogLines, replayLog } from "./replay.js";
 import { formatExplanation, parseRequest } from "./explain.js";
 import { CrawlerRanges, startCrawlerRangeRefresh } from "./crawler-ranges.js";
 import { ServiceTokens } from "./service-tokens.js";
-import { buildDashboardOptions } from "./config/build.js";
-import { engineSource, startDashboard, type DashboardServer } from "./dashboard/index.js";
+import { buildDashboardOptions, createOperatorLog } from "./config/build.js";
+import { managementTlsOptions, metricsTlsOptions, syslogTlsOptions } from "./config/build.js";
+import { isLoopbackHost } from "./internal/tls.js";
+import { AuthFailureRecorder, formatOperatorEntry, type OperatorLog, NO_OPERATOR_LOG } from "./oplog.js";
+import { VERSION } from "./version.js";
+import { dashboardAccessLine, engineSource, startDashboard, type DashboardServer } from "./dashboard/index.js";
 import type { IntelConfig } from "./config/index.js";
 import { TtlLru } from "./internal/lru.js";
 import type { HoneypotHit } from "./types.js";
+import { buildPseudonymizer, fileEncryption } from "./config/build.js";
+import { RecordCipher } from "./stores/cipher.js";
+import { SubjectRequests, checkSharedKeyId, pseudonymizingSink } from "./privacy/index.js";
+import { buildSensorStamp } from "./config/build.js";
+import { SensorStatus, configHash, describeSensor, type SensorListener } from "./sensor.js";
 
 /**
  * The standalone service: every listener a config file turns on, in one process. Settings
@@ -78,6 +96,7 @@ Send SIGHUP to reload detectors, responses, policy, allowlist, service tokens,
 intel feeds and logging from
 the config file without restarting. Listener, store, and management settings are
 reported as needing a restart rather than silently ignored.
+TLS certificate files are re-read on every SIGHUP and swapped in without re-binding.
 
 Environment variables override the config file — see docs/reference/environment.md.
 `;
@@ -146,17 +165,20 @@ export function parseArgs(argv: string[]): Args {
   return args;
 }
 
-let logFormat: "json" | "text" = "json";
+let logFormat: "json" | "text" | "ecs" = "json";
 
 function log(event: Record<string, unknown>): void {
   if (logFormat === "text") {
     console.log(formatTextLine(event));
+  } else if (logFormat === "ecs") {
+    console.log(JSON.stringify(ecsLogEvent({ ts: new Date().toISOString(), ...event })));
   } else {
     console.log(JSON.stringify({ ts: new Date().toISOString(), ...event }));
   }
 }
 
-function hitEvent(config: HackerpotConfig, hit: HoneypotHit): Record<string, unknown> {
+/** The `kind: "hit"` log line for one hit. Exported for the tests that pin its fields. */
+export function hitEvent(config: HackerpotConfig, hit: HoneypotHit): Record<string, unknown> {
   const event: Record<string, unknown> = {
     kind: "hit",
     id: hit.id,
@@ -169,6 +191,12 @@ function hitEvent(config: HackerpotConfig, hit: HoneypotHit): Record<string, unk
     detectors: hit.detections.map((d) => d.detector),
     reasons: hit.detections.map((d) => d.summary),
   };
+  // Which sensor caught it: written by the process, never by the request, so it is safe to key a
+  // fleet-wide search on.
+  if (hit.sensor !== undefined) {
+    event["sensor"] = hit.sensor.id;
+    if (hit.sensor.site !== undefined) event["site"] = hit.sensor.site;
+  }
   if (config.logging.includeHeaders) event["headers"] = hit.headers;
   if (config.logging.includeBody && hit.body !== undefined) event["body"] = hit.body;
   return event;
@@ -212,6 +240,11 @@ export class VerdictTracker {
     if (burst) return { reason: "burst", hits: recent.length };
     return undefined;
   }
+
+  /** Forgets one address's burst window. For erasure requests. */
+  forget(ip: string): number {
+    return this.bursts.delete(ip) ? 1 : 0;
+  }
 }
 
 function verdictEvent(hit: HoneypotHit, verdict: { reason: VerdictReason; hits?: number }): Record<string, unknown> {
@@ -226,6 +259,7 @@ function verdictEvent(hit: HoneypotHit, verdict: { reason: VerdictReason; hits?:
     rule: hit.rule,
     respondedWith: hit.respondedWith,
     detectors: hit.detections.map((d) => d.detector),
+    ...(hit.sensor !== undefined ? { sensor: hit.sensor.id } : {}),
   };
 }
 
@@ -325,12 +359,15 @@ export async function runService(argv: string[]): Promise<void> {
 
   if (args.printConfig) {
     process.stdout.write(`${describeConfig(config)}\n`);
+    // stderr, so redirecting stdout still produces a valid JSON file.
+    process.stderr.write(`${describeSensor(buildSensorStamp(config), configHash(config))}\n`);
     return;
   }
 
   // A config can validate and still produce a response that breaks once a request is
   // routed to it. Serve each action once, before real traffic finds out.
   if (args.check) {
+    process.stderr.write(`${describeSensor(buildSensorStamp(config), configHash(config))}\n`);
     const results = await checkResponseActions(buildResponseActions(config));
     for (const result of results) {
       const status = result.status !== undefined ? ` (${result.status})` : "";
@@ -388,7 +425,12 @@ export async function runService(argv: string[]): Promise<void> {
       store: new MemoryStore(),
       enricher: null,
     });
-    const summary = await replayLog(engine, readLogLines(args.replay));
+    // A hit log written with encryption on reads back through the same keys the store uses,
+    // so replaying the store's own file works whether its lines are sealed or not.
+    const encryption = fileEncryption(config);
+    const cipher = encryption ? new RecordCipher(encryption) : undefined;
+    const lines = readLogLines(args.replay);
+    const summary = await replayLog(engine, cipher ? lines.map((line) => cipher.open(line) ?? "") : lines);
     process.stdout.write(args.json ? `${JSON.stringify(summary, null, 2)}\n` : formatReplaySummary(summary));
     return;
   }
@@ -398,6 +440,19 @@ export async function runService(argv: string[]): Promise<void> {
   let management: ManagementServer | undefined;
   let metricsListener: MetricsListener | undefined;
   let syslogSink: SyslogSink | undefined;
+  // The SIEM sinks. Declared here so the metrics closures below can read their counters.
+  let splunkSink: SplunkHecSink | undefined;
+  let kafkaSink: KafkaSink | undefined;
+  let otelExporter: OtlpExporter | undefined;
+  /** Delivery counters for every configured sink, for `/metrics` and the OTLP push. */
+  const sinkCounters = (): Record<string, SinkCounters> | undefined => {
+    const sinks: Record<string, SinkCounters> = {};
+    if (syslogSink) sinks["syslog"] = { dropped: syslogSink.droppedCount };
+    if (splunkSink) sinks["splunk"] = splunkSink.stats();
+    if (kafkaSink) sinks["kafka"] = kafkaSink.stats();
+    if (otelExporter) sinks["otel"] = otelExporter.stats();
+    return Object.keys(sinks).length > 0 ? sinks : undefined;
+  };
   /** Where incidents leave the process. Exists whether or not the management API does. */
   let notify: NotificationHub | undefined;
   // Declared here, ahead of the shutdown handler that closes it.
@@ -425,6 +480,12 @@ export async function runService(argv: string[]): Promise<void> {
     if (verdict) log(verdictEvent(hit, verdict));
   };
 
+  // Who this sensor is, and the counters `GET /sensor` reports. Counted here, on the one path
+  // every hit takes, so HTTP and protocol hits are counted alike.
+  const sensorStatus = new SensorStatus({ stamp: buildSensorStamp(config), config });
+  /** Filled in once everything is bound, so `/sensor` lists what is actually listening. */
+  let listeners: SensorListener[] = [];
+
   // Shared by every detector set this process builds, so a SIGHUP rebuild keeps the ranges fetched so far.
   const crawlerRanges = new CrawlerRanges();
   const shared = { crawlerRanges };
@@ -432,6 +493,7 @@ export async function runService(argv: string[]): Promise<void> {
   const built = buildHoneypotConfig(
     config,
     (hit) => {
+      sensorStatus.recordHit(hit);
       log(hitEvent(running, hit));
       logVerdict(hit);
       // One publish reaches every sink: the management feed and its counters, webhooks, and
@@ -444,6 +506,8 @@ export async function runService(argv: string[]): Promise<void> {
     // each under its own kind, so the log points at the right thing.
     (error, source) => log({ kind: `${source}-error`, error: error.message }),
     shared,
+    // What a retention sweep removed, so an operator can see the retention promise being kept.
+    { onSweep: (sweep) => log({ kind: "retention", store: sweep.store, removedHits: sweep.removedHits, removedScores: sweep.removedScores, cutoff: sweep.cutoff }) },
   );
 
   // A swallowed failure is the invisible kind: a store that rejects every write, or
@@ -468,28 +532,118 @@ export async function runService(argv: string[]): Promise<void> {
   });
   server.engine.on("warning", (notice) => log({ kind: "warning", detail: notice.message, ...(notice.change ? { part: notice.change.part, by: notice.change.by } : {}) }));
 
+  // What the engine counts, plus what the sinks count, so a sink's drops show on /metrics.
+  const engineCounters = (): EngineCounters => ({ ...server.engine.counters(), sinks: sinkCounters() });
+
   // Built before the management server, which shares its fan-out: one publish per incident,
   // reaching the live feed, the counters and every other sink alike.
   notify = new NotificationHub({
     onError: (sink, error) => log({ kind: "notify-error", sink, error: error instanceof Error ? error.message : String(error) }),
   });
 
+  // The operator log. Forwarding reaches sinks built below through bindings read when an
+  // entry is written, never captured here, so the first entry after startup finds them all.
+  let topLevelWebhooks: WebhookDispatcher | undefined;
+  const fileOplog = createOperatorLog(
+    config,
+    (error) => log({ kind: "oplog-error", error: error.message }),
+    (entry) => {
+      if (running.oplog.syslog) syslogSink?.sendMessage(formatOperatorEntry(entry, running.syslog.format, VERSION), entry.ts);
+      management?.forwardOperatorEntry(entry);
+      topLevelWebhooks?.operation(entry);
+    },
+  );
+  const oplog: OperatorLog = fileOplog ?? NO_OPERATOR_LOG;
+  // Refused dashboard sign-ins and controls come from whoever reaches the page, so they are
+  // bounded the way refused management keys are: ten a minute in full, then a summary.
+  const dashboardRefusals = new AuthFailureRecorder(oplog);
+  /** Keys past their date are refused; keys close to it are about to be. Said at startup and on every reload. */
+  const reportKeyExpiry = (actor: string): void => {
+    if (!management) return;
+    const expired = management.expiredKeys();
+    const soon = management.keysExpiringSoon(7 * 86_400_000);
+    if (expired.length > 0) {
+      log({ kind: "warning", what: "management.keys", detail: `expired management keys are refused: ${expired.join(", ")}` });
+      oplog.record({ actor, action: "keys.expired", target: "management.keys", detail: { keys: expired } });
+    }
+    if (soon.length > 0) log({ kind: "warning", what: "management.keys", detail: `management keys expiring within 7 days: ${soon.join(", ")}` });
+  };
+
+  // What `/ready` answers, on the management API and the metrics listener alike. The config
+  // check is trivially true here: a config that failed to load never reaches this line, so
+  // its presence says "this process is running the file it was given". Listener checks are
+  // added as each listener is created, and read `address()` live, so a listener that closes
+  // fails its check without anybody having to remember to say so.
+  const readiness = new Readiness();
+  readiness.add({ name: "config", check: () => true });
+  readiness.add({ name: "listener:http", check: () => server.address() !== null });
+  readiness.add(storeReadinessCheck(built.store));
+
+  // Data-subject requests: every store and every piece of in-memory state that can hold an
+  // address. The event names the token, never the address, when pseudonymisation is on.
+  // Built from the config even when no persisting store was wrapped: sinks in scope still need
+  // it, and a memory-only deployment's privacy events still name tokens.
+  const pseudonymizer = built.privacy?.pseudonymizer ?? buildPseudonymizer(config);
+  if (pseudonymizer && !built.privacy && !config.privacy.scope.includes("sinks")) {
+    server.engine.warn("[privacy] pseudonymize is on, but no file, Redis or Elasticsearch store is configured, so nothing is persisted and there is nothing to pseudonymise; add \"sinks\" to scope to cover syslog and webhooks");
+  }
+  const sinksPseudonymized = pseudonymizer !== undefined && config.privacy.scope.includes("sinks");
+  const subjects = new SubjectRequests({
+    store: built.store,
+    pseudonymizer,
+    forget: [(ip) => server.engine.forgetAddress(ip), (ip) => ({ verdicts: verdicts.forget(ip) })],
+    onPrivacyAction: (event) => {
+      log({ kind: "privacy", action: event.action, subject: event.subject, pseudonymized: event.pseudonymized, by: event.by, records: event.records, errors: event.errors });
+      // The subject is already the token when pseudonymising, so the operator log never keeps
+      // an erased address in clear.
+      oplog.record({
+        actor: event.by,
+        action: `privacy.${event.action}`,
+        target: event.subject,
+        detail: { pseudonymized: event.pseudonymized, records: event.records, errors: event.errors.length },
+        outcome: event.errors.length > 0 ? "failed" : "ok",
+      });
+    },
+  });
+
   // Live gauges the store cannot supply — current block count and tracked IPs.
   management = createManagementServer(config, built.store, (error) => log({ kind: "management-error", error: error.message }), async () => ({
     active_blocks: (await server.engine.blocklist.size?.()) ?? 0,
     tracked_ips: server.engine.registry.size,
-  }), () => server.engine.detectorFailures, notify.broker, () => server.engine.counters());
+  }), () => server.engine.detectorFailures, notify.broker, engineCounters, fileOplog, readiness, {
+    privacy: subjects,
+    ...(built.privacy ? { revealAddress: (value: string) => built.privacy?.store.reveal(value) } : {}),
+    ...(sinksPseudonymized ? { outgoing: (incident: HoneypotHit) => pseudonymizer.hit(incident) } : {}),
+  }, () =>
+    sensorStatus.summary({
+      listeners,
+      stores: storeKinds(config),
+      // Every place this process drops rather than queues, together: one number to alert on.
+      drops: (syslogSink?.droppedCount ?? 0) + (management?.streamDropped ?? 0) + (webhookDispatcher?.droppedCount ?? 0),
+    }));
+  // Replicas sharing a Redis must share the key; say so now rather than let scores split quietly.
+  if (pseudonymizer && built.redis) {
+    const redis = built.redis;
+    void checkSharedKeyId(redis, config.store.redis.keyPrefix, pseudonymizer.keyId)
+      .then((warning) => {
+        if (warning) server.engine.warn(warning);
+      })
+      .catch(() => undefined);
+  }
 
   // Scraping without the management API: counters only, nothing captured, no key to hold.
   if (config.metrics.enabled) {
+    const metricsTls = metricsTlsOptions(config);
     metricsListener = new MetricsListener({
+      ...(metricsTls ? { tls: metricsTls } : {}),
       host: config.metrics.host,
       port: config.metrics.port,
       path: config.metrics.path,
       allowedClients: config.metrics.allowedClients,
       broker: notify.broker,
       gauges: async () => ({ active_blocks: (await server.engine.blocklist.size?.()) ?? 0, tracked_ips: server.engine.registry.size }),
-      engineCounters: () => server.engine.counters(),
+      engineCounters,
+      readiness,
       onError: (error) => log({ kind: "metrics-error", error: error.message }),
     });
   }
@@ -527,17 +681,53 @@ export async function runService(argv: string[]): Promise<void> {
   // API, so a deployment can ship to its SIEM without also exposing a REST service
   // over the captured data. `send` never throws and never returns a promise.
   syslogSink = createSyslogSink(config, (error) => log({ kind: "syslog-error", error: error.message }));
-  if (syslogSink) notify.add(syslogNotifySink(syslogSink));
+  if (syslogSink) notify.add(sinksPseudonymized ? pseudonymizingSink(syslogNotifySink(syslogSink), pseudonymizer) : syslogNotifySink(syslogSink));
+
+  // The SIEM sinks ride the same hub, so they see HTTP and protocol incidents alike and sit
+  // behind the same dedupe and ceiling. Each bounds its own queue on top of that.
+  splunkSink = createSplunkSink(config, (error) => log({ kind: "splunk-error", error: error.message }));
+  if (splunkSink) notify.add(splunkSink);
+  kafkaSink = createKafkaSink(config, (error) => log({ kind: "kafka-error", error: error.message }));
+  if (kafkaSink) {
+    try {
+      // Here rather than at the first incident: a missing optional package is a
+      // configuration mistake, and the operator has to see it before traffic arrives.
+      await kafkaSink.start();
+    } catch (err) {
+      if (err instanceof KafkaClientMissingError) throw new ConfigError(err.message);
+      throw err;
+    }
+    notify.add(kafkaSink);
+    if (config.kafka.sasl.mechanism !== "none" && !config.kafka.ssl.enabled) {
+      log({ kind: "warning", what: "kafka.sasl", detail: `SASL ${config.kafka.sasl.mechanism} without [kafka.ssl]: the broker connection is unencrypted${config.kafka.sasl.mechanism === "plain" ? ", so the password crosses the network in the clear" : ""}` });
+    }
+  }
+  if (config.otel.enabled) {
+    // Counted from the same fan-out as /metrics, so the pushed series match a scrape.
+    const otelCounters = config.otel.metrics ? new IncidentCounters() : undefined;
+    if (otelCounters) notify.broker.subscribe((incident) => otelCounters.record(incident));
+    const metricsSource = otelCounters
+      ? async () => {
+          const engine = engineCounters();
+          return otelCounters.render({ active_blocks: (await server.engine.blocklist.size?.()) ?? 0, tracked_ips: server.engine.registry.size }, undefined, engine.detectorFailures, engine);
+        }
+      : undefined;
+    otelExporter = createOtelExporter(config, metricsSource, (error) => log({ kind: "otel-error", error: error.message }));
+    if (otelExporter && config.otel.logs) notify.add(otelExporter);
+  }
 
   // Webhooks configured at the top level are delivered by the hub, so an alert in a chat
   // channel no longer requires exposing a REST API over the captured data.
+  let webhookDispatcher: WebhookDispatcher | undefined;
   if (config.webhooks.length > 0) {
     const dispatcher = new WebhookDispatcher({
       webhooks: config.webhooks,
       ...(config.management.webhookGlobalMaxPerMinute ? { globalMaxPerMinute: config.management.webhookGlobalMaxPerMinute } : {}),
       onError: (url, error) => log({ kind: "webhook-error", url, error: error.message }),
     });
-    notify.add(webhookNotifySink(dispatcher));
+    notify.add(sinksPseudonymized ? pseudonymizingSink(webhookNotifySink(dispatcher), pseudonymizer) : webhookNotifySink(dispatcher));
+    topLevelWebhooks = dispatcher;
+    webhookDispatcher = dispatcher;
   }
   // Silence is the worst way to find out an alert was never configured to arrive.
   if (!config.management.enabled && config.management.webhooks.length > 0) {
@@ -550,6 +740,7 @@ export async function runService(argv: string[]): Promise<void> {
   // SMTP, SSH, FTP and Telnet incidents are already mapped into HoneypotHit, so they
   // log and reach the management API through exactly the same path as HTTP hits.
   const onProtocolHit = (hit: HoneypotHit): void => {
+    sensorStatus.recordHit(hit);
     log(hitEvent(running, hit));
     logVerdict(hit);
     notify?.publish(hit);
@@ -561,6 +752,11 @@ export async function runService(argv: string[]): Promise<void> {
   const ssh = createSshHoneypot(config, built.store, onProtocolHit, onProtocolError, isAllowlisted);
   const ftp = createFtpHoneypot(config, built.store, onProtocolHit, onProtocolError, isAllowlisted);
   const telnet = createTelnetHoneypot(config, built.store, onProtocolHit, onProtocolError, isAllowlisted);
+  if (sentinel) readiness.add({ name: "listener:port-scan", check: () => sentinel.listening });
+  if (smtp) readiness.add({ name: "listener:smtp", check: () => smtp.address() !== null });
+  if (ssh) readiness.add({ name: "listener:ssh", check: () => ssh.address() !== null });
+  if (ftp) readiness.add({ name: "listener:ftp", check: () => ftp.address() !== null });
+  if (telnet) readiness.add({ name: "listener:telnet", check: () => telnet.address() !== null });
 
   let poller: IntelPoller | undefined;
   if (config.intel.enabled && built.ingestTarget) {
@@ -576,6 +772,12 @@ export async function runService(argv: string[]): Promise<void> {
 
   const shutdown = async (signal: string): Promise<void> => {
     log({ kind: "shutdown", signal });
+    // First, before any listener closes: every probe from here on answers 503, so a load
+    // balancer stops routing new connections to a replica that is going away.
+    readiness.shutdown();
+    // Before the sinks close, so the entry is forwarded as well as written.
+    dashboardRefusals.flush();
+    oplog.record({ actor: "signal", action: "service.stop", target: signal });
     try {
       await server.close();
       if (sentinel) await sentinel.close();
@@ -589,13 +791,54 @@ export async function runService(argv: string[]): Promise<void> {
       if (management) await management.close();
       if (metricsListener) await metricsListener.close();
       if (dashboard) await dashboard.close();
-      // Closes every sink it owns, syslog included.
+      // Closes every sink it owns, syslog and the SIEM sinks included.
       if (notify) await notify.close();
+      // Added to the hub only when it exports logs; a metrics-only exporter is closed here.
+      if (otelExporter && !running.otel.logs) await otelExporter.close();
+      const sinks = sinkCounters();
+      if (sinks) log({ kind: "sinks", ...sinks });
       await built.close();
     } catch (err) {
       log({ kind: "shutdown-error", error: (err as Error).message });
     }
     process.exit(0);
+  };
+
+  /**
+   * Re-reads every certificate this process serves or presents, from the paths it started
+   * with, and swaps them in without re-binding. A path that changed in the file is a restart
+   * like any other `[management]` change; this only follows the files' contents, which is
+   * what a certificate manager rewrites. A file that fails to read or parse keeps the
+   * certificate already loaded, so a half-written rotation cannot take a listener down.
+   */
+  const reloadCertificates = (): void => {
+    const reloaded: string[] = [];
+    const attempt = (name: string, reload: () => boolean): void => {
+      try {
+        if (reload()) reloaded.push(name);
+      } catch (err) {
+        log({ kind: "tls-reload-failed", listener: name, error: (err as Error).message, note: "keeping the certificates already loaded" });
+      }
+    };
+    attempt("management", () => {
+      const tls = management?.secure ? managementTlsOptions(config) : undefined;
+      if (!tls || !management) return false;
+      management.reloadTls(tls);
+      return true;
+    });
+    attempt("metrics", () => {
+      const tls = metricsListener?.secure ? metricsTlsOptions(config) : undefined;
+      if (!tls || !metricsListener) return false;
+      metricsListener.reloadTls(tls);
+      return true;
+    });
+    attempt("syslog", () => {
+      const tls = syslogSink ? syslogTlsOptions(config) : undefined;
+      if (!tls || !syslogSink) return false;
+      syslogSink.setTls(tls);
+      return true;
+    });
+    if (reloaded.length > 0) log({ kind: "tls-reload", reloaded, by: "SIGHUP" });
   };
 
   let shuttingDown = false;
@@ -615,18 +858,37 @@ export async function runService(argv: string[]): Promise<void> {
   // config must never take the honeypot down, so validation failures are logged
   // and the running configuration is kept.
   process.on("SIGHUP", () => {
+    // Certificates first, and whatever happens to the config file below: a rotation is the
+    // common reason for a SIGHUP, and an unrelated typo in the file must not block it.
+    reloadCertificates();
     let next: HackerpotConfig;
     try {
       next = loadConfig({ path: args.configPath });
     } catch (err) {
       log({ kind: "reload-failed", error: (err as Error).message, note: "keeping the running configuration" });
+      oplog.record({ actor: "signal", action: "config.reload", target: args.configPath ?? running.source, outcome: "failed", detail: { error: (err as Error).message.slice(0, 500) } });
+      sensorStatus.recordReload({ outcome: "failed", error: (err as Error).message });
       return;
     }
 
     const plan = planReload(running, next);
     if (plan.unchanged) {
       log({ kind: "reload", config: next.source, applied: [], note: "no changes" });
+      oplog.record({ actor: "signal", action: "config.reload", target: next.source, detail: { applied: [], note: "no changes" } });
+      sensorStatus.recordReload({ outcome: "unchanged" });
       return;
+    }
+
+    // Swapped first and on its own: a key that cannot be built (a malformed digest from code)
+    // keeps the old keys and says so, rather than leaving the API with none.
+    let keysFailed: string | undefined;
+    if (plan.applied.includes("management.keys") && management) {
+      try {
+        management.setKeys(next.management.apiKeys, next.management.keys);
+      } catch (err) {
+        keysFailed = (err as Error).message;
+        log({ kind: "reload-failed", what: "management.keys", error: keysFailed, note: "keeping the running keys" });
+      }
     }
 
     // Report what cannot take effect, by name, before applying the rest — an
@@ -657,6 +919,7 @@ export async function runService(argv: string[]): Promise<void> {
     if (next.logging.burstHits !== running.logging.burstHits || next.logging.burstWindowMs !== running.logging.burstWindowMs) {
       verdicts = new VerdictTracker(next.logging.burstHits, next.logging.burstWindowMs);
     }
+    const previous = running;
     running = next;
     logFormat = next.logging.format;
 
@@ -667,6 +930,12 @@ export async function runService(argv: string[]): Promise<void> {
       poller.start();
     }
 
+    // The hash follows what now runs: the reloadable sections moved, the rest did not. Hashing the
+    // whole new file would report a restart-only change as if it had taken.
+    sensorStatus.recordReload(
+      { outcome: plan.applied.length > 0 ? "applied" : "unchanged", applied: plan.applied, requiresRestart: plan.requiresRestart.map((r) => r.key) },
+      plan.requiresRestart.length === 0 ? next : undefined,
+    );
     log({
       kind: "reload",
       config: next.source,
@@ -674,6 +943,14 @@ export async function runService(argv: string[]): Promise<void> {
       requiresRestart: plan.requiresRestart.map((r) => r.key),
       detectors: server.engine.detectors.length,
     });
+    oplog.record({
+      actor: "signal",
+      action: "config.reload",
+      target: next.source,
+      outcome: keysFailed !== undefined ? "failed" : "ok",
+      detail: { applied: plan.applied, requiresRestart: plan.requiresRestart.map((r) => r.key), ...reloadChanges(previous, next, plan.applied), ...(keysFailed !== undefined ? { keysError: keysFailed } : {}) },
+    });
+    if (plan.applied.includes("management.keys")) reportKeyExpiry("signal");
   });
 
   await server.listen(config.server.port, config.server.host);
@@ -689,30 +966,70 @@ export async function runService(argv: string[]): Promise<void> {
   if (config.dashboard.enabled) {
     dashboard = await startDashboard(engineSource(server.engine), {
       ...buildDashboardOptions(config),
+      ...(fileOplog ? { operatorLog: fileOplog } : {}),
       onError: (error) => log({ kind: "dashboard-error", error: error instanceof Error ? error.message : String(error) }),
+      onAccess: (event) => {
+        log(dashboardAccessLine(event));
+        const entry = {
+          actor: event.identity?.name || (event.kind === "login-failed" ? "anonymous" : "dashboard"),
+          action: `dashboard.${event.kind}`,
+          target: event.control ?? "dashboard",
+          detail: { ...(event.identity ? { role: event.identity.role, via: event.identity.via } : {}), ...(event.reason ? { reason: event.reason } : {}) },
+        };
+        if (event.kind === "login-failed" || event.kind === "denied") dashboardRefusals.record({ ...entry, peer: event.address, outcome: "refused" });
+        else oplog.record({ ...entry, detail: { ...entry.detail, peer: event.address } });
+      },
     });
   }
+  listeners = boundListeners(config, { sentinel: sentinel !== undefined, smtp: smtp !== undefined, ssh: ssh !== undefined, ftp: ftp !== undefined, telnet: telnet !== undefined, management: management !== undefined, metrics: metricsListener !== undefined, dashboard: dashboard !== undefined });
+
   // Before any listener takes traffic: a TCP collector that is only dialled by the
   // first incident loses that incident, and an unreachable one should be reported now
   // rather than in the middle of an attack.
   syslogSink?.start();
+  otelExporter?.start();
   poller?.start();
 
   // A threshold that decides nothing says so here, rather than sitting in the startup line
   // beside the active ones looking like it does.
   for (const notice of policyNotices(config)) server.engine.warn(notice);
 
+  // An operator listener reachable from the network, unencrypted, sends its API key and the
+  // captured data in the clear to anybody on the path. It still starts — a private overlay
+  // network or a TLS-terminating sidecar may be doing the job — but it says so.
+  if (management && !management.secure && !isLoopbackHost(config.management.host)) {
+    server.engine.warn(`the management API binds ${config.management.host} without TLS: API keys and captured data cross the network in the clear. Set [management] tls_cert and tls_key, or keep it on loopback behind something that encrypts.`);
+  }
+  if (metricsListener && !metricsListener.secure && !isLoopbackHost(config.metrics.host)) {
+    server.engine.warn(`the metrics listener binds ${config.metrics.host} without TLS. Set [metrics] tls_cert and tls_key if the scrape crosses a network you do not trust.`);
+  }
+  if (syslogSink && config.syslog.protocol === "tls" && !config.syslog.rejectUnauthorized) {
+    server.engine.warn(`syslog over TLS to ${config.syslog.host} does NOT verify the collector's certificate (reject_unauthorized = false): the link is encrypted to whoever answers, which may not be your collector.`);
+  }
+  // A setting that would quietly do nothing says so: `serve` reads its own engine.
+  if (config.dashboard.sources.length > 0) {
+    server.engine.warn("[[dashboard.sources]] is read only by `hackerpot dashboard`; the dashboard `serve` runs shows this process alone. Run `hackerpot dashboard` to read the fleet.");
+  }
+
   const weakTokens = new ServiceTokens(config.serviceTokens).weak;
   if (weakTokens.length > 0) {
     server.engine.warn(`service tokens short enough to guess: ${weakTokens.join(", ")}. Use at least 16 characters from a random source.`);
   }
 
+  oplog.record({ actor: "system", action: "service.start", target: config.source, detail: { version: VERSION, managementKeys: management ? config.management.apiKeys.length + config.management.keys.length : 0 } });
+  reportKeyExpiry("system");
+
   if (config.logging.startup) {
     log({
       kind: "startup",
       config: config.source,
+      sensor: sensorStatus.stamp.id,
+      ...(sensorStatus.stamp.site !== undefined ? { site: sensorStatus.stamp.site } : {}),
+      ...(sensorStatus.stamp.tags !== undefined ? { tags: sensorStatus.stamp.tags } : {}),
+      configHash: sensorStatus.configHash,
       listen: `${config.server.host}:${config.server.port}`,
       store: built.describe,
+      privacy: pseudonymizer ? `pseudonymized (${[...(built.privacy ? ["stores"] : []), ...(sinksPseudonymized ? ["sinks"] : [])].join(" + ") || "nothing persisted"}), key ${pseudonymizer.keyId}` : "off",
       blocklist: built.blocklistDescribe,
       allowlist: config.allowlist.length,
       detectors: server.engine.detectors.map((detector) => detector.id),
@@ -729,15 +1046,57 @@ export async function runService(argv: string[]): Promise<void> {
       ssh: ssh ? `${config.ssh.host}:${config.ssh.port}` : "off",
       ftp: ftp ? `${config.ftp.host}:${config.ftp.port}` : "off",
       telnet: telnet ? `${config.telnet.host}:${config.telnet.port}` : "off",
-      syslog: syslogSink ? `${config.syslog.protocol}://${config.syslog.host}:${config.syslog.port} (${config.syslog.format})` : "off",
-      management: management ? `${config.management.host}:${config.management.port}` : "off",
-      metrics: metricsListener ? `${config.metrics.host}:${config.metrics.port}${config.metrics.path}` : "off",
+      syslog: syslogSink
+        ? `${config.syslog.protocol}://${config.syslog.host}:${config.syslog.port} (${config.syslog.format})${config.syslog.protocol === "tls" && !config.syslog.rejectUnauthorized ? " CERTIFICATE NOT VERIFIED" : ""}`
+        : "off",
+      // Where each SIEM sink sends and how it is bounded. Token, password and headers never.
+      splunk: splunkSink ? `${redactUrl(config.splunk.url)} (${config.splunk.format}, batch ${config.splunk.batchSize}, queue ${config.splunk.maxQueued})` : "off",
+      kafka: kafkaSink ? `${config.kafka.brokers.join(",")}/${config.kafka.topic} (${config.kafka.format}, acks ${config.kafka.acks}, queue ${config.kafka.maxQueued})` : "off",
+      otel: otelExporter ? `${redactUrl(config.otel.endpoint)} (${[config.otel.logs ? "logs" : "", config.otel.metrics ? `metrics every ${config.otel.intervalMs}ms` : ""].filter(Boolean).join(", ")})` : "off",
+      management: management ? `${management.secure ? "https://" : ""}${config.management.host}:${config.management.port}${clientAuthNote(config.management.clientAuth, config.management.clientCertAuthOnly)}` : "off",
+      metrics: metricsListener ? `${metricsListener.secure ? "https://" : ""}${config.metrics.host}:${config.metrics.port}${config.metrics.path}${clientAuthNote(config.metrics.clientAuth, false)}` : "off",
       dashboard: dashboard ? dashboard.url : "off",
       intel: poller ? `${config.intel.feeds.length} feed(s)${config.intel.enforce ? ", ENFORCING" : ""}` : "off",
       trustProxy: config.server.trustProxy,
       reload: "SIGHUP",
+      // Names only: the secrets never reach a log.
+      managementKeys: management ? config.management.keys.map((key) => `${key.name} (${key.scopes.join(" ")})`) : [],
+      oplog: fileOplog ? fileOplog.path : "off",
     });
   }
+}
+
+/** How a TLS listener treats client certificates, for the startup line. */
+function clientAuthNote(mode: "none" | "optional" | "require", certOnly: boolean): string {
+  if (mode === "none") return "";
+  if (mode === "optional") return " (client certificate optional)";
+  return certOnly ? " (client certificate required, replaces the API key)" : " (client certificate required)";
+}
+
+/** A URL with any userinfo removed, for the startup line. */
+function redactUrl(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1«redacted»@");
+}
+
+/** The store backends `[store]` turns on, by kind, for `GET /sensor`. Memory when nothing else is. */
+function storeKinds(config: HackerpotConfig): string[] {
+  const kinds = (["file", "redis", "elastic"] as const).filter((kind) => config.store[kind].enabled);
+  return kinds.length > 0 ? [...kinds] : ["memory"];
+}
+
+/** What this process has bound, by section, for `GET /sensor`. */
+function boundListeners(config: HackerpotConfig, on: Record<"sentinel" | "smtp" | "ssh" | "ftp" | "telnet" | "management" | "metrics" | "dashboard", boolean>): SensorListener[] {
+  const at = (host: string, port: number): string => `${host.includes(":") ? `[${host}]` : host}:${port}`;
+  const list: SensorListener[] = [{ name: "server", address: at(config.server.host, config.server.port), protocol: "http" }];
+  if (on.sentinel) for (const port of config.portScan.ports) list.push({ name: "port-scan", address: at(config.portScan.host, port), protocol: "tcp" });
+  if (on.smtp) list.push({ name: "smtp", address: at(config.smtp.host, config.smtp.port), protocol: "smtp" });
+  if (on.ssh) list.push({ name: "ssh", address: at(config.ssh.host, config.ssh.port), protocol: "ssh" });
+  if (on.ftp) list.push({ name: "ftp", address: at(config.ftp.host, config.ftp.port), protocol: "ftp" });
+  if (on.telnet) list.push({ name: "telnet", address: at(config.telnet.host, config.telnet.port), protocol: "telnet" });
+  if (on.management) list.push({ name: "management", address: at(config.management.host, config.management.port), protocol: "http" });
+  if (on.metrics) list.push({ name: "metrics", address: at(config.metrics.host, config.metrics.port), protocol: "http" });
+  if (on.dashboard) list.push({ name: "dashboard", address: at(config.dashboard.host, config.dashboard.port), protocol: "http" });
+  return list;
 }
 
 /** Everything on stdin, or "" when stdin is a terminal nobody is typing into. */
@@ -746,4 +1105,32 @@ export async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * What a reload changed, small enough for one operator log entry: the before and after of
+ * the policy and the allowlist (the two an operator most often edits), and the names of the
+ * management keys added and removed. Secrets never appear, only key names.
+ */
+function reloadChanges(before: HackerpotConfig, after: HackerpotConfig, applied: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (applied.includes("policy")) out["policy"] = { before: before.policy, after: after.policy };
+  if (applied.includes("allowlist")) {
+    const was = new Set(before.allowlist);
+    const now = new Set(after.allowlist);
+    out["allowlist"] = { added: after.allowlist.filter((e) => !was.has(e)).slice(0, 50), removed: before.allowlist.filter((e) => !now.has(e)).slice(0, 50) };
+  }
+  if (applied.includes("detectors")) {
+    const on = (c: HackerpotConfig): string[] => Object.entries(c.detectors).filter(([, d]) => (d as { enabled?: boolean }).enabled).map(([id]) => id);
+    const was = new Set(on(before));
+    const now = new Set(on(after));
+    out["detectors"] = { enabled: [...now].filter((id) => !was.has(id)), disabled: [...was].filter((id) => !now.has(id)) };
+  }
+  if (applied.includes("management.keys")) {
+    const names = (c: HackerpotConfig): string[] => [...c.management.apiKeys.map((_k, i) => `api_keys[${i}]`), ...c.management.keys.map((k) => k.name)];
+    const was = new Set(names(before));
+    const now = new Set(names(after));
+    out["keys"] = { added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+  }
+  return out;
 }

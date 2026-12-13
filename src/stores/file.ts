@@ -2,9 +2,11 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, ren
 import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { RotatingJsonlWriter } from "./archive.js";
+import { ENCRYPTED_LINE_PREFIX, RecordCipher, type RecordCipherOptions } from "./cipher.js";
 import { matchesQuery } from "./query.js";
+import { forEachLine, rewriteSegment } from "./rewrite.js";
 import { ScoreLedger } from "./scores.js";
-import type { HitQuery, HitStore, HoneypotHit } from "../types.js";
+import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import { redactIncident } from "../management/redact.js";
 
@@ -12,6 +14,11 @@ import { redactIncident } from "../management/redact.js";
 const CHUNK_BYTES = 1024 * 1024;
 /** Longest single line reassembled before it is abandoned as not-a-record. */
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
+/**
+ * Most records one subject export returns. One address with more retained records than this
+ * is an attacker, not a person asking for their data, and the export says it was truncated.
+ */
+export const MAX_SUBJECT_EXPORT = 50_000;
 
 export interface FileStoreOptions {
   /** Path to the append-only JSON Lines file hits are written to. */
@@ -55,6 +62,12 @@ export interface FileStoreOptions {
   includeBody?: boolean;
   /** Reported write/rotation failures. Recording never throws into the request path. */
   onError?: (error: Error) => void;
+  /**
+   * Encryption at rest: each line sealed with AES-256-GCM under `key`, and lines sealed by any
+   * of `oldKeys` still readable. With only `oldKeys`, nothing new is encrypted but existing
+   * encrypted lines still read. See `cipher.ts` for the format.
+   */
+  encryption?: RecordCipherOptions;
 }
 
 /**
@@ -82,6 +95,9 @@ export class FileStore implements HitStore {
   private readonly secretHeaders: readonly string[];
   private readonly includeHeaders: boolean;
   private readonly includeBody: boolean;
+  private readonly cipher: RecordCipher | undefined;
+  /** Lines skipped because they are encrypted and no configured key opens them. */
+  undecryptable = 0;
 
   constructor(options: FileStoreOptions) {
     this.path = options.path;
@@ -92,6 +108,7 @@ export class FileStore implements HitStore {
     this.secretHeaders = options.secretHeaders ?? [];
     this.includeHeaders = options.includeHeaders ?? true;
     this.includeBody = options.includeBody ?? true;
+    this.cipher = options.encryption && (options.encryption.key !== undefined || (options.encryption.oldKeys?.length ?? 0) > 0) ? new RecordCipher(options.encryption) : undefined;
     mkdirSync(dirname(this.path), { recursive: true });
     this.checkpointPath = `${this.path}.scores.json`;
     if (options.loadOnStart ?? true) this.replay();
@@ -107,6 +124,33 @@ export class FileStore implements HitStore {
     };
     if (options.onError) writerOptions.onError = options.onError;
     this.writer = new RotatingJsonlWriter(writerOptions);
+  }
+
+  /** True when new lines are written encrypted. */
+  get encrypted(): boolean {
+    return this.cipher?.encrypts === true;
+  }
+
+  /**
+   * The JSON text of one stored line: decrypted when sealed, as-is when plain, undefined when
+   * sealed and no configured key opens it. Every reader goes through this, which is what lets
+   * plain and encrypted lines share a file during a migration.
+   */
+  private decode(line: string): string | undefined {
+    const text = this.cipher ? this.cipher.open(line) : line.startsWith(ENCRYPTED_LINE_PREFIX) ? undefined : line;
+    if (text === undefined) this.undecryptable += 1;
+    return text;
+  }
+
+  /** One stored line as a hit, or undefined for a damaged or unreadable one. */
+  private parseLine(line: string): HoneypotHit | undefined {
+    const text = this.decode(line);
+    if (text === undefined) return undefined;
+    try {
+      return upgradeHit(JSON.parse(text) as HoneypotHit);
+    } catch {
+      return undefined;
+    }
   }
 
   /** Compressed archives rolled off the live file, newest first. */
@@ -206,8 +250,10 @@ export class FileStore implements HitStore {
     if (!existsSync(this.path)) return;
     this.eachLine(0, (line) => {
       if (!line.trim()) return;
+      const text = this.decode(line);
+      if (text === undefined) return;
       try {
-        const hit = JSON.parse(line) as HoneypotHit;
+        const hit = JSON.parse(text) as HoneypotHit;
         this.scores.add(hit.ip, hit.score);
       } catch {
         // Skip a corrupt/partial line rather than failing startup.
@@ -243,7 +289,8 @@ export class FileStore implements HitStore {
    */
   record(hit: HoneypotHit): Promise<void> {
     this.inFlight.push({ ip: hit.ip, score: hit.score });
-    return this.writer.append(JSON.stringify(this.forDisk(hit)));
+    const json = JSON.stringify(this.forDisk(hit));
+    return this.writer.append(this.cipher ? this.cipher.seal(json) : json);
   }
 
   /**
@@ -300,11 +347,9 @@ export class FileStore implements HitStore {
         if (from > 0) return;
       }
       if (!line.trim()) return;
-      try {
-        hits.push(upgradeHit(JSON.parse(line) as HoneypotHit));
-      } catch {
-        // Skip a corrupt/partial line rather than failing every read.
-      }
+      // Skip a corrupt/partial line rather than failing every read.
+      const hit = this.parseLine(line);
+      if (hit) hits.push(hit);
     });
     return hits;
   }
@@ -352,13 +397,9 @@ export class FileStore implements HitStore {
         if (from > 0) return;
       }
       if (!line.trim()) return;
-      let hit: HoneypotHit;
-      try {
-        hit = upgradeHit(JSON.parse(line) as HoneypotHit);
-      } catch {
-        return; // a damaged record is not a reason to stop serving the intact ones
-      }
-      if (!matchesQuery(hit, query)) return;
+      // A damaged record is not a reason to stop serving the intact ones.
+      const hit = this.parseLine(line);
+      if (!hit || !matchesQuery(hit, query)) return;
       keep(hit);
     });
     // Unwrap the ring back into chronological order. Once it has wrapped, the oldest
@@ -369,5 +410,91 @@ export class FileStore implements HitStore {
 
   scoreFor(ip: string): number {
     return this.scores.get(ip);
+  }
+
+  /** Every segment, oldest first: the archives, then the live file. */
+  private segments(): string[] {
+    return [...this.writer.archives().reverse(), this.path];
+  }
+
+  /**
+   * Every record from `ip` across the live file and every archive, compressed or not, oldest
+   * first, capped at `MAX_SUBJECT_EXPORT`. Read-only, so it runs beside the writer; a hit
+   * appended during the walk may or may not be included.
+   */
+  async exportSubject(ip: string): Promise<SubjectExport[]> {
+    // Lets a roll in progress finish, so a segment is never read half-compressed.
+    await this.writer.flush();
+    const hits: HoneypotHit[] = [];
+    let truncated = false;
+    for (const segment of this.segments()) {
+      await forEachLine(segment, (line) => {
+        const hit = this.parseLine(line);
+        if (!hit || hit.ip !== ip) return;
+        if (hits.length >= MAX_SUBJECT_EXPORT) {
+          truncated = true;
+          return false;
+        }
+        hits.push(hit);
+      });
+      if (truncated) break;
+    }
+    return [{ store: "file", hits, truncated }];
+  }
+
+  /**
+   * Removes every record from `ip` from the live file and every archive, and its score from
+   * the ledger and the rotation checkpoint.
+   *
+   * The writer is paused for the duration (see `RotatingJsonlWriter.exclusive`), so no append
+   * or roll races the rewrite. Each segment is rewritten through a temporary file and renamed
+   * over the original, keeping its mtime so archive pruning is not postponed. A line that is
+   * encrypted under a key this store does not hold cannot be matched, so it is kept and counted
+   * in the report's errors rather than silently claimed as erased.
+   */
+  async eraseSubject(ip: string): Promise<SubjectErasure[]> {
+    const report: SubjectErasure = { store: "file", removed: 0, scores: 0, files: 0 };
+    const errors: string[] = [];
+    let unreadable = 0;
+    await this.writer.exclusive(async () => {
+      for (const segment of this.segments()) {
+        try {
+          const result = await rewriteSegment(segment, (line) => {
+            const text = this.cipher ? this.cipher.open(line) : line.startsWith(ENCRYPTED_LINE_PREFIX) ? undefined : line;
+            if (text === undefined) {
+              unreadable += 1;
+              return line;
+            }
+            try {
+              return (JSON.parse(text) as HoneypotHit).ip === ip ? undefined : line;
+            } catch {
+              return line;
+            }
+          });
+          report.removed += result.removed;
+          if (result.rewritten) report.files! += 1;
+        } catch (err) {
+          errors.push(`${segment}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    });
+    if (this.scores.delete(ip)) report.scores += 1;
+    try {
+      if (existsSync(this.checkpointPath)) {
+        const saved = JSON.parse(readFileSync(this.checkpointPath, "utf8")) as Record<string, number>;
+        if (Object.hasOwn(saved, ip)) {
+          delete saved[ip];
+          const temp = `${this.checkpointPath}.tmp`;
+          writeFileSync(temp, JSON.stringify(saved));
+          renameSync(temp, this.checkpointPath);
+          report.scores += 1;
+        }
+      }
+    } catch (err) {
+      errors.push(`${this.checkpointPath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (unreadable > 0) errors.push(`${unreadable} encrypted line(s) could not be opened with the configured keys and were kept`);
+    if (errors.length > 0) report.errors = errors;
+    return [report];
   }
 }

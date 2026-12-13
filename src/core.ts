@@ -245,6 +245,8 @@ export class HoneypotEngine {
   private readonly ignorePatterns: readonly (string | RegExp)[];
   private readonly detectorTimeoutMs: number;
   private readonly onShadow: ((event: ShadowEvent) => void) | undefined;
+  /** Stamped on every hit. Fixed at construction: an identity that changed mid-run would split one sensor in two. */
+  private readonly sensor: HoneypotConfig["sensor"];
   /** Accepted service tokens. Replaced by `reconfigure`. See `HoneypotConfig.serviceTokens`. */
   serviceTokens: ServiceTokens | undefined;
   readonly audit: TrafficAudit | undefined;
@@ -336,6 +338,7 @@ export class HoneypotEngine {
     this.site = site === null ? undefined : (site ?? new SiteProfile({ clock: this.clock }));
     this.labels = config.labels;
     this.markers = config.markers;
+    this.sensor = config.sensor;
   }
 
   /**
@@ -763,6 +766,7 @@ export class HoneypotEngine {
       respondedWith: actionId,
       ...outcome,
       ...(downgradedFrom !== undefined ? { downgradedFrom } : {}),
+      ...(this.sensor !== undefined ? { sensor: this.sensor } : {}),
     };
     // Recording is best-effort: a flaky store or a throwing onHit must not fail the
     // evaluation (and, in middleware mode, must not reject into the host app) — the
@@ -845,6 +849,24 @@ export class HoneypotEngine {
   /** The recent notices, oldest first. */
   notices(): readonly Notice[] {
     return [...this.recentNotices];
+  }
+
+  /**
+   * Forgets everything this engine holds in memory about one address: its activity window, its
+   * place in every actor fingerprint, the traffic audit's campaign tracking and the refusal
+   * sampler. For a data-subject erasure; the store is erased separately (see `SubjectRequests`).
+   *
+   * The blocklist is deliberately left alone. A block is enforcement against a live attack, it
+   * expires on its own, and an erasure endpoint that also lifted blocks would be a way for an
+   * attacker who can reach an operator to get unblocked.
+   */
+  forgetAddress(ip: string): { activity: number; fingerprints: number; audit: number; refusals: number } {
+    return {
+      activity: this.registry.forget(ip) ? 1 : 0,
+      fingerprints: this.fingerprints.forget(ip),
+      audit: this.audit?.forget(ip) ?? 0,
+      refusals: this.refusalSamples.delete(ip) ? 1 : 0,
+    };
   }
 
   /** Read an IP's prior score without letting a flaky store crash evaluation — degrades to 0. */

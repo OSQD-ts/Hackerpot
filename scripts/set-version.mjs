@@ -3,12 +3,14 @@
 //
 //   node scripts/set-version.mjs 1.2.3
 //
-// package.json, the lockfile's two root entries, and `VERSION` in src/version.ts, which
-// is reported as the product version in the CEF feed. The publish workflow runs it before
+// package.json, the lockfile's two root entries, `VERSION` in src/version.ts, which
+// is reported as the product version in the CEF feed, and the Helm chart's `version` and
+// `appVersion` plus the image tag in the plain Kubernetes manifests, so a chart or a
+// manifest taken from a release tag deploys that release's image. The publish workflow runs it before
 // building, and so does the Docker release job: a tagged release is not committed back,
 // so the tagged tree can carry an older version than the one being published.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -34,6 +36,23 @@ export function setVersion(root, version) {
   const source = readFileSync(sourcePath, "utf8");
   if (!VERSION_CONSTANT.test(source)) throw new Error("src/version.ts has no `export const VERSION = \"…\";` to update");
   writeFileSync(sourcePath, source.replace(VERSION_CONSTANT, `export const VERSION = "${version}";`));
+
+  // Optional: a checkout without the deployment files (or an older tag) still versions.
+  const chartPath = join(root, "deploy", "helm", "hackerpot", "Chart.yaml");
+  if (existsSync(chartPath)) {
+    const chart = readFileSync(chartPath, "utf8");
+    writeFileSync(chartPath, chart.replace(/^version: .*$/m, `version: ${version}`).replace(/^appVersion: .*$/m, `appVersion: "${version}"`));
+  }
+  const manifestPath = join(root, "deploy", "kubernetes", "hackerpot.yaml");
+  if (existsSync(manifestPath)) {
+    const manifest = readFileSync(manifestPath, "utf8");
+    writeFileSync(
+      manifestPath,
+      manifest
+        .replace(/(image: ghcr\.io\/osqd-ts\/hackerpot:)[^\s"]+/g, `$1${version}`)
+        .replace(/(app\.kubernetes\.io\/version: )"?[^\s"]+"?/g, `$1"${version}"`),
+    );
+  }
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

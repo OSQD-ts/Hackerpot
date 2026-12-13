@@ -47,6 +47,18 @@ interface Waiter {
 
 const ARCHIVE_PATTERN = /-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(-\d+)?\.jsonl(\.gz)?$/;
 
+/** Archived segments rolled off the live file at `path`, newest first. For tooling that runs without a writer. */
+export function listArchives(path: string): string[] {
+  const dir = dirname(path);
+  const stem = basename(path).replace(/\.jsonl$/, "");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.startsWith(`${stem}-`) && ARCHIVE_PATTERN.test(name))
+    .sort()
+    .reverse()
+    .map((name) => join(dir, name));
+}
+
 /**
  * Append-only JSONL writer that never blocks the event loop and never fills the disk.
  *
@@ -86,6 +98,8 @@ export class RotatingJsonlWriter {
   private pending: string[] = [];
   private waiters: Waiter[] = [];
   private running: Promise<void> | undefined;
+  /** Set while `exclusive()` holds the files; no drain starts until it is released. */
+  private paused: Promise<void> | undefined;
   private closed = false;
   /** Lines discarded because the in-memory buffer hit `maxPendingLines`. */
   dropped = 0;
@@ -130,6 +144,7 @@ export class RotatingJsonlWriter {
 
   /** Resolves once everything queued so far has been written. */
   async flush(): Promise<void> {
+    await this.paused;
     this.schedule();
     await this.running;
   }
@@ -137,6 +152,7 @@ export class RotatingJsonlWriter {
   /** Flushes, then releases the file handle. Further `append()` calls reject. */
   async close(): Promise<void> {
     this.closed = true;
+    await this.paused;
     await this.running;
     await this.handle?.close();
     this.handle = undefined;
@@ -144,18 +160,41 @@ export class RotatingJsonlWriter {
 
   /** Archived segment paths, newest first. Not read by the store — for operators and tooling. */
   archives(): string[] {
-    const dir = dirname(this.path);
-    const stem = basename(this.path).replace(/\.jsonl$/, "");
-    if (!existsSync(dir)) return [];
-    return readdirSync(dir)
-      .filter((name) => name.startsWith(`${stem}-`) && ARCHIVE_PATTERN.test(name))
-      .sort()
-      .reverse()
-      .map((name) => join(dir, name));
+    return listArchives(this.path);
+  }
+
+  /**
+   * Runs `fn` while nothing writes, rotates or compresses: the queue is drained first, the
+   * live handle is closed, and appends made meanwhile wait in the buffer (still bounded by
+   * `maxPendingLines`) until `fn` settles. For rewriting segments in place — an erasure or a
+   * re-encryption — which would otherwise race an append into the file being replaced.
+   */
+  async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    // LOAD-BEARING: a finishing drain reschedules itself when lines arrived meanwhile, so one
+    // await is not enough; loop until no drain is running, then take the gate with no await
+    // in between.
+    while (this.running) await this.running;
+    while (this.paused) await this.paused;
+    let release: () => void = () => undefined;
+    this.paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await this.handle?.close();
+      this.handle = undefined;
+      return await fn();
+    } finally {
+      this.liveBytes = existsSync(this.path) ? statSync(this.path).size : 0;
+      this.paused = undefined;
+      // Scheduled before the gate opens, even when closing: `close()` waits on the gate and
+      // then on the drain, so lines queued meanwhile are still written rather than dropped.
+      if (this.pending.length > 0) this.schedule();
+      release();
+    }
   }
 
   private schedule(): void {
-    if (this.running) return;
+    if (this.running || this.paused) return;
     this.running = this.drain().finally(() => {
       this.running = undefined;
       // Anything queued while we were writing gets its own pass.

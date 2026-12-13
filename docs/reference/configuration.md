@@ -53,6 +53,7 @@ detector quietly switched off.
 
 | Section | Controls | Reloads on SIGHUP |
 | --- | --- | --- |
+| [`[sensor]`](#sensor) | this sensor's id, site and tags, stamped on every incident | no |
 | [`[server]`](#server) | the attacker-facing HTTP listener | no |
 | [`[logging]`](#logging) | log format and detail | yes |
 | [`[engine]`](#engine) | windows, detector deadline, shadow detectors | `shadow_detectors` only |
@@ -60,7 +61,9 @@ detector quietly switched off.
 | [`[service_tokens]`](#service_tokens) | secrets that exempt your monitors | yes |
 | [`[policy]`](#policy) | the escalation thresholds | yes |
 | [`[store.*]`](#stores) | memory, file, Redis, Elasticsearch | no |
+| [`[privacy]`](#privacy) | pseudonymised addresses in what is stored and sent | no |
 | [`[intel]`](#intel) | peer IOC feeds | feeds and limits; not `enabled`, `enforce` |
+| [`[intel.export]`](#intelexport) | publishing STIX, TAXII and MISP | no |
 | [`[allowlist]`](#allowlist) | addresses exempt from everything | yes |
 | [`[blocklist]`](#blocklist) | where blocks live, and firewall enforcement | no |
 | [`[detectors.*]`](#detectors) | one table per detector | yes |
@@ -68,12 +71,28 @@ detector quietly switched off.
 | [`[port-scan]`](#port-scan) | the port-scan sentinel | no |
 | [`[smtp]`, `[ssh]`, `[ftp]`, `[telnet]`](#protocol-honeypots) | the protocol honeypots | no |
 | [`[syslog]`](#syslog) | forwarding to a SIEM | no |
-| [`[management]`](#management) | the operator API and webhooks | no |
+| [`[splunk]`](#splunk) | Splunk HTTP Event Collector | no |
+| [`[kafka]`](#kafka) | a Kafka topic (needs the optional `kafkajs`) | no |
+| [`[otel]`](#otel) | OpenTelemetry logs and metrics over OTLP/HTTP | no |
+| [`[management]`](#management) | the operator API and webhooks | keys only |
 | [`[[webhooks]]`](#webhooks) | alert webhooks, delivered with or without the operator API | no |
 | [`[markers]`](#markers) | the signed marker handed to whoever probes (middleware mode) | no |
 | [`[dashboard]`](#dashboard) | the operator dashboard | no |
+| [`[oplog]`](#oplog) | the operator log | no |
 
 ---
+
+## `[sensor]`
+
+Who this process is when several sensors feed one place. The identity is stamped on every incident,
+from every listener, and reaches the log, the stores, syslog, webhooks and the dashboard. See
+[Running many sensors](../operations/fleet.md). Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `id` | `""` | this sensor's name; empty uses the hostname. Letters, digits and `. _ : -`, starting with a letter or digit, at most 64 characters. Env `SENSOR_ID` |
+| `site` | `""` | where it runs; empty means none. Same rules as `id`. Sensors in one site are expected to share a configuration, and the Fleet screen flags those that do not. Env `SENSOR_SITE` |
+| `tags` | `[]` | labels grouping sensors across sites; at most 16, each at most 32 characters, no repeats. Sensors sharing a tag are compared like a site. Env `SENSOR_TAGS`, comma-separated |
 
 ## `[server]`
 
@@ -93,7 +112,7 @@ the header would never be read.
 
 | Key | Default | |
 | --- | --- | --- |
-| `format` | `"json"` | `"json"`: one object per event. `"text"`: key=value lines, control characters escaped |
+| `format` | `"json"` | `"json"`: one object per event. `"text"`: key=value lines, control characters escaped. `"ecs"`: one [Elastic Common Schema](field-mappings.md#the-ecs-log-format) document per event; the `verdict` line changes shape with it |
 | `startup` | `true` | the one-line startup summary |
 | `include_headers` | `false` | request headers in each `hit` line; attacker-controlled and noisy |
 | `include_body` | `false` | the request body in each `hit` line |
@@ -261,6 +280,7 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | --- | --- | --- |
 | `max_hits` | `10000` | retained incidents (a ring buffer); also how far back the API, dashboard and IOC feed see; `> 0` |
 | `max_score_entries` | `100000` | per-address scores kept, least recently updated shed first; `> 0` |
+| `retention` | `"0"` | also drop incidents, and scores not updated, older than this (`"30d"`, `"12h"`, or seconds); `"0"` is off |
 
 ### `[store.file]`
 
@@ -278,6 +298,10 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | `secret_headers` | `[]` | header names to redact beyond the built-in list |
 | `include_headers` | `true` | write request headers at all |
 | `include_body` | `true` | write the request body at all |
+| `encrypt` | `false` | seal each new line with AES-256-GCM; needs `key` or `key_file` (or `HIT_LOG_KEY`). See [encryption at rest](../operations/privacy.md#encryption-at-rest) |
+| `key` | `""` | 32 bytes as 64 hex characters or base64. Without `encrypt`, used only to read lines it sealed |
+| `key_file` | `""` | a file holding the key, read at startup; not together with `key` |
+| `old_keys` | `[]` | retired keys, used only to read lines they sealed |
 
 ### `[store.redis]`
 
@@ -290,6 +314,7 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | `max_hits` | `10000` | the hit log's length, and so Redis's memory ceiling (`× 64 KB` worst case) |
 | `max_retries_per_request` | `3` | reconnect attempts before a command fails; `0` waits forever and hangs requests in an outage |
 | `command_timeout_ms` | `5000` | a live but silent server; `0` disables |
+| `retention` | `"0"` | sweep hit-log entries older than this, and cap score keys' expiry at it; `"0"` is off |
 
 ### `[store.elastic]`
 
@@ -303,6 +328,21 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | `max_hits` | `1000` | documents a read returns |
 | `refresh` | `false` | make each write immediately searchable; slower |
 | `timeout_ms` | `10000` | per request; `scoreFor` is on the request path |
+| `schema` | `"native"` | `"ecs"` writes Elastic Common Schema documents and installs a matching index template. Reads decode both. See [stores](../operations/stores.md#ecs-documents) |
+| `retention` | `"0"` | delete documents older than this; `"0"` is off |
+| `ilm` | `false` | install an ILM policy `<index>-retention` instead of sweeping with `_delete_by_query`; needs `retention` and `manage_ilm` |
+
+## `[privacy]`
+
+Off by default. See [privacy and data governance](../operations/privacy.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `pseudonymize` | `false` | replace source addresses with keyed tokens (`ph:…`) in everything the stores persist |
+| `key` | `""` | the HMAC key, at least 16 characters; required with `pseudonymize` (or `PRIVACY_KEY`). Replicas sharing data must share it |
+| `scope` | `["stores"]` | add `"sinks"` to send tokens to syslog and webhooks too; must include `"stores"` |
+| `keep_prefix_v4` | `0` | leading IPv4 bits kept in clear before the token (`24` → `ph:203.0.113.0/24~…`); 0–32 |
+| `keep_prefix_v6` | `0` | the same for IPv6; 0–128 |
 
 ## `[intel]`
 
@@ -318,6 +358,20 @@ See [threat intel](../operations/threat-intel.md).
 | `ttl_seconds` | `3600` | how long an ingested block lasts; `> 0` |
 | `max_entries` | `10000` | per refresh; `> 0` |
 | `enforce` | `false` | let ingested entries reach the firewall enforcer. Logs a warning; a feed you enforce is as trusted as root |
+
+## `[intel.export]`
+
+Publishing this sensor's own observations. Independent of `[intel]`: nothing ingested is ever
+published. See [intel export](../operations/intel-export.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `sensor_name` | `"hackerpot"` | names the sensor and seeds every exported id; 1-128 characters. Renaming it makes every consumer see a new sensor |
+| `tlp` | `"amber"` | `clear`, `green`, `amber`, `amber+strict`, `red`: the STIX TLP 2.0 marking, the MISP `tlp:` tag and the MISP distribution |
+| `indicator_ttl_seconds` | `2592000` | STIX `valid_until` is last seen plus this (30 days); `> 0`, at most ten years |
+| `min_score` | `0` | only addresses at or above this cumulative score |
+| `to_ids_score` | `40` | MISP `to_ids` only at or above this score |
+| `taxii` | `false` | serve the read-only TAXII 2.1 API under `/taxii2/` on the management listener |
 
 ## `[allowlist]`
 
@@ -474,17 +528,84 @@ See [alert sinks](../operations/alert-sinks.md#syslog-and-siem).
 | --- | --- | --- |
 | `enabled` | `true` when `host` is set | |
 | `host` | `""` | the collector |
-| `port` | `514` | |
-| `protocol` | `"udp"` | or `"tcp"` |
-| `format` | `"cef"` | `"cef"`, `"json"` or `"text"` |
+| `port` | `514`; `6514` with `protocol = "tls"` | |
+| `protocol` | `"udp"` | `"tcp"` (newline-framed) or `"tls"` (RFC 5425, octet-counted); see [over TLS](../operations/alert-sinks.md#over-tls-rfc-5425) |
+| `ca` | `""` | tls only: PEM path the collector's certificate is verified against; empty uses Node's roots |
+| `cert`, `key` | `""` | tls only: client certificate and key, both or neither |
+| `servername` | `""` | tls only: the name the collector's certificate must carry; empty uses `host` |
+| `reject_unauthorized` | `true` | tls only: `false` skips verifying the collector, and the startup line says so |
+| `format` | `"cef"` | `"cef"`, `"json"`, `"text"`, `"leef"`, `"ecs"` or `"ocsf"`. The two JSON formats need `max_bytes` of at least 2048 |
 | `facility` | `13` | 0–23 |
 | `severity` | `4` | 0–7 |
 | `hostname` | `"hackerpot"` | in the syslog header |
 | `redact` | `true` | strip credentials before the incident leaves for the collector |
 | `mask_ip` | `false` | send the source address as its network (`/24`, `/48`) rather than in full |
 | `min_score` | `0` | |
-| `max_bytes` | `1024` | at least 480 |
+| `max_bytes` | `1024` | at least 480; at least 2048 with `"ecs"` or `"ocsf"` |
 | `include_body` | `false` | |
+
+## SIEM sinks
+
+`[splunk]`, `[kafka]` and `[otel]` share these keys, each with the defaults shown in its own
+table where they differ. See [alert sinks](../operations/alert-sinks.md#splunk-http-event-collector).
+
+| Key | Default | |
+| --- | --- | --- |
+| `format` | `"json"` | what each event holds: `"json"`, `"ecs"` or `"ocsf"` (not `[otel]`, which sends log records) |
+| `min_score` | `0` | forward only incidents at or above this total score; proof always passes |
+| `redact` | `true` | strip credentials before the incident leaves |
+| `mask_ip` | `false` | send the source address as its network |
+| `include_body` | `false` | carry the request body (not `[otel]`) |
+| `batch_size` | `100` | events per request |
+| `flush_ms` | sink-specific | longest an event waits for its batch |
+| `max_queued` | `2000` | events waiting at most; past it new events are dropped and counted. At least `batch_size` |
+| `timeout_ms` | `10000` | per request; at least 1 |
+
+### `[splunk]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `url` is set | |
+| `url` | `""` | the HEC base URL; `/services/collector/event` is appended |
+| `token` | `""` | required when enabled; prefer `SPLUNK_HEC_TOKEN` |
+| `index` | `""` | empty: the token's default index |
+| `source` | `"hackerpot"` | |
+| `sourcetype` | `"hackerpot:incident"` | |
+| `host` | `""` | empty: left to Splunk |
+| `ca` | `""` | PEM CA bundle path; unreadable is a startup error |
+| `flush_ms` | `2000` | |
+
+### `[kafka]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `brokers` is set | needs `kafkajs` installed, or the service refuses to start |
+| `brokers` | `[]` | `host:port` each |
+| `topic` | `"hackerpot-incidents"` | |
+| `client_id` | `"hackerpot"` | |
+| `acks` | `-1` | `-1` all in-sync replicas, `1` the leader, `0` none |
+| `flush_ms` | `1000` | |
+| `[kafka.sasl]` `mechanism` | `"none"` | `"plain"`, `"scram-sha-256"` or `"scram-sha-512"`; without TLS the service warns |
+| `[kafka.sasl]` `username`, `password` | `""` | both required with a mechanism; prefer `KAFKA_SASL_PASSWORD` |
+| `[kafka.ssl]` `enabled` | `false` | |
+| `[kafka.ssl]` `ca` | `""` | PEM CA bundle path |
+| `[kafka.ssl]` `reject_unauthorized` | `true` | |
+
+### `[otel]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `endpoint` is set | |
+| `endpoint` | `""` | OTLP/HTTP base URL; `OTEL_EXPORTER_OTLP_ENDPOINT` fills it when empty, without enabling the exporter |
+| `headers` | `{}` | `OTEL_EXPORTER_OTLP_HEADERS` fills it when empty |
+| `logs` | `true` | incidents as log records |
+| `metrics` | `true` | the Prometheus metrics as OTLP metrics |
+| `interval_ms` | `60000` | metric push interval; at least 1000 |
+| `resource_attributes` | `{}` | added to `service.name = "hackerpot"` and `service.version`; may override them |
+| `ca` | `""` | PEM CA bundle path |
+| `flush_ms` | `5000` | |
+
+Turning on neither `logs` nor `metrics` is a startup error.
 
 ## `[[webhooks]]`
 
@@ -509,12 +630,19 @@ See [the management API](../operations/management-api.md).
 
 | Key | Default | |
 | --- | --- | --- |
-| `enabled` | `true` when `api_keys` is set | enabled with no keys is an error |
+| `enabled` | `true` when `api_keys` or `[[management.keys]]` is set | enabled with no keys is an error |
 | `host` | `"127.0.0.1"` | keep it private |
 | `port` | `9500` | |
-| `api_keys` | `[]` | `Authorization: Bearer` or `X-API-Key` |
+| `api_keys` | `[]` | full-access keys; `Authorization: Bearer` or `X-API-Key`. Reload on SIGHUP |
 | `websocket` | `true` | the `/stream` live feed |
 | `webhook_global_max_per_minute` | `0` | cap across all webhooks; `0` unlimited |
+| `tls_cert`, `tls_key` | `""` | PEM paths; both set serve HTTPS (and WSS for `/stream`). See [TLS](../operations/management-api.md#tls-and-client-certificates) |
+| `tls_ca` | `""` | PEM path client certificates are verified against; required with `client_auth`, refused without it |
+| `client_auth` | `"none"` | `"optional"` or `"require"`: ask for, or demand, a client certificate |
+| `client_cert_auth_only` | `false` | with `"require"`: a verified certificate replaces the API key, and `api_keys` may be empty |
+
+Certificate files are read at startup and re-read on SIGHUP without re-binding; changing a path or
+`client_auth` needs a restart.
 
 ### `[[management.webhooks]]`
 
@@ -535,6 +663,20 @@ See [webhooks](../operations/webhooks.md).
 | `omit_body` | `false`; `true` for slack and discord | |
 | `redact` | `true` | |
 | `anomalies` | `true` | |
+| `oplog` | `false` | also deliver [operator log](../operations/operator-log.md) entries |
+
+### `[[management.keys]]`
+
+Named keys that read only what their scopes allow. See
+[scoped keys](../operations/management-api.md#scoped-keys). Reload on SIGHUP.
+
+| Key | Default | |
+| --- | --- | --- |
+| `name` | — | required, unique; 1–64 of letters, digits, `.`, `_`, `-`. What logs record |
+| `key` | — | the secret |
+| `key_sha256` | — | or its SHA-256 as 64 hex digits; not both. Or neither, with `MANAGEMENT_KEY_<NAME>` set |
+| `scopes` | — | required: `incidents:read`, `stats:read`, `ioc:read`, `metrics:read`, `admin` |
+| `expires` | — | ISO-8601; refused from then on, warned at startup and on reload |
 
 ## `[dashboard]`
 
@@ -551,15 +693,32 @@ The operator dashboard: served by `hackerpot serve` when enabled, reading the en
 | `instance` | `""` | the deployment's name; empty uses the hostname |
 | `username`, `password` | `""` | basic auth; both required. Prefer `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` |
 | `token` | `""` | at least 16 random characters; `Authorization: Bearer` or `?token=`. Prefer `DASHBOARD_TOKEN` |
-| `auth` | inferred | `"basic"`, `"token"`, or `"none"`; write `"none"` only when something in front authenticates |
+| `auth` | inferred | `"basic"`, `"token"`, `"oidc"`, `"forward_auth"` or `"none"`; write `"none"` only when something in front authenticates. `"oidc"` and `"forward_auth"` need their section below, and each section is refused under another mode |
+| `role` | `"admin"` | the username/password or token account's [role](../operations/dashboard.md#roles): `"viewer"`, `"analyst"` or `"admin"`. Refused with any other auth mode |
 | `refusal` | `"unauthorized"` | `"not-found"` or `"close"` to conceal the page; must be `"unauthorized"` with basic auth |
 | `allowed_hosts` | `[]` | extra `Host` names to answer (the DNS-rebinding check); the public name behind a proxy |
 | `allowed_clients` | `[]` | addresses or CIDRs allowed at all, checked before authentication |
 | `redact_credentials` | `true` | hide `Authorization`, `Cookie`, API-key headers and password fields from the page |
 | `mask_ip` | `false` | show addresses as their `/24` or `/48` |
-| `hide` | `[]` | sections withheld on the server: `overview`, `incidents`, `statistics`, `sessions`, `actors`, `intel` |
+| `hide` | `[]` | sections withheld on the server: `overview`, `incidents`, `statistics`, `sessions`, `actors`, `intel`, `fleet` |
 | `management_url` | `""` | for `hackerpot dashboard`: the management API to read |
 | `management_api_key` | `""` | its key; prefer `DASHBOARD_MANAGEMENT_API_KEY` |
+| `management_ca` | `""` | PEM path the management API's certificate is verified against; https URLs only |
+| `management_cert`, `management_key` | `""` | PEM paths: a client certificate for a management API with `client_auth`; both or neither |
+| `source_timeout_ms` | `5000` | with `[[dashboard.sources]]`: longest one sensor may take to answer one read before it is left out of that answer and marked degraded. 1 to 60000 |
+| `max_concurrent_sources` | `4` | sensors asked at once. 1 to 32 |
+
+### `[[dashboard.sources]]`
+
+For `hackerpot dashboard`: several sensors' management APIs read as one. When present,
+`management_url` is not used; `--source name=url` on the command line replaces the list. At most 32.
+See [Running many sensors](../operations/fleet.md#one-dashboard-for-the-fleet).
+
+| Key | Default | |
+| --- | --- | --- |
+| `name` | required | shown on every row read from it and on the Fleet screen; lowercase letters, digits, `_` and `-`, at most 32 characters, each name once |
+| `management_url` | required | `http` or `https` |
+| `api_key` | `""` | its key; prefer `DASHBOARD_SOURCE_<NAME>_API_KEY` (the name upper-cased, `-` as `_`). A source left without a key is a startup error naming the variable |
 
 ### `[dashboard.controls]`
 
@@ -572,19 +731,78 @@ What viewers may do beyond reading. Each is off unless granted. See
 | `preview_policy` | `false` | replay the incidents the page holds against a candidate rule set |
 | `edit_policy` | `false` | replace the running policy from the page; needs authentication (`auth = "none"` is an error). A SIGHUP reload puts the file's policy back |
 
+### `[dashboard.oidc]`
+
+Single sign-on against an OpenID Connect provider, used when `auth = "oidc"`. Validated at load by
+the dashboard's own rules. See [single sign-on](../operations/single-sign-on.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `provider` | `"generic"` | `"authentik"` pins authentik's scopes and `groups` claim; explicit keys win |
+| `issuer` | `""` | required with `auth = "oidc"`; exactly as the provider publishes it (authentik's ends in `/`); `https` except on loopback |
+| `client_id` | `""` | required |
+| `client_secret` | `""` | prefer `DASHBOARD_OIDC_CLIENT_SECRET`; empty for a public client |
+| `redirect_uri` | `""` | required; this dashboard's `<base_path>/auth/callback`. `https` gives a `Secure`, `__Host-` cookie; `http` only on loopback |
+| `scopes` | `[]` | empty sends `openid`, `profile`, `email`; `openid` is always sent |
+| `token_endpoint_auth` | `""` | empty picks `client_secret_basic` with a secret and `none` without; or `client_secret_post` |
+| `role_claim` | `""` | the claim holding groups, as a dotted path; empty means `groups` |
+| `default_role` | `"none"` | the role of somebody whose groups match nothing; `"none"` refuses them |
+| `allowed_domains` | `[]` | admit only verified email addresses in these domains |
+| `required_claims` | `{}` | claims that must hold a value, e.g. `{ email_verified = "true" }` |
+| `post_logout_redirect_uri` | `""` | where the provider returns the browser after signing out; empty means the dashboard |
+| `session_idle_ms` | `1800000` | a session ends after this long without a request |
+| `session_max_ms` | `43200000` | and after this long however busy; also how long a removed group membership keeps working |
+| `max_sessions` | `1000` | past it the oldest session ends |
+| `clock_skew_ms` | `60000` | tolerance on `exp`, `iat`, `nbf` |
+| `discovery_ttl_ms` | `3600000` | how long discovery and the provider's keys are cached |
+
+`[dashboard.oidc.roles]` maps provider groups to roles: `admin`, `analyst`, `viewer`, each a list of
+group names, all `[]` by default. The strongest match wins.
+
+### `[dashboard.forward_auth]`
+
+Identity from a reverse proxy that has already signed the person in, used when
+`auth = "forward_auth"`. See [forward auth](../operations/single-sign-on.md#forward-auth-behind-a-proxy-that-signs-people-in).
+
+| Key | Default | |
+| --- | --- | --- |
+| `trusted_proxies` | `[]` | required with `auth = "forward_auth"`: the only peers whose identity headers are believed. Anybody else is refused |
+| `user_header` | `"x-authentik-username"` | |
+| `email_header` | `"x-authentik-email"` | the name when the user header is empty |
+| `groups_header` | `"x-authentik-groups"` | |
+| `groups_separator` | `"\|"` | authentik's; `","` for Authelia and oauth2-proxy |
+| `default_role` | `"none"` | |
+
+`[dashboard.forward_auth.roles]` takes the same `admin`, `analyst`, `viewer` lists.
+
 ## `[metrics]`
 
-A listener that serves the Prometheus exposition at one path and nothing else: no captured data,
-no API key. See [metrics](../operations/metrics.md#a-listener-for-metrics-only). Changing it needs a
-restart.
+A listener that serves the Prometheus exposition at one path, plus the `/health` and `/ready`
+probes: no captured data, no API key. See [metrics](../operations/metrics.md#a-listener-for-metrics-only)
+and [probes without the management API](../operations/metrics.md#probes-without-the-management-api).
+Changing it needs a restart.
 
 | Key | Default | |
 | --- | --- | --- |
 | `enabled` | `false` | |
 | `host` | `"127.0.0.1"` | |
 | `port` | `9502` | |
-| `path` | `"/metrics"` | must start with `/`; everything else is a 404 |
-| `allowed_clients` | `[]` | addresses or CIDRs allowed to scrape; others are disconnected unanswered. Empty allows any peer that reaches the bind |
+| `path` | `"/metrics"` | must start with `/`; everything but it, `/health` and `/ready` is a 404. Set to one of those two, the metrics win |
+| `allowed_clients` | `[]` | addresses or CIDRs allowed to scrape (and probe); others are disconnected unanswered. Empty allows any peer that reaches the bind |
+| `tls_cert`, `tls_key`, `tls_ca`, `client_auth` | `""`, `""`, `""`, `"none"` | as in [`[management]`](#management); see [over TLS](../operations/metrics.md#over-tls-with-scraper-certificates) |
+
+## `[oplog]`
+
+The [operator log](../operations/operator-log.md): reloads, policy edits, refused keys, start and
+stop, hash-chained. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `path` is set | enabled with no path is an error |
+| `path` | `""` | the live JSONL file |
+| `max_bytes` | `16777216` | rotate past this; `0` never rotates, otherwise at least `65536` |
+| `keep` | `10` | rotated files kept; `0` keeps every one |
+| `syslog` | `true` | also send each entry to the `[syslog]` collector, when one is configured |
 
 ---
 
@@ -671,3 +889,4 @@ app.use(createMiddleware(engine));
 - [Environment variables](environment.md) — the overrides
 - [The command line](../testing/cli.md) — `config` and `check`
 - [Runtime changes](../operations/runtime-changes.md) — what reloads
+- [Privacy and data governance](../operations/privacy.md) — `[privacy]`, retention and encryption

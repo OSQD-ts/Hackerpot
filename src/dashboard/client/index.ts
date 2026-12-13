@@ -1,10 +1,11 @@
 import { type Analysis, analyze, CORPUS_LIMIT, chronological, scopeIncidents } from "./analysis.js";
-import { asApiError, getJson, getText } from "./api.js";
+import { asApiError, getJson, getText, signOut } from "./api.js";
 import type { DashboardNotice, FeedCountsSnapshot } from "./store.js";
 import { app } from "./app.js";
 import { applyBoot, BOOT, SECTIONS } from "./boot.js";
 import { repaintVisible } from "./charts.js";
 import { $, all, byId, clear, el, eventTarget, isEmbedded, maybe, rootNode, setRoot, setText, setThemeHost, themeElement } from "./dom.js";
+import { drawFleetNotice, renderFleet } from "./fleet.js";
 import { fmtClock, fmtCompact } from "./format.js";
 import { clearQuery, incidentTotal, initIncidents, loadIncidents, prependIncident, setDetectorOptions, showAddress } from "./incidents.js";
 import { initIntel, renderActors, renderIoc, renderMetrics, renderNotices, renderSessions } from "./lists.js";
@@ -18,7 +19,7 @@ import { connectStream, streamAvailable, suspendStream } from "./stream.js";
 import { initTester } from "./tester.js";
 import { renderTiles, TILE_TABS } from "./tiles.js";
 import { initTooltip } from "./tooltip.js";
-import type { ActorGroup, AttackSession, Boot, IocEntry, StatsSummary, TabName } from "./types.js";
+import type { ActorGroup, AttackSession, Boot, FleetReport, IocEntry, StatsSummary, TabName } from "./types.js";
 
 /**
  * The dashboard's browser code: wiring, loading and rendering.
@@ -106,7 +107,7 @@ function renderTab(tab: TabName): void {
   else if (tab === "intel") {
     renderIoc();
     renderMetrics();
-  }
+  } else if (tab === "fleet") renderFleet();
 }
 
 function renderAll(): void {
@@ -219,6 +220,7 @@ async function loadEverything(): Promise<void> {
       }),
     );
   }
+  if (SECTIONS.fleet === true) jobs.push(loadFleet());
   if (SECTIONS.sessions) jobs.push(attempt("/api/sessions", getJson<{ sessions?: AttackSession[] }>, (data) => void (state.sessions = Array.isArray(data.sessions) ? data.sessions : [])));
   if (SECTIONS.actors) jobs.push(attempt("/api/actors", getJson<{ actors?: ActorGroup[] }>, (data) => void (state.actors = Array.isArray(data.actors) ? data.actors : [])));
   await Promise.all(jobs);
@@ -266,6 +268,20 @@ async function loadSide(tab: "sessions" | "actors" | "intel"): Promise<void> {
   dirty.add(tab);
   drawPills();
   renderTab(tab);
+}
+
+/**
+ * Each sensor's status. Fetched with everything else, so the notice across the top of the page
+ * says which sensors a screen is missing, and again whenever the Fleet screen is opened.
+ */
+async function loadFleet(): Promise<void> {
+  await attempt("/api/fleet", getJson<{ fleet?: FleetReport }>, (data) => {
+    state.fleet = data.fleet;
+  });
+  drawFleetNotice();
+  dirty.add("fleet");
+  drawPills();
+  if (state.tab === "fleet") renderTab("fleet");
 }
 
 function ingest(incident: Parameters<typeof app.ingest>[0]): void {
@@ -344,6 +360,7 @@ function drawPills(): void {
   set("tc-sessions", state.sessions.length);
   set("tc-actors", state.actors.length);
   set("tc-ioc", state.ioc.length);
+  if (maybe("tc-fleet") !== null) set("tc-fleet", state.fleet?.members.length ?? 0);
 }
 
 // ---- header -----------------------------------------------------------------------
@@ -383,6 +400,25 @@ function initHeader(): void {
   redaction.title = BOOT.redaction.credentials
     ? "The server strips Authorization, cookies, API keys and secret-named fields from every incident before it reaches this page."
     : "Credentials attackers sent are shown as captured. They are often real people's passwords.";
+
+  // Who is signed in, and a way out. Absent when the authentication names nobody.
+  const who = maybe("hp-who");
+  const viewer = BOOT.viewer;
+  if (who !== null && viewer !== undefined) {
+    setText("hp-who-name", viewer.name === "" ? "signed in" : viewer.name);
+    setText("hp-who-role", viewer.role);
+    who.title = `Signed in as ${viewer.name === "" ? "an unnamed viewer" : viewer.name}, role ${viewer.role}`;
+    who.hidden = false;
+    const button = maybe<HTMLButtonElement>("hp-signout");
+    const target = viewer.signOut;
+    if (button !== null && target !== undefined && target !== "") {
+      button.hidden = false;
+      button.addEventListener("click", () => {
+        button.disabled = true;
+        void signOut(target);
+      });
+    }
+  }
 
   const links = $("hp-links");
   for (const link of BOOT.links) {
@@ -461,6 +497,7 @@ function showTab(name: TabName, options: { focus?: boolean; push?: boolean } = {
   // Charts drawn while their screen was hidden were drawn at a guessed width.
   repaintVisible();
   if (isSideTab(target) && sideStale) void loadSide(target);
+  if (target === "fleet" && options.push === true) void loadFleet();
 }
 
 function initTabs(): void {

@@ -15,6 +15,11 @@ hackerpot replay <log> [--json]      What the configured detectors would make of
 hackerpot explain [request] [--json] Which detectors fire on one request, and why
 hackerpot detectors [options]        List the detectors the config installs
 hackerpot robots [options]           A robots.txt disallowing the decoys and trap paths
+hackerpot oplog verify [file…]       Check the operator log's hash chain (exit 1 if broken)
+hackerpot healthcheck [options]      Probe a running service; exits 0 when it is ready
+hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
+hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
+hackerpot store <command>            Decrypt or re-key the file store
 hackerpot --help | --version
 ```
 
@@ -32,7 +37,7 @@ is missing is an error.
 | Code | Means |
 | --- | --- |
 | `0` | success |
-| `1` | `check` found a failing action; an unknown command; a runtime failure |
+| `1` | `check` found a failing action; `oplog verify` found a broken chain; `healthcheck` found the service not ready or unreachable; an unknown command; a runtime failure |
 | `2` | an invalid config or bad arguments, printed as `hackerpot: <path>: <message>` on stderr |
 
 A bad config is an operator mistake, not a crash, so it gets its own code.
@@ -68,6 +73,9 @@ it.
 | --- | --- | --- |
 | `--management-url <url>` | `DASHBOARD_MANAGEMENT_URL` | `[dashboard] management_url`, else this config's own `[management]` listener |
 | `--api-key <key>` | `DASHBOARD_MANAGEMENT_API_KEY` | `[dashboard] management_api_key`, else this config's first `[management] api_keys` |
+| `--management-ca <path>` | `DASHBOARD_MANAGEMENT_CA` | `[dashboard] management_ca`: CA for an https management API |
+| `--management-cert <path>` | `DASHBOARD_MANAGEMENT_CERT` | `[dashboard] management_cert`: client certificate |
+| `--management-cert-key <path>` | `DASHBOARD_MANAGEMENT_CERT_KEY` | `[dashboard] management_key`: its private key |
 | `--host <address>` | `DASHBOARD_HOST` | `127.0.0.1` |
 | `--port <port>` | `DASHBOARD_PORT` | `9501` |
 
@@ -154,6 +162,9 @@ See [replaying your logs](replay.md).
 | `<log>` | combined or common log format, or one JSON object per line |
 | `--json` | the summary as JSON |
 
+Pointed at the file store's own hit log, `replay` decrypts encrypted lines with the configured
+`[store.file]` keys.
+
 ## `explain`
 
 ```bash
@@ -235,6 +246,105 @@ that fetches one anyway has identified itself. See [decoys](../detection/decoys.
 | --- | --- |
 | `--sitemap <url>` | adds a `Sitemap:` line |
 
+## `oplog verify`
+
+```bash
+hackerpot oplog verify /var/lib/hackerpot/oplog.jsonl
+hackerpot oplog verify -c hackerpot.toml            # the [oplog] path and its rotated files
+hackerpot oplog verify oplog.jsonl.2026* oplog.jsonl --json
+```
+
+Checks the [operator log](../operations/operator-log.md)'s hash chain across the files given,
+oldest first, and exits `0` if it is intact or `1` if not, naming the file, the line and what is
+wrong. With no file it reads the configured `[oplog] path` and its rotated files.
+
+| Flag | |
+| --- | --- |
+| `--json` | the result as JSON: `ok`, `entries`, `head`, `anchor`, `problem` |
+
+## `healthcheck`
+
+```bash
+hackerpot healthcheck                                        # what this config offers
+hackerpot healthcheck --url http://10.0.0.5:9502/ready --timeout 2000
+```
+
+Probes a running service and exits `0` when it is ready, `1` when it is not or does not answer. The
+container image's `HEALTHCHECK`, so a probe needs nothing in the image but Node. Without `--url` it
+reads the config (and the environment, as `serve` would) and probes, in order: `/ready` on the
+[management API](../operations/management-api.md#readiness) when it is enabled, `/ready` on the
+[metrics listener](../operations/metrics.md#probes-without-the-management-api) when it is, else a TCP
+connect to the honeypot port, which is liveness only. A wildcard bind (`0.0.0.0`, `::`) is probed over
+loopback. It never sends an HTTP request to the honeypot listener: that request would be recorded and
+scored like any visitor's.
+
+One line goes to stdout either way, naming what was probed, the status, and the failing check names:
+
+```
+not ready: http://127.0.0.1:9500/ready: 503 (failing: store)
+```
+
+| Flag | |
+| --- | --- |
+| `--url <url>` | probe this URL instead; ready means a `2xx`. `http` and `https` (certificate verified). With it, no config is read |
+| `--timeout <ms>` | the deadline for the whole exchange, 1 to 600000. Default `3000` |
+
+## `export`
+
+```bash
+hackerpot export --format stix > bundle.json
+hackerpot export --format misp --min-score 20 --out /srv/intel/event.json
+hackerpot export --format misp-feed --out /srv/intel/misp-feed
+```
+
+This sensor's observations, read from the configured store, as a STIX 2.1 bundle, a MISP event or
+a static MISP feed directory (`manifest.json`, `<uuid>.json`, `hashes.csv`). Only addresses the
+sensor saw attack it are exported, never addresses ingested from a feed. Sensor name, TLP and
+thresholds come from `[intel.export]`. The store must be one another process can read
+(`[store.file]`, `[store.redis]` or `[store.elastic]`); a memory-only store belongs to the running
+service, and the command says so on stderr. See [intel export](../operations/intel-export.md).
+
+| Flag | |
+| --- | --- |
+| `--format stix\|misp\|misp-feed` | required |
+| `--min-score <n>` | only addresses at or above this cumulative score; default `[intel.export] min_score` |
+| `--out <file\|dir>` | where to write; `stix` and `misp` default to stdout, `misp-feed` requires a directory and creates it |
+
+The document goes to stdout (or the file), the count to stderr. Files are written through a
+temporary name and renamed, the feed's manifest last, so a subscriber polling the path never reads
+half a file.
+
+## `privacy`
+
+```bash
+hackerpot privacy pseudonym 203.0.113.7            # the token [privacy] key gives the address
+hackerpot privacy export 203.0.113.7 > export.json # every stored record from it, per store
+hackerpot privacy erase 203.0.113.7                # a dry run: what would be removed (exit 1)
+hackerpot privacy erase 203.0.113.7 --yes          # remove it from every configured store
+```
+
+Data-subject requests against the stores the config describes, without a running service. The
+export is JSON on stdout; counts, notes and the `privacy` event go to stderr. Stop the service
+before erasing from a file store, or use `DELETE /privacy/subjects/:ip` on the running service,
+which also clears its memory. `pseudonym` needs only `[privacy] key` (or `PRIVACY_KEY`), so a
+token can be looked up before pseudonymisation is turned on. Anything other than an IP address
+exits `2`. See [privacy and data governance](../operations/privacy.md).
+
+## `store`
+
+```bash
+hackerpot store decrypt /data/hits-2026-11-01T00-00-00-000Z.jsonl.gz | jq .
+hackerpot store rekey
+hackerpot store rekey --plain
+```
+
+`decrypt` writes a hit log or archive (plain or gzip-compressed) as plain JSON Lines to stdout,
+opening each line with `[store.file] key`, `key_file` or `old_keys` (or `HIT_LOG_KEY`,
+`HIT_LOG_OLD_KEYS`). `rekey` rewrites the live file and every archive so each line is sealed under
+the current key, or with `--plain` decrypted; run it with the service stopped. Both exit `1` when a
+line could not be opened, and say how many. See
+[encryption at rest](../operations/privacy.md#encryption-at-rest).
+
 ## In code
 
 `@osqd/hackerpot/cli` exports `main(argv)`, which resolves to an exit code, and `readStdin()`.
@@ -243,4 +353,7 @@ that fetches one anyway has identified itself. See [decoys](../detection/decoys.
 
 - [Replaying your logs](replay.md) · [The corpus](corpus.md)
 - [Configuration](../reference/configuration.md) — what `config` prints
+- [Intel export](../operations/intel-export.md) — what `export` writes
 - [Environment variables](../reference/environment.md)
+- [Kubernetes](../integration/kubernetes.md) — the probes `healthcheck` mirrors
+- [Privacy and data governance](../operations/privacy.md) — what `privacy` and `store` act on

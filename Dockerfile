@@ -62,10 +62,14 @@ EXPOSE 4004
 # (see docker-compose.yml). The management API is 9500.
 EXPOSE 9501
 
-# TCP connect check — deliberately not an HTTP request, so the healthcheck
-# never registers as a honeypot hit or trips the scanner-signature detector.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD node -e "require('net').connect(Number(process.env.PORT)||4004,'127.0.0.1').on('connect',function(){this.end();process.exit(0)}).on('error',()=>process.exit(1))"
+# `hackerpot healthcheck` reads the same config the service does and probes /ready on the
+# management API or the metrics listener, whichever is enabled; with neither, it falls back
+# to a TCP connect to the honeypot port. Never an HTTP request to the honeypot itself, so
+# the healthcheck never registers as a hit or trips the scanner-signature detector. The
+# image has no curl, and needs none: the probe is Node. Its own deadline sits under
+# Docker's, so a slow answer is reported as one rather than killed mid-sentence.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["node", "dist/standalone.js", "healthcheck", "--timeout", "3000"]
 
 # The command line: `serve` by default, or any other command (`dashboard`, `check`, …).
 CMD ["node", "dist/standalone.js"]

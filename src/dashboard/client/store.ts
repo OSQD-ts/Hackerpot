@@ -1,6 +1,6 @@
 import type { IpSortKey } from "./analysis.js";
 import type { Failure, IncidentFilter } from "./query.js";
-import type { ActorGroup, AttackSession, Incident, IocEntry, StatsSummary, TabName } from "./types.js";
+import type { ActorGroup, AttackSession, FleetReport, Incident, IocEntry, StatsSummary, TabName } from "./types.js";
 
 /**
  * Everything the page holds, in one place.
@@ -35,7 +35,7 @@ export interface FeedCountsSnapshot {
 }
 
 export type FeedOrder = "newest" | "oldest" | "score-high" | "score-low";
-export type FeedGroup = "none" | "ip" | "actor" | "detector" | "outcome" | "path";
+export type FeedGroup = "none" | "ip" | "actor" | "detector" | "outcome" | "path" | "sensor";
 
 export interface FeedArrangement {
   order: FeedOrder;
@@ -67,6 +67,8 @@ export interface State {
   sessions: AttackSession[];
   actors: ActorGroup[];
   ioc: IocEntry[];
+  /** Every sensor behind the source, when it has a fleet. Undefined until fetched. */
+  fleet: FleetReport | undefined;
   metrics: Record<string, number>;
   metricsRaw: string;
   /** Statistics window, milliseconds back from the newest incident. `0` is everything loaded. */
@@ -104,6 +106,7 @@ export const state: State = {
   sessions: [],
   actors: [],
   ioc: [],
+  fleet: undefined,
   metrics: {},
   metricsRaw: "",
   range: 0,

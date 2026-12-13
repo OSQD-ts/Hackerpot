@@ -26,6 +26,25 @@
 # or a /pattern/flags literal when you need explicit flags.
 
 
+# ── Which sensor this is ─────────────────────────────────────────────────────
+# Stamped on every incident this process records, from every listener: in the log
+# lines, the stores, syslog (CEF dvchost), webhooks and chat alerts. Set by the
+# process, never by a request. It matters once several sensors feed one place: a
+# dashboard reading many of them (hackerpot dashboard --source ..., or
+# [[dashboard.sources]] below) shows each row's sensor and can filter on it.
+#
+# id is this sensor's name; empty means the machine's hostname. site groups sensors
+# that run in one place, tags group them across places; sensors sharing a site or a
+# tag are expected to run the same configuration, and the dashboard's Fleet screen
+# flags the ones that do not. Letters, digits and . _ : - only, at most 64
+# characters; at most 16 tags of 32. Environment: SENSOR_ID, SENSOR_SITE,
+# SENSOR_TAGS (comma-separated). Changing it needs a restart.
+[sensor]
+id = ""
+site = ""
+tags = []
+# tags = ["edge", "canary"]
+
 # ── The attacker-facing HTTP listener ────────────────────────────────────────
 [server]
 host = "0.0.0.0"
@@ -52,6 +71,10 @@ trust_proxy = false
 # ── Logging ──────────────────────────────────────────────────────────────────
 [logging]
 # "json" — one object per event, for log aggregation. "text" — key=value lines.
+# "ecs" — one Elastic Common Schema document per event: a hit is event.kind "alert",
+# every other kind (startup, reload, errors) event.kind "event", with event.action
+# naming it. Note that the verdict line changes shape too, so an edge-ban filter
+# written against the json line has to be adjusted.
 format = "json"
 # Emit the one-line startup summary (listener, store, active detectors).
 startup = true
@@ -219,6 +242,11 @@ max_hits = 10000
 # Cap on per-IP scores retained, evicting least-recently-updated first. Separate from
 # max_hits: scores are what blocking reads, and they outlive the incidents they came from.
 max_score_entries = 100000
+# Also drop incidents, and scores not updated, older than this: "30d", "12h", "15m", or
+# whole seconds. "0" keeps by count alone. A count cap says nothing about time, so on a quiet
+# host an old probe stays until 10000 newer ones push it out; set this when you have made
+# a retention promise. Swept on a timer; expired incidents are never returned meanwhile.
+retention = "0"
 
 [store.file]
 # Append-only JSONL audit log. Setting a path enables it.
@@ -262,6 +290,19 @@ include_body = true
 # and the records themselves are still on disk regardless.
 max_score_entries = 100000
 
+# Encryption at rest. Each line is sealed on its own with AES-256-GCM, so the file stays
+# append-only and one damaged line costs one record. Plain and encrypted lines can share
+# a file, so turning this on needs no migration; `hackerpot store rekey` re-seals history.
+# The key is 32 bytes as 64 hex characters or base64 (openssl rand -base64 32); keep it
+# out of this file: HIT_LOG_KEY in the environment, or key_file pointing at a secret mount.
+# A key set while encrypt = false is used only to read lines written while it was on.
+encrypt = false
+key = ""
+key_file = ""
+# Retired keys, kept so lines they sealed still read (HIT_LOG_OLD_KEYS, comma-separated).
+# After a rotation run `hackerpot store rekey`, then drop the old key from here.
+old_keys = []
+
 [store.redis]
 # Share scores across replicas behind a load balancer. Setting a url enables it.
 enabled = false
@@ -294,6 +335,11 @@ max_retries_per_request = 3
 # Milliseconds a command may wait on a server that is connected but has stopped
 # answering — the failure retry counting alone never notices. 0 disables.
 command_timeout_ms = 5000
+# Drop hit-log entries older than this ("30d", "12h", or whole seconds), and let each score
+# key expire this long after its address's last hit (or after score_ttl_seconds, whichever is
+# shorter). "0" keeps by max_hits alone. A bounded sweep runs every few minutes inside Redis
+# and logs what it removed as `retention`.
+retention = "0"
 
 
 [store.elastic]
@@ -321,6 +367,44 @@ refresh = false
 # then goes quiet would otherwise hold every evaluation open indefinitely — see
 # max_retries_per_request under [store.redis] for the same reasoning.
 timeout_ms = 10000
+# Document layout. "native" writes the incident as it is. "ecs" writes an Elastic
+# Common Schema 8.x document and installs a matching index template (the template is
+# best-effort: a key that may not create templates still records, and says so), so
+# Kibana's security views and ECS detection rules read it without an ingest pipeline.
+# The dashboard reads both. Switching an existing index from one to the other mixes
+# the layouts, and filters are pushed down on the configured layout's field names, so
+# point `index` at a new name when you switch.
+schema = "native"
+
+# Delete documents older than this ("30d", or whole seconds). "0" keeps everything. By
+# default a bounded _delete_by_query runs every few minutes, which needs only write access
+# to the index. ilm = true instead installs an ILM policy named "<index>-retention" with
+# that delete age, for your index template or data stream to reference; it needs the
+# manage_ilm privilege and is not attached to the index, because ILM deletes whole indices.
+retention = "0"
+ilm = false
+
+# ── Privacy: pseudonymised addresses (off by default) ────────────────────────
+# Detection, scoring, the blocklist and the firewall keep working on real addresses in
+# memory. With pseudonymize on, everything the stores persist carries a keyed token instead:
+# "ph:" plus 16 base32 characters of HMAC-SHA256, the same token for the same address on
+# every replica that shares the key. `hackerpot privacy pseudonym <ip>` prints the token for
+# an address, so a known address can still be found. See docs/operations/privacy.md for what
+# this does not cover (the blocklist, the process log, the live feed).
+[privacy]
+pseudonymize = false
+# The HMAC key, at least 16 characters from a random source. Required when pseudonymize is
+# on; prefer PRIVACY_KEY in the environment. Every replica sharing Redis, Elasticsearch or
+# a file must use the same key, or one address gets several tokens and its score splits.
+# Changing it starts every address over with a new token.
+key = ""
+# Where tokens replace addresses: "stores" always; add "sinks" to send tokens to syslog and
+# webhooks as well, for a SIEM or channel somebody else operates.
+scope = ["stores"]
+# Leading bits kept in clear in front of the token, so the network stays visible:
+# keep_prefix_v4 = 24 writes "ph:203.0.113.0/24~K3F…". 0 keeps none.
+keep_prefix_v4 = 0
+keep_prefix_v6 = 0
 
 
 # ── Threat-intel ingest (off by default) ─────────────────────────────────────
@@ -363,6 +447,36 @@ max_entries = 10000
 # someone else's judgement into iptables rules on your host. Enabling it logs a
 # warning at startup.
 enforce = false
+
+# ── Intel export ─────────────────────────────────────────────────────────────
+# Publishing what THIS sensor saw: a STIX 2.1 bundle, a TAXII 2.1 collection, a
+# MISP event or a static MISP feed. Only first-hand observations are published:
+# exports are built from the hit store, and an address ingested from a feed
+# above is never recorded there, so it is never republished as ours.
+#
+# `hackerpot export --format stix|misp|misp-feed` writes one from the store;
+# GET /misp/event.json on the management API serves the MISP event; TAXII is
+# served there too when `taxii = true`. Changing these needs a restart.
+[intel.export]
+# Names the sensor in every export and seeds every exported id, so renaming it
+# makes consumers see a new sensor with new indicators.
+sensor_name = "hackerpot"
+# Traffic Light Protocol marking: "clear", "green", "amber", "amber+strict" or
+# "red". Sets the STIX marking definition (TLP 2.0 ids), the MISP tlp: tag and
+# the MISP distribution (clear: all communities, green: this community, the
+# rest: your organisation only).
+tlp = "amber"
+# An exported indicator stays valid this long after the address was last seen
+# (30 days). 0 is rejected; at most ten years.
+indicator_ttl_seconds = 2592000
+# Only publish addresses with at least this cumulative score.
+min_score = 0
+# MISP `to_ids` (fit for automated blocking) only at or above this score; the
+# rest are published for correlation only.
+to_ids_score = 40
+# Serve the read-only TAXII 2.1 API under /taxii2/ on the management listener,
+# behind the same API keys. Off by default.
+taxii = false
 
 
 # ── Allowlist ────────────────────────────────────────────────────────────────
@@ -1162,13 +1276,35 @@ max_session_ms = 120000
 [syslog]
 # enabled = true            # on when host is set
 # host = "siem.internal"
-port = 514
-# "udp" is fire-and-forget. "tcp" reconnects with backoff and reports what it lost.
+# The default port follows the transport: 514 for udp and tcp, 6514 (RFC 5425) for tls.
+# port = 514
+# "udp" is fire-and-forget. "tcp" reconnects with backoff and reports what it lost, one
+# message per line. "tls" is tcp encrypted, framed by octet counting as RFC 5425 requires
+# (point it at a TLS syslog input, not a plain TCP one); a handshake that stalls is given
+# up after 10 seconds and counted with the other drops.
 protocol = "udp"
+# tls only. ca is the PEM bundle the collector's certificate is verified against; empty
+# uses Node's bundled roots. cert and key are a client certificate, for a collector that
+# asks for one. servername is the name the certificate must carry; empty uses host. Files
+# are read at startup (an unreadable or mismatched one stops it there) and again on SIGHUP.
+# ca = "/etc/hackerpot/tls/siem-ca.pem"
+# cert = "/etc/hackerpot/tls/syslog-client.pem"
+# key = "/etc/hackerpot/tls/syslog-client.key"
+# servername = "siem.internal"
+# false encrypts to whoever answers without checking who it is, which on a shared network
+# may be the attacker. For a first test against a self-signed collector only; the startup
+# line and a warning say so for as long as it is off.
+reject_unauthorized = true
 # What goes inside the syslog envelope:
 #   "cef"  — ArcSight Common Event Format, what a SIEM parses natively (default)
 #   "json" — the same field set the JSON log emits
 #   "text" — the key=value line the text log emits
+#   "leef" — IBM QRadar LEEF 2.0, with "^" declared as the delimiter
+#   "ecs"  — an Elastic Common Schema 8.x document (needs max_bytes >= 2048)
+#   "ocsf" — an OCSF 1.x Detection Finding (needs max_bytes >= 2048)
+# A JSON document cut at max_bytes is not valid JSON, so the two JSON formats refuse
+# a smaller ceiling; pair them with protocol = "tcp". The field mapping for every
+# format is in docs/reference/field-mappings.md.
 format = "cef"
 # RFC 3164 facility (0-23) and severity (0-7). 13 is "log audit", 4 is "warning".
 facility = 13
@@ -1189,6 +1325,116 @@ max_bytes = 1024
 # default: it is raw payload, and it is what blows past max_bytes.
 include_body = false
 
+# ── Splunk HTTP Event Collector (off by default) ─────────────────────────────
+# Post incidents to Splunk's HEC, in batches, straight into an index. Setting `url`
+# turns it on; the token is required and belongs in the SPLUNK_HEC_TOKEN environment
+# variable rather than here.
+#
+# Bounded like syslog: events wait in a queue of at most max_queued, are sent
+# batch_size at a time (or after flush_ms), and a failing batch is retried three
+# times with backoff and then dropped. A full queue drops NEW events. Every loss is
+# counted in hackerpot_sink_dropped_total{sink="splunk"} and reported once per outage.
+[splunk]
+# enabled = true            # on when url is set
+url = ""
+# url = "https://splunk.example.com:8088"   # /services/collector/event is appended
+token = ""                  # env: SPLUNK_HEC_TOKEN
+# Empty leaves it to the token's default index; the token must be allowed to write it.
+index = ""
+source = "hackerpot"
+sourcetype = "hackerpot:incident"
+# Empty leaves the host field to Splunk.
+host = ""
+# What each event holds: "json" (the field set the JSON log emits), "ecs" or "ocsf".
+format = "json"
+# Path to a PEM CA bundle, for a collector behind a private CA. Empty: the system store.
+ca = ""
+batch_size = 100
+flush_ms = 2000
+max_queued = 2000
+timeout_ms = 10000
+# The same gate and redaction syslog applies. Proof passes min_score regardless.
+min_score = 0
+redact = true
+mask_ip = false
+include_body = false
+
+
+# ── Kafka (off by default; needs the optional package kafkajs) ───────────────
+# Produce incidents to a topic, keyed by source address so one attacker's incidents
+# stay in order on one partition. kafkajs is an optional peer dependency: install it
+# beside hackerpot (`npm install kafkajs`). With [kafka] configured and the package
+# missing, the service refuses to start and names it. Setting brokers turns it on.
+#
+# Bounded the same way as [splunk]; the client's own retries are switched off so a
+# batch can never sit in memory outside these limits.
+[kafka]
+# enabled = true            # on when brokers is set
+brokers = []
+# brokers = ["kafka-1:9092", "kafka-2:9092"]   # env: KAFKA_BROKERS (comma-separated)
+topic = "hackerpot-incidents"
+client_id = "hackerpot"
+# -1 waits for every in-sync replica (no acknowledged loss), 1 for the leader, 0 for nothing.
+acks = -1
+format = "json"             # "json", "ecs" or "ocsf"
+batch_size = 100
+flush_ms = 1000
+max_queued = 2000
+timeout_ms = 10000
+min_score = 0
+redact = true
+mask_ip = false
+include_body = false
+
+[kafka.sasl]
+# "none", "plain", "scram-sha-256" or "scram-sha-512". Without [kafka.ssl] the
+# connection is unencrypted, which the service warns about at startup: with "plain"
+# that sends the password in the clear.
+mechanism = "none"
+username = ""
+password = ""               # env: KAFKA_SASL_PASSWORD
+
+[kafka.ssl]
+enabled = false
+# Path to a PEM CA bundle. Empty: the system store.
+ca = ""
+# Verify the broker certificate. Turning this off accepts any certificate, which is
+# what an attacker on the path would present.
+reject_unauthorized = true
+
+
+# ── OpenTelemetry (off by default) ───────────────────────────────────────────
+# Export over OTLP/HTTP with the JSON encoding, no SDK involved: incidents as log
+# records to <endpoint>/v1/logs, and the Prometheus metrics /metrics serves as OTLP
+# metrics to <endpoint>/v1/metrics every interval_ms. Resource attributes always
+# include service.name = "hackerpot" and service.version.
+#
+# OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS fill `endpoint` and
+# `headers` when they are empty here, but never turn the exporter on by themselves:
+# set enabled = true (or an endpoint) to export.
+[otel]
+# enabled = true            # on when endpoint is set
+endpoint = ""
+# endpoint = "http://otel-collector:4318"
+headers = {}
+# headers = { "x-api-key" = "..." }   # env fallback: OTEL_EXPORTER_OTLP_HEADERS
+logs = true
+metrics = true
+interval_ms = 60000
+resource_attributes = {}
+# resource_attributes = { "deployment.environment" = "production", "host.name" = "sensor-1" }
+# Path to a PEM CA bundle. Empty: the system store.
+ca = ""
+# Log records are batched and bounded like [splunk]. A failed metric push is not
+# retried: the next one carries the same cumulative totals.
+batch_size = 100
+flush_ms = 5000
+max_queued = 2000
+timeout_ms = 10000
+min_score = 0
+redact = true
+mask_ip = false
+
 
 # ── Operator API ─────────────────────────────────────────────────────────────
 # REST + WebSocket feed over the captured incidents, on its own listener. This
@@ -1206,21 +1452,87 @@ websocket = true
 # webhook's own throttle still applies.
 webhook_global_max_per_minute = 0
 # The API also serves Prometheus metrics at GET /metrics (authenticated, like
-# every other endpoint here except /health). Standalone adds live active_blocks
+# every other endpoint here except /health and /ready). Standalone adds live active_blocks
 # and tracked_ips gauges on top of the store-derived counters. To scrape without
 # enabling the API at all, use [metrics] below.
+#
+# TLS. With tls_cert and tls_key set the API serves HTTPS, and the live feed WSS, on the
+# same port. client_auth decides whether clients must also present a certificate that
+# verifies against tls_ca:
+#   "none"      no client certificate is asked for (the default)
+#   "optional"  asked for; a client without one is served on its API key alone, a client
+#               whose certificate does not verify is refused. For rolling certificates out
+#   "require"   the handshake fails without one, /health included
+# A certificate is needed IN ADDITION to an API key. client_cert_auth_only = true (with
+# "require") lets a verified certificate stand in for the key, and api_keys may then be
+# empty; set enabled = true yourself in that case. Certificate files are re-read on SIGHUP
+# without dropping the listener; changing a path or client_auth needs a restart. Bound
+# anywhere but loopback without TLS, the API still starts, and warns.
+# tls_cert = "/etc/hackerpot/tls/management.pem"
+# tls_key = "/etc/hackerpot/tls/management.key"
+# tls_ca = "/etc/hackerpot/tls/clients-ca.pem"
+client_auth = "none"
+client_cert_auth_only = false
+
+# Named keys with scopes. api_keys above stay full-access keys; these may read only what
+# their scopes allow, and a call outside them is answered 403 (a wrong key is 401). The
+# name, never the secret, is what the operator log and the startup line record.
+#
+# Scopes: "incidents:read" (/incidents, /sessions, /actors, the /stream feed),
+# "stats:read" (/stats), "ioc:read" (/ioc, /ioc.txt), "metrics:read" (/metrics), and
+# "admin", which implies all of them plus /oplog and any route without a scope of its own.
+#
+# Give the secret as key, or as key_sha256 (printf %s "$KEY" | sha256sum) so the file
+# never holds it, or leave both out and set MANAGEMENT_KEY_<NAME> in the environment.
+# expires is an ISO-8601 date; past it the key is refused and a warning logged at startup
+# and on reload. Keys reload on SIGHUP, so revoking one needs no restart.
+# [[management.keys]]
+# name = "prometheus"
+# key_sha256 = "<64 hex digits>"
+# key = "replace-me-with-a-long-random-string"
+# scopes = ["metrics:read"]
+# expires = "2027-06-30"
+
+# ── Operator log ─────────────────────────────────────────────────────────────
+# An append-only record of what operators did: SIGHUP reloads and what they changed,
+# policies applied from the dashboard, refused management keys (the first 10 a minute,
+# then a count), startup and shutdown. Each JSON line carries the SHA-256 of the line
+# before it, so an edited, inserted or deleted entry is found by
+# `hackerpot oplog verify`. Setting path turns it on; changing it needs a restart.
+[oplog]
+# enabled = true            # on when path is set
+path = ""
+# path = "/var/lib/hackerpot/oplog.jsonl"
+# At max_bytes the file is renamed with a UTC timestamp (uncompressed, so verify can
+# read across it) and a new one continues the chain. 0 never rotates.
+max_bytes = 16777216          # 16 MB
+# Rotated files kept beside the live one. 0 keeps every one — unbounded disk.
+keep = 10
+# Also send every entry to the [syslog] collector, when one is configured. A copy kept
+# off this host is what shows a log whose newest entries were cut off.
+syslog = true
 
 # ── Metrics only ─────────────────────────────────────────────────────────────
-# A listener that serves the same Prometheus exposition at `path` and nothing else: no
-# captured data, no API key to hold, so it can sit on a network the management API never
-# should. allowed_clients limits who may scrape (others are disconnected unanswered);
-# empty allows any peer that can reach the bind. Changing it needs a restart.
+# A listener that serves the same Prometheus exposition at `path`, plus the /health
+# (alive) and /ready (route traffic here) probes, and nothing else: no captured data, no
+# API key to hold, so it can sit on a network the management API never should. It is
+# where a deployment without the management API gets its readiness probe, and what
+# `hackerpot healthcheck` probes when [management] is off. allowed_clients limits who may
+# scrape or probe (others are disconnected unanswered); empty allows any peer that can
+# reach the bind. Changing it needs a restart.
 [metrics]
 enabled = false
 host = "127.0.0.1"
 port = 9502
 path = "/metrics"
 allowed_clients = []
+# HTTPS for the scrape, the same keys as [management]. This listener takes no API key, so
+# client_auth = "require" makes a certificate verified against tls_ca the scraper's only
+# credential (Prometheus: tls_config with cert_file and key_file). Re-read on SIGHUP.
+# tls_cert = "/etc/hackerpot/tls/metrics.pem"
+# tls_key = "/etc/hackerpot/tls/metrics.key"
+# tls_ca = "/etc/hackerpot/tls/scrapers-ca.pem"
+client_auth = "none"
 
 # ── Dashboard ────────────────────────────────────────────────────────────────
 # The operator dashboard: the live incident feed, statistics, attack sessions,
@@ -1246,7 +1558,8 @@ allowed_clients = []
 #
 # redact_credentials hides Authorization, Cookie, API-key headers and password
 # fields from the page; mask_ip shows addresses as their /24 or /48. hide withholds
-# sections on the server: overview, incidents, statistics, sessions, actors, intel.
+# sections on the server: overview, incidents, statistics, sessions, actors, intel,
+# fleet.
 [dashboard]
 enabled = false
 host = "127.0.0.1"
@@ -1257,7 +1570,11 @@ title = "hackerpot"
 # username = "ops"
 # password = "…"            # or DASHBOARD_PASSWORD
 # token = "…"               # or DASHBOARD_TOKEN, at least 16 characters
-# auth = "none"
+# auth = "none"             # or "oidc" / "forward_auth": see the two sections below
+# What the one username/password or token account may do: "viewer" (read only),
+# "analyst" (also try a request and preview a policy) or "admin" (every control
+# granted below). Single sign-on and forward auth take roles from their [roles].
+# role = "admin"
 refusal = "unauthorized"
 allowed_hosts = []
 allowed_clients = []
@@ -1266,6 +1583,20 @@ mask_ip = false
 hide = []
 # management_url = "http://honeypot:9500"
 # management_api_key = "…"  # or DASHBOARD_MANAGEMENT_API_KEY
+# For an https management_url: the CA bundle its certificate is verified against (empty
+# uses Node's bundled roots), and a client certificate and key for a management API with
+# client_auth set. A client certificate alone, with no API key, is enough only against an
+# API running client_cert_auth_only.
+# management_ca = "/etc/hackerpot/tls/management-ca.pem"      # or DASHBOARD_MANAGEMENT_CA
+# management_cert = "/etc/hackerpot/tls/dashboard.pem"        # or DASHBOARD_MANAGEMENT_CERT
+# management_key = "/etc/hackerpot/tls/dashboard.key"         # or DASHBOARD_MANAGEMENT_CERT_KEY
+#
+# With [[dashboard.sources]] (below) the dashboard reads several sensors at once.
+# Each read waits at most source_timeout_ms for each sensor; a sensor that misses it
+# is left out of that answer and shown as degraded rather than failing the page.
+# max_concurrent_sources is how many sensors are asked at once.
+source_timeout_ms = 5000
+max_concurrent_sources = 4
 
 # What viewers may do beyond reading. Each is off unless granted here:
 #   test_request    run a pasted request through the detectors (a dry run: nothing recorded)
@@ -1276,6 +1607,94 @@ hide = []
 test_request = false
 preview_policy = false
 edit_policy = false
+
+# Single sign-on against an OpenID Connect provider (authentik, Keycloak, Okta, Entra
+# ID), used when [dashboard] auth = "oidc". The authorization code flow with PKCE; the ID
+# token is verified here (signature against the provider's keys, issuer, audience,
+# expiry, nonce) and a session is kept on the server. The browser gets an opaque cookie:
+# HttpOnly, SameSite=Lax, and Secure with the __Host- prefix when redirect_uri is https.
+# Plain http is accepted only on a loopback host. See docs/operations/single-sign-on.md.
+[dashboard.oidc]
+# "authentik" pins what authentik needs (scopes openid profile email, role_claim
+# "groups"); anything set below still wins.
+provider = "generic"
+# Exactly as the provider publishes it. authentik's ends in a slash:
+# issuer = "https://auth.example.com/application/o/hackerpot/"
+# client_id = "hackerpot-dashboard"
+# client_secret = "…"       # or DASHBOARD_OIDC_CLIENT_SECRET; omit for a public client
+# This dashboard's <base_path>/auth/callback as a browser reaches it; register it
+# with the provider verbatim.
+# redirect_uri = "https://hackerpot.example.com/auth/callback"
+# Empty sends the preset's: openid, profile, email.
+scopes = []
+# Empty picks automatically: client_secret_basic with a secret, none without.
+token_endpoint_auth = ""
+# The claim holding groups or roles, as a dotted path ("realm_access.roles" for
+# Keycloak realm roles). Empty means the preset's, "groups".
+role_claim = ""
+# The role of somebody whose groups match nothing in [dashboard.oidc.roles]. "none"
+# refuses them, which is the safe answer for a provider shared with other apps.
+default_role = "none"
+# Admit only verified email addresses in these domains. Empty admits any.
+allowed_domains = []
+# Claims that must hold a value; an array claim must contain it.
+# required_claims = { email_verified = "true" }
+# Where the provider sends the browser after signing out. Empty means the dashboard.
+post_logout_redirect_uri = ""
+# A session ends after this long without a request, and after session_max_ms however
+# busy. Group changes at the provider take effect at the next sign-in, so the absolute
+# lifetime is also how long a removed admin stays one.
+session_idle_ms = 1800000
+session_max_ms = 43200000
+# Past this many sessions the oldest is ended, so signing in in a loop grows nothing.
+max_sessions = 1000
+# Tolerance for clocks that disagree, applied to exp, iat and nbf.
+clock_skew_ms = 60000
+# How long the discovery document and the provider's keys are trusted before they are
+# fetched again. A token naming an unknown key refetches the keys, at most once a minute.
+discovery_ttl_ms = 3600000
+
+# Provider groups per role. The strongest matching role wins.
+#   viewer   reads every section this dashboard shows
+#   analyst  also test_request and preview_policy, and saves filters
+#   admin    also edit_policy
+# A role narrows [dashboard.controls]; it never grants a control switched off there.
+[dashboard.oidc.roles]
+admin = []
+analyst = []
+viewer = []
+
+# Identity from a reverse proxy that has already signed the person in: authentik's proxy
+# outpost behind nginx auth_request or Traefik forwardAuth, oauth2-proxy, Authelia. Used
+# when [dashboard] auth = "forward_auth". The headers are believed only from
+# trusted_proxies, which is required; a request from any other peer is refused, whatever
+# headers it carries. Header defaults are authentik's.
+[dashboard.forward_auth]
+# trusted_proxies = ["10.0.0.5", "172.18.0.0/16"]
+trusted_proxies = []
+user_header = "x-authentik-username"
+email_header = "x-authentik-email"
+# Authelia: "remote-groups" with ","; oauth2-proxy: "x-forwarded-groups" with ",".
+groups_header = "x-authentik-groups"
+groups_separator = "|"
+default_role = "none"
+
+[dashboard.forward_auth.roles]
+admin = []
+analyst = []
+viewer = []
+
+# Several sensors read as one, for `hackerpot dashboard` (serve's own dashboard reads
+# only its own engine). Every row says which sensor recorded it, counts are summed,
+# scores take the highest, and a Fleet screen lists each sensor with its status,
+# version, uptime and config hash, flagging drift within a site or tag. Each needs a
+# name (lowercase letters, digits, _ and -) and its management API; the key is
+# better given as DASHBOARD_SOURCE_<NAME>_API_KEY (the name upper-cased, - as _).
+# At most 32 sources. `--source name=url` on the command line replaces this list.
+# [[dashboard.sources]]
+# name = "eu-1"
+# management_url = "http://10.0.1.5:9500"
+# api_key = "…"             # or DASHBOARD_SOURCE_EU_1_API_KEY
 
 # Push every incident to your own endpoint as JSON. With `secret` set, the body
 # is signed HMAC-SHA256 and the hex digest sent in X-Hackerpot-Signature, and
@@ -1345,5 +1764,8 @@ edit_policy = false
 # mask_ip = false
 # Also deliver traffic anomalies (kind "anomaly") from [audit].
 # anomalies = true
+# Also deliver operator log entries (type "oplog"): reloads, policy changes, refused
+# keys. Off by default; needs [oplog] turned on.
+# oplog = false
 # [management.webhooks.headers]
 # X-Team = "security"

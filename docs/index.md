@@ -70,15 +70,19 @@ Read these once and everything else follows from them.
 | [Operations overview](operations/index.md) | What to watch, and where each signal goes. |
 | [The dashboard](operations/dashboard.md) | The operator view: what it shows and every option it takes. |
 | [Embedding it](operations/embedding.md) | `<hackerpot-dashboard>` inside a page you already have. |
+| [Single sign-on](operations/single-sign-on.md) | The dashboard behind OpenID Connect or a forward-auth proxy, with roles from your provider. |
 | [Management API](operations/management-api.md) | REST and the live WebSocket feed over captured incidents. |
 | [Webhooks](operations/webhooks.md) | Signed pushes, retries, dedupe, throttles and redaction. |
 | [Alert sinks](operations/alert-sinks.md) | Slack, Discord, and syslog or CEF for a SIEM. |
 | [Metrics](operations/metrics.md) | The Prometheus exposition, and the two series worth alerting on. |
 | [The traffic audit](operations/audit.md) | Noticing when traffic changes shape, and probe campaigns. |
 | [Stores](operations/stores.md) | Memory, file with rotation, Redis, Elasticsearch, composites, and querying. |
+| [Privacy and data governance](operations/privacy.md) | Pseudonymised addresses, retention by age, access and erasure requests, an encrypted hit log. |
 | [Threat intel](operations/threat-intel.md) | Consuming peer IOC feeds without becoming an amplifier. |
+| [Intel export](operations/intel-export.md) | STIX 2.1, a read-only TAXII 2.1 server, and MISP events and feeds. |
 | [Firewall enforcement](operations/firewall.md) | Pushing blocks to iptables, nftables or a WAF, safely. |
 | [Runtime changes](operations/runtime-changes.md) | SIGHUP reload, `reconfigure()`, and what needs a restart. |
+| [Running many sensors](operations/fleet.md) | Sensor identity, `GET /sensor`, the config hash, and one dashboard over a fleet. |
 
 ## Integrating it
 
@@ -109,4 +113,5 @@ Read these once and everything else follows from them.
 | [Environment variables](reference/environment.md) | Every variable that overrides the file. |
 | [API](reference/api.md) | Every export, grouped by what it is for, and the package subpaths. |
 | [Data shapes](reference/data-shapes.md) | Incidents, webhook payloads, live-feed messages. |
+| [Field mappings](reference/field-mappings.md) | An incident as CEF, LEEF, ECS and OCSF, side by side. |
 | [Design decisions](design/decisions.md) | The trade-offs the library makes, and what each one costs. |

@@ -167,6 +167,11 @@ export class ActivityRegistry {
     return this.trackers.getOrCreate(ip, () => new IpTracker(ip, this.windowMs, this.maxEventsPerIp, this.clock));
   }
 
+  /** Drops one address's activity window. True when it was tracked. For erasure requests. */
+  forget(ip: string): boolean {
+    return this.trackers.delete(ip);
+  }
+
   get size(): number {
     return this.trackers.size;
   }
@@ -217,6 +222,21 @@ export class FingerprintRegistry {
     }
     if (ips.size === 0) this.map.delete(fp);
     return live;
+  }
+
+  /**
+   * Removes one address from every fingerprint that remembers it, and drops fingerprints left
+   * with none. Returns how many fingerprints mentioned it. Walks the whole registry (bounded at
+   * `maxTracked`), which is fine for an erasure request and never runs on the request path.
+   */
+  forget(ip: string): number {
+    let mentioned = 0;
+    for (const [fp, ips] of this.map.entriesLive()) {
+      if (!ips.delete(ip)) continue;
+      mentioned += 1;
+      if (ips.size === 0) this.map.delete(fp);
+    }
+    return mentioned;
   }
 
   /** Distinct IPs this fingerprint has been seen from within the last `ms`. */

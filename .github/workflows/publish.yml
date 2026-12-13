@@ -54,6 +54,11 @@ jobs:
         run: npm run check:package
       - name: No high-severity advisories reach a consumer
         run: npm audit --omit=dev --audit-level=high
+      # Every installed dependency carries a valid registry signature (and, where its
+      # publisher provides one, a provenance attestation). A tampered tarball or a mirror
+      # serving something the registry never signed fails here, before it is built in.
+      - name: Dependency signatures verify
+        run: npm audit signatures
 
   publish:
     needs: verify
@@ -167,7 +172,7 @@ jobs:
           version="${{ steps.version.outputs.version }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json src/version.ts CHANGELOG.md
+          git add package.json package-lock.json src/version.ts CHANGELOG.md deploy/helm/hackerpot/Chart.yaml deploy/kubernetes/hackerpot.yaml
           git commit -m "Release $version [skip ci]"
           landed=no
           for attempt in 1 2 3 4 5; do
@@ -183,6 +188,27 @@ jobs:
           fi
           git tag -a "v$version" -m "v$version"
           git push origin "v$version"
+
+      # The dependency inventory of exactly what was published: production dependencies
+      # only, read from the lockfile, as CycloneDX. Attached to the GitHub release for the
+      # tag, which this step creates (or, on a re-run, adds the file to).
+      - name: SBOM to the GitHub release
+        if: steps.published.outputs.published == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          sbom="hackerpot-$version.cdx.json"
+          npm sbom --sbom-format cyclonedx --omit dev --package-lock-only > "$sbom"
+          node -e "const s=require('./$sbom'); if (s.bomFormat !== 'CycloneDX' || !Array.isArray(s.components)) process.exit(1)"
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          if gh release view "v$version" >/dev/null 2>&1; then
+            gh release upload "v$version" "$sbom" --clobber
+          else
+            gh release create "v$version" "$sbom" --verify-tag --title "v$version" $prerelease \
+              --notes "See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/v$version/CHANGELOG.md) and the package on npm: https://www.npmjs.com/package/@osqd/hackerpot/v/$version"
+          fi
 
       - name: Say what happened
         if: steps.published.outputs.published == 'yes'
@@ -202,6 +228,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # Keyless cosign signing; see docker.yml.
+      id-token: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -231,11 +259,30 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.publish.outputs.version }}
             type=raw,value=latest,enable=${{ !contains(needs.publish.outputs.version, '-') }}
       - name: Build and push (linux/amd64, linux/arm64)
+        id: push
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          provenance: true
+          sbom: true
+          provenance: mode=max
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # Signed by digest, so every tag above that points at it verifies. See docker.yml.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+      - name: CycloneDX SBOM of the pushed image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/osqd-ts/hackerpot@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign the image and attest its SBOM
+        env:
+          REF: ghcr.io/osqd-ts/hackerpot@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate image.cdx.json "$REF"

@@ -1,6 +1,9 @@
 import { ConfigError, Section, toRegExp } from "./reader.js";
 import { IpAllowlist } from "../allowlist.js";
 import { defaultDecoyPaths } from "../detectors/index.js";
+import { DEFAULT_INDICATOR_TTL_SECONDS, DEFAULT_TO_IDS_SCORE, MAX_INDICATOR_TTL_SECONDS, TLP_LEVELS, type TlpLevel } from "../intel/observations.js";
+import { validateAccess } from "../dashboard/access.js";
+import type { DashboardForwardAuthOptions, DashboardOidcOptions } from "../dashboard/types.js";
 import type {
   ClientAnomalyOptions,
   CrawlerVerificationOptions,
@@ -47,7 +50,11 @@ import { PRESET_NAMES } from "../policy/presets.js";
 import { DEFAULT_MAX_EVENTS, MAX_IPS_PER_FINGERPRINT } from "../state.js";
 import type { PresetName } from "../policy/presets.js";
 import type { AlertFormat, WebhookConfig } from "../management/index.js";
+import { MANAGEMENT_SCOPES, parseExpiry, type ManagementKey, type ManagementScope } from "../management/keys.js";
 import type { SyslogMessageFormat } from "../notify/syslog.js";
+import { parseFileKey } from "../stores/cipher.js";
+import { MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
+import { MAX_SENSOR_ID_CHARS, sensorNameProblem, sensorTagsProblem } from "../sensor.js";
 
 /**
  * The shape of a hackerpot TOML file, after parsing, validation, and defaulting.
@@ -75,7 +82,8 @@ export interface ServerConfig {
 }
 
 export interface LoggingConfig {
-  format: "json" | "text";
+  /** `ecs` writes every log event as an Elastic Common Schema document. */
+  format: "json" | "text" | "ecs";
   /** Emit the one-line startup summary. */
   startup: boolean;
   /** Include the request headers of each hit in the log line. */
@@ -202,6 +210,14 @@ export interface FileStoreConfig {
   includeHeaders: boolean;
   /** Write the request body at all. */
   includeBody: boolean;
+  /** Seal each new line with AES-256-GCM. */
+  encrypt: boolean;
+  /** The current encryption key (64 hex characters or base64 of 32 bytes). Required with `encrypt`. */
+  key: string;
+  /** A file holding the key, read at startup. Used when `key` is empty. */
+  keyFile: string;
+  /** Retired keys, used only to read lines they sealed. */
+  oldKeys: string[];
 }
 
 export interface RedisStoreConfig {
@@ -219,6 +235,8 @@ export interface RedisStoreConfig {
   maxRetriesPerRequest: number;
   /** Milliseconds a command may wait on a live-but-silent server before rejecting. 0 disables. */
   commandTimeoutMs: number;
+  /** Seconds a hit-log entry and an idle score key are kept. 0 keeps by count alone. */
+  retentionSeconds: number;
 }
 
 export interface ElasticStoreConfig {
@@ -234,6 +252,12 @@ export interface ElasticStoreConfig {
   refresh: boolean;
   /** Per-request deadline in ms — `scoreFor()` is on the request path. 0 disables. */
   timeoutMs: number;
+  /** Document layout: the incident as it is, or Elastic Common Schema. */
+  schema: "native" | "ecs";
+  /** Seconds a document is kept. 0 keeps everything. */
+  retentionSeconds: number;
+  /** Install an ILM policy for the retention instead of sweeping with delete-by-query. */
+  ilm: boolean;
 }
 
 export interface MemoryStoreConfig {
@@ -241,6 +265,22 @@ export interface MemoryStoreConfig {
   maxHits: number;
   /** Cap on per-IP scores held in memory; least-recently-updated are dropped past it. */
   maxScoreEntries: number;
+  /** Seconds a hit, and a score not updated, are kept. 0 keeps by count alone. */
+  retentionSeconds: number;
+}
+
+/** `[privacy]`: what is pseudonymised, and where. */
+export interface PrivacyConfig {
+  /** Replace source addresses with keyed tokens in everything persisted (and sent, per `scope`). */
+  pseudonymize: boolean;
+  /** The HMAC key. Required with `pseudonymize`; every replica sharing data needs the same one. */
+  key: string;
+  /** Where tokens replace addresses: `"stores"` always, `"sinks"` (syslog, webhooks) when listed. */
+  scope: Array<"stores" | "sinks">;
+  /** Leading IPv4 bits kept in clear in front of the token. 0 keeps none. */
+  keepPrefixV4: number;
+  /** Leading IPv6 bits kept in clear in front of the token. 0 keeps none. */
+  keepPrefixV6: number;
 }
 
 export interface StoreConfig {
@@ -284,6 +324,22 @@ export interface IntelConfig {
    * is as trusted as root on this host.
    */
   enforce: boolean;
+  /** Publishing this sensor's own observations: STIX, TAXII and MISP. */
+  export: IntelExportConfig;
+}
+
+/** `[intel.export]`: how this sensor's first-hand observations are published. */
+export interface IntelExportConfig {
+  /** Names the sensor in every export and seeds every exported id. */
+  sensorName: string;
+  tlp: TlpLevel;
+  /** STIX `valid_until` is last seen plus this. */
+  indicatorTtlSeconds: number;
+  minScore: number;
+  /** MISP `to_ids` is true at or above this cumulative score. */
+  toIdsScore: number;
+  /** Serve the read-only TAXII 2.1 API on the management listener. */
+  taxii: boolean;
 }
 
 export interface BlocklistConfig {
@@ -471,7 +527,17 @@ export interface SyslogConfig {
   /** Collector address. */
   host: string;
   port: number;
-  protocol: "udp" | "tcp";
+  protocol: "udp" | "tcp" | "tls";
+  /** TLS only: CA bundle (PEM path) the collector's certificate is verified against. "" = Node's roots. */
+  ca: string;
+  /** TLS only: client certificate (PEM path) for a collector that asks for one. "" = none. */
+  cert: string;
+  /** TLS only: the private key (PEM path) for `cert`. */
+  key: string;
+  /** TLS only: name the collector's certificate must carry. "" = `host`. */
+  servername: string;
+  /** TLS only: verify the collector's certificate. Off is for a first test, and says so loudly. */
+  rejectUnauthorized: boolean;
   /** How the message inside the syslog envelope is rendered. */
   format: SyslogMessageFormat;
   facility: number;
@@ -486,6 +552,95 @@ export interface SyslogConfig {
   includeBody: boolean;
 }
 
+/** What the SIEM sinks can send in each event. */
+export type SiemSinkFormat = "json" | "ecs" | "ocsf";
+
+/** Settings every network SIEM sink shares: what leaves, and how it is bounded. */
+export interface SiemSinkCommonConfig {
+  enabled: boolean;
+  /** What each event holds. */
+  format: SiemSinkFormat;
+  /** Only forward incidents at or above this total score. Proof always passes. */
+  minScore: number;
+  /** Strip credentials before an incident leaves. */
+  redact: boolean;
+  /** Send the source address as its network rather than in full. */
+  maskIp: boolean;
+  /** Include the attacker-controlled request body. */
+  includeBody: boolean;
+  /** Events per request. */
+  batchSize: number;
+  /** Longest an event waits for its batch, ms. */
+  flushMs: number;
+  /** Ceiling on queued events; past it new events are dropped and counted. */
+  maxQueued: number;
+  /** Per-request deadline, ms. */
+  timeoutMs: number;
+}
+
+export interface SplunkConfig extends SiemSinkCommonConfig {
+  /** HEC base URL; `/services/collector/event` is appended. */
+  url: string;
+  /** HEC token. `SPLUNK_HEC_TOKEN` overrides it. */
+  token: string;
+  /** Empty leaves it to the token's default index. */
+  index: string;
+  source: string;
+  sourcetype: string;
+  /** Empty leaves it to Splunk. */
+  host: string;
+  /** Path to a PEM CA bundle to trust. Empty uses the system store. */
+  ca: string;
+}
+
+export interface KafkaConfig extends SiemSinkCommonConfig {
+  brokers: string[];
+  topic: string;
+  clientId: string;
+  /** -1 all in-sync replicas, 1 the leader, 0 none. */
+  acks: -1 | 0 | 1;
+  /** Nested so `password` is redacted by name, like every other credential. */
+  sasl: {
+    /** `none`, or a SASL mechanism. */
+    mechanism: "none" | "plain" | "scram-sha-256" | "scram-sha-512";
+    username: string;
+    /** `KAFKA_SASL_PASSWORD` overrides it. */
+    password: string;
+  };
+  ssl: {
+    /** TLS to the brokers. */
+    enabled: boolean;
+    /** Path to a PEM CA bundle to trust. Empty uses the system store. */
+    ca: string;
+    /** Verify the broker certificate. */
+    rejectUnauthorized: boolean;
+  };
+}
+
+export interface OtelConfig {
+  enabled: boolean;
+  /** Base OTLP/HTTP URL. `OTEL_EXPORTER_OTLP_ENDPOINT` fills it when empty. */
+  endpoint: string;
+  /** Request headers. `OTEL_EXPORTER_OTLP_HEADERS` fills it when empty. */
+  headers: Record<string, string>;
+  /** Incidents as log records. */
+  logs: boolean;
+  /** The Prometheus metrics as OTLP metrics. */
+  metrics: boolean;
+  intervalMs: number;
+  /** Resource attributes beyond `service.name` / `service.version`. */
+  resourceAttributes: Record<string, string>;
+  minScore: number;
+  redact: boolean;
+  maskIp: boolean;
+  batchSize: number;
+  flushMs: number;
+  maxQueued: number;
+  timeoutMs: number;
+  /** Path to a PEM CA bundle to trust. Empty uses the system store. */
+  ca: string;
+}
+
 export interface ManagementApiConfig {
   enabled: boolean;
   host: string;
@@ -495,6 +650,28 @@ export interface ManagementApiConfig {
   webhooks: WebhookConfig[];
   /** Cap on webhook deliveries started per minute across all hooks together. 0 disables it. */
   webhookGlobalMaxPerMinute: number;
+  /** Serve HTTPS with this certificate (PEM path). "" = plain HTTP. */
+  tlsCert: string;
+  /** The private key (PEM path) for `tlsCert`. */
+  tlsKey: string;
+  /** CA bundle (PEM path) client certificates are verified against. */
+  tlsCa: string;
+  /** Whether a client certificate is asked for, and whether it is needed. */
+  clientAuth: "none" | "optional" | "require";
+  /** With `clientAuth = "require"`: a verified certificate alone authenticates, without an API key. */
+  clientCertAuthOnly: boolean;
+  /** `[[management.keys]]`: named keys with scopes and an optional expiry. */
+  keys: ManagementKey[];
+}
+
+/** `[oplog]`: the operator log. See `src/oplog.ts`. */
+export interface OperatorLogConfig {
+  enabled: boolean;
+  path: string;
+  maxBytes: number;
+  keep: number;
+  /** Also send each entry to the `[syslog]` collector, when one is configured. */
+  syslog: boolean;
 }
 
 export interface PortScanConfig {
@@ -534,6 +711,14 @@ export interface MetricsListenerConfig {
   path: string;
   /** Addresses or ranges allowed to scrape. Empty allows any peer that can reach the bind. */
   allowedClients: string[];
+  /** Serve HTTPS with this certificate (PEM path). "" = plain HTTP. */
+  tlsCert: string;
+  /** The private key (PEM path) for `tlsCert`. */
+  tlsKey: string;
+  /** CA bundle (PEM path) scraper certificates are verified against. */
+  tlsCa: string;
+  /** Whether a scraper certificate is asked for, and whether it is needed. */
+  clientAuth: "none" | "optional" | "require";
 }
 
 export interface DashboardServiceConfig {
@@ -546,24 +731,102 @@ export interface DashboardServiceConfig {
   /** Empty means the machine's hostname. */
   instance: string;
   /** `none` must be written to run without authentication on a non-loopback bind. */
-  auth: { kind: "basic"; username: string; password: string } | { kind: "token"; token: string } | { kind: "none" } | { kind: "default" };
+  auth: { kind: "basic"; username: string; password: string } | { kind: "token"; token: string } | { kind: "none" } | { kind: "default" } | { kind: "oidc" } | { kind: "forward_auth" };
+  /** The role of the one Basic or token account. Default `admin`: every granted control, as before roles. */
+  role: "viewer" | "analyst" | "admin";
+  /** `[dashboard.oidc]`: single sign-on, used when `auth = "oidc"`. */
+  oidc: DashboardOidcConfig;
+  /** `[dashboard.forward_auth]`: identity from a trusted reverse proxy, used when `auth = "forward_auth"`. */
+  forwardAuth: DashboardForwardAuthConfig;
   refusal: "unauthorized" | "not-found" | "close";
   allowedHosts: string[];
   allowedClients: string[];
   redactCredentials: boolean;
   maskIp: boolean;
   /** Section names switched off on the server. */
-  hide: Array<"overview" | "incidents" | "statistics" | "sessions" | "actors" | "intel">;
+  hide: Array<"overview" | "incidents" | "statistics" | "sessions" | "actors" | "intel" | "fleet">;
   /** What viewers may do, beyond reading. Each is off unless granted. See `DashboardControls`. */
   controls: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean };
   /** For `hackerpot dashboard`: the management API to read, and its key. */
   managementUrl: string;
   managementApiKey: string;
+  /** For an https management URL: CA bundle (PEM path) its certificate is verified against. "" = Node's roots. */
+  managementCa: string;
+  /** Client certificate (PEM path) presented to a management API that asks for one. */
+  managementCert: string;
+  /** The private key (PEM path) for `managementCert`. */
+  managementKey: string;
+  /** For `hackerpot dashboard`: several management APIs read as one. Empty reads `managementUrl` alone. */
+  sources: DashboardSourceConfig[];
+  /** Longest one source may take to answer one read before it is counted as down for that read. */
+  sourceTimeoutMs: number;
+  /** Sources asked at once. */
+  maxConcurrentSources: number;
+}
+
+/** Group names per dashboard role, for single sign-on and forward auth. */
+export interface DashboardRolesConfig {
+  admin: string[];
+  analyst: string[];
+  viewer: string[];
+}
+
+export interface DashboardOidcConfig {
+  provider: "generic" | "authentik";
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  /** Empty means the provider preset's: openid, profile, email. */
+  scopes: string[];
+  /** `""` means automatic: `client_secret_basic` with a secret, `none` without. */
+  tokenEndpointAuth: "" | "client_secret_basic" | "client_secret_post" | "none";
+  /** `""` means the provider preset's: `groups`. */
+  roleClaim: string;
+  roles: DashboardRolesConfig;
+  defaultRole: "none" | "viewer" | "analyst" | "admin";
+  allowedDomains: string[];
+  requiredClaims: Record<string, string>;
+  postLogoutRedirectUri: string;
+  sessionIdleMs: number;
+  sessionMaxMs: number;
+  maxSessions: number;
+  clockSkewMs: number;
+  discoveryTtlMs: number;
+}
+
+export interface DashboardForwardAuthConfig {
+  trustedProxies: string[];
+  userHeader: string;
+  emailHeader: string;
+  groupsHeader: string;
+  groupsSeparator: string;
+  roles: DashboardRolesConfig;
+  defaultRole: "none" | "viewer" | "analyst" | "admin";
+}
+
+/** `[sensor]`: who this process is when several feed one dashboard. See `SensorStamp`. */
+export interface SensorConfig {
+  /** Empty means the machine's hostname. */
+  id: string;
+  /** Empty means no site. */
+  site: string;
+  tags: string[];
+}
+
+/** One `[[dashboard.sources]]` entry: a sensor's management API for `hackerpot dashboard` to read. */
+export interface DashboardSourceConfig {
+  /** Shown on every row read from it, and on the Fleet screen. */
+  name: string;
+  managementUrl: string;
+  apiKey: string;
 }
 
 export interface HackerpotConfig {
   /** Where these settings came from — a file path, or "<defaults>". */
   source: string;
+  /** This sensor's identity, stamped on every hit. */
+  sensor: SensorConfig;
   server: ServerConfig;
   logging: LoggingConfig;
   engine: EngineConfig;
@@ -578,6 +841,8 @@ export interface HackerpotConfig {
    */
   webhooks: WebhookConfig[];
   store: StoreConfig;
+  /** Pseudonymisation of what is persisted or sent. */
+  privacy: PrivacyConfig;
   blocklist: BlocklistConfig;
   intel: IntelConfig;
   /** IPs and CIDR ranges exempt from all detection — never scored, blocked, or recorded. */
@@ -595,11 +860,19 @@ export interface HackerpotConfig {
   telnet: TelnetConfig;
   /** Forward every incident to a syslog collector. Independent of the management API. */
   syslog: SyslogConfig;
+  /** Forward incidents to a Splunk HTTP Event Collector. */
+  splunk: SplunkConfig;
+  /** Produce incidents to a Kafka topic (needs the optional `kafkajs` package). */
+  kafka: KafkaConfig;
+  /** Export incidents and metrics over OTLP/HTTP JSON. */
+  otel: OtelConfig;
   management: ManagementApiConfig;
   /** A listener that serves only `/metrics`: no captured data, no API key. */
   metrics: MetricsListenerConfig;
   /** The operator dashboard: served by `serve` when enabled, or on its own by `hackerpot dashboard`. */
   dashboard: DashboardServiceConfig;
+  /** The operator log: who changed what, hash-chained. */
+  oplog: OperatorLogConfig;
 }
 
 /** Assigns only when a value was actually supplied, so optional fields stay absent. */
@@ -1261,14 +1534,24 @@ function parseTelnet(section: Section): TelnetConfig {
   return config;
 }
 
+/** Smallest `max_bytes` the structured JSON syslog formats are accepted with. */
+export const SYSLOG_MIN_JSON_BYTES = 2048;
+
 function parseSyslog(section: Section): SyslogConfig {
   const host = section.string("host", "");
+  // Read before the port: the default port follows the transport (514, or RFC 5425's 6514).
+  const protocol = section.enum("protocol", ["udp", "tcp", "tls"] as const, "udp");
   const config: SyslogConfig = {
     enabled: section.boolean("enabled", host !== ""),
     host,
-    port: section.port("port", 514),
-    protocol: section.enum("protocol", ["udp", "tcp"] as const, "udp"),
-    format: section.enum("format", ["cef", "json", "text"] as const, "cef"),
+    port: section.port("port", protocol === "tls" ? 6514 : 514),
+    protocol,
+    ca: section.string("ca", ""),
+    cert: section.string("cert", ""),
+    key: section.string("key", ""),
+    servername: section.string("servername", ""),
+    rejectUnauthorized: section.boolean("reject_unauthorized", true),
+    format: section.enum("format", ["cef", "json", "text", "ecs", "leef", "ocsf"] as const, "cef"),
     facility: section.integer("facility", 13),
     severity: section.integer("severity", 4),
     hostname: section.string("hostname", "hackerpot"),
@@ -1289,6 +1572,133 @@ function parseSyslog(section: Section): SyslogConfig {
   if (config.maxBytes < 480) {
     section.fail("max_bytes", `must be at least 480 — below that the syslog header and the incident's own identifiers no longer fit, so every message is truncated to noise (got ${config.maxBytes})`);
   }
+  // Certificates under a plaintext transport are the textbook "looks configured and is not":
+  // the operator believes the link is encrypted and every message crosses it in the clear.
+  if (config.protocol !== "tls") {
+    for (const key of ["ca", "cert", "key", "servername"] as const) {
+      if (config[key] !== "") section.fail(key, `only applies to protocol = "tls", but protocol is "${config.protocol}", so nothing would be encrypted`);
+    }
+    if (!config.rejectUnauthorized) section.fail("reject_unauthorized", `only applies to protocol = "tls", but protocol is "${config.protocol}"`);
+  }
+  if ((config.cert === "") !== (config.key === "")) section.fail(config.cert === "" ? "cert" : "key", "needs its pair: a client certificate is sent with its key, and either alone is unusable");
+  // A JSON document cut at the byte ceiling is not a shorter document but an unparseable one,
+  // so a JSON format below the size its fixed fields need would deliver nothing usable.
+  if ((config.format === "ecs" || config.format === "ocsf") && config.maxBytes < SYSLOG_MIN_JSON_BYTES) {
+    section.fail("max_bytes", `must be at least ${SYSLOG_MIN_JSON_BYTES} with format "${config.format}": a ${config.format} document cut at ${config.maxBytes} bytes is not valid JSON. Raise max_bytes and use protocol = "tcp", whose messages are not limited by a datagram`);
+  }
+  section.done();
+  return config;
+}
+
+/** The keys every SIEM sink section shares, with that sink's own defaults. */
+function parseSiemCommon(section: Section, enabledByDefault: boolean, defaults: { batchSize: number; flushMs: number }): SiemSinkCommonConfig {
+  const config: SiemSinkCommonConfig = {
+    enabled: section.boolean("enabled", enabledByDefault),
+    format: section.enum("format", ["json", "ecs", "ocsf"] as const, "json"),
+    minScore: section.integer("min_score", 0),
+    redact: section.boolean("redact", true),
+    maskIp: section.boolean("mask_ip", false),
+    includeBody: section.boolean("include_body", false),
+    batchSize: section.integer("batch_size", defaults.batchSize),
+    flushMs: section.integer("flush_ms", defaults.flushMs),
+    maxQueued: section.integer("max_queued", defaults.batchSize * 20),
+    timeoutMs: section.integer("timeout_ms", 10_000),
+  };
+  if (config.batchSize < 1) section.fail("batch_size", "must be at least 1");
+  if (config.flushMs < 1) section.fail("flush_ms", "must be at least 1");
+  // A ceiling below one batch would drop every event before a batch could ever fill.
+  if (config.maxQueued < config.batchSize) section.fail("max_queued", `(${config.maxQueued}) must be at least batch_size (${config.batchSize}), or a batch can never fill`);
+  if (config.timeoutMs < 1) section.fail("timeout_ms", "must be at least 1: a request with no deadline holds its batch forever against a collector that stops answering");
+  return config;
+}
+
+function parseSplunk(section: Section): SplunkConfig {
+  const url = section.string("url", "");
+  const config: SplunkConfig = {
+    ...parseSiemCommon(section, url !== "", { batchSize: 100, flushMs: 2000 }),
+    url,
+    token: section.string("token", ""),
+    index: section.string("index", ""),
+    source: section.string("source", "hackerpot"),
+    sourcetype: section.string("sourcetype", "hackerpot:incident"),
+    host: section.string("host", ""),
+    ca: section.string("ca", ""),
+  };
+  if (config.enabled) {
+    if (config.url === "") section.fail("url", "is required when the Splunk sink is enabled");
+    if (!/^https?:\/\//i.test(config.url)) section.fail("url", `must be an http(s) URL, got "${config.url}"`);
+  }
+  // The token is checked after the environment is applied (SPLUNK_HEC_TOKEN), in env.ts.
+  section.done();
+  return config;
+}
+
+function parseKafka(section: Section): KafkaConfig {
+  const brokers = section.stringArray("brokers", []);
+  const sasl = section.section("sasl");
+  const ssl = section.section("ssl");
+  const config: KafkaConfig = {
+    ...parseSiemCommon(section, brokers.length > 0, { batchSize: 100, flushMs: 1000 }),
+    brokers,
+    topic: section.string("topic", "hackerpot-incidents"),
+    clientId: section.string("client_id", "hackerpot"),
+    acks: -1,
+    sasl: {
+      mechanism: sasl.enum("mechanism", ["none", "plain", "scram-sha-256", "scram-sha-512"] as const, "none"),
+      username: sasl.string("username", ""),
+      password: sasl.string("password", ""),
+    },
+    ssl: {
+      enabled: ssl.boolean("enabled", false),
+      ca: ssl.string("ca", ""),
+      rejectUnauthorized: ssl.boolean("reject_unauthorized", true),
+    },
+  };
+  const acks = section.number("acks", -1);
+  // `integer` refuses negatives, so -1 is read through `number`; a value outside the three
+  // Kafka defines would be sent and refused by every broker.
+  if (acks !== -1 && acks !== 0 && acks !== 1) section.fail("acks", `must be -1 (all in-sync replicas), 1 (the leader) or 0 (none), got ${acks}`);
+  config.acks = acks as -1 | 0 | 1;
+  if (config.enabled) {
+    if (config.brokers.length === 0) section.fail("brokers", "is required when the Kafka sink is enabled");
+    const bad = config.brokers.filter((broker) => !/^[^\s:/]+:\d{1,5}$/.test(broker) && !/^\[[0-9a-fA-F:]+\]:\d{1,5}$/.test(broker));
+    if (bad.length > 0) section.fail("brokers", `${bad.join(", ")} is not host:port`);
+    if (config.topic === "") section.fail("topic", "is required when the Kafka sink is enabled");
+  }
+  if (config.sasl.mechanism !== "none" && config.sasl.username === "") sasl.fail("username", `is required with mechanism "${config.sasl.mechanism}"`);
+  sasl.done();
+  ssl.done();
+  section.done();
+  return config;
+}
+
+function parseOtel(section: Section): OtelConfig {
+  const endpoint = section.string("endpoint", "");
+  const config: OtelConfig = {
+    enabled: section.boolean("enabled", endpoint !== ""),
+    endpoint,
+    headers: section.stringTable("headers") ?? {},
+    logs: section.boolean("logs", true),
+    metrics: section.boolean("metrics", true),
+    intervalMs: section.integer("interval_ms", 60_000),
+    resourceAttributes: section.stringTable("resource_attributes") ?? {},
+    minScore: section.integer("min_score", 0),
+    redact: section.boolean("redact", true),
+    maskIp: section.boolean("mask_ip", false),
+    batchSize: section.integer("batch_size", 100),
+    flushMs: section.integer("flush_ms", 5000),
+    maxQueued: section.integer("max_queued", 2000),
+    timeoutMs: section.integer("timeout_ms", 10_000),
+    ca: section.string("ca", ""),
+  };
+  if (config.endpoint !== "" && !/^https?:\/\//i.test(config.endpoint)) section.fail("endpoint", `must be an http(s) URL, got "${config.endpoint}"`);
+  if (config.enabled && !config.logs && !config.metrics) section.fail(undefined, "enables neither logs nor metrics, so it would export nothing");
+  if (config.intervalMs < 1000) section.fail("interval_ms", `must be at least 1000, got ${config.intervalMs}`);
+  if (config.batchSize < 1) section.fail("batch_size", "must be at least 1");
+  if (config.flushMs < 1) section.fail("flush_ms", "must be at least 1");
+  if (config.maxQueued < config.batchSize) section.fail("max_queued", `(${config.maxQueued}) must be at least batch_size (${config.batchSize}), or a batch can never fill`);
+  if (config.timeoutMs < 1) section.fail("timeout_ms", "must be at least 1");
+  // The endpoint is checked after the environment is applied (OTEL_EXPORTER_OTLP_ENDPOINT), in env.ts.
   section.done();
   return config;
 }
@@ -1310,6 +1720,7 @@ function parseWebhook(section: Section): WebhookConfig {
   put(webhook, "redact", section.boolean("redact"));
   put(webhook, "maskIp", section.boolean("mask_ip"));
   put(webhook, "anomalies", section.boolean("anomalies"));
+  put(webhook, "oplog", section.boolean("oplog"));
 
   // Throttling needs both halves; setting one alone silently does nothing, which
   // is the failure an operator would only discover when a flood pages them 400 times.
@@ -1339,22 +1750,79 @@ function parseWebhook(section: Section): WebhookConfig {
  */
 const MAX_GZIP_BOMB_BYTES = 256 * 1024 * 1024;
 
+/**
+ * One `[[management.keys]]` entry. The secret may be absent here only because the
+ * environment can supply it (`MANAGEMENT_KEY_<NAME>`); `applyEnvOverrides` refuses an entry
+ * still without one, and so does the server.
+ */
+function parseManagementKey(section: Section): ManagementKey {
+  const name = section.string("name", "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) section.fail("name", `"${name}" must be 1–64 letters, digits, ".", "_" or "-", starting with a letter or digit`);
+  const key = section.string("key", "");
+  const keySha256 = section.string("key_sha256", "").toLowerCase();
+  if (key !== "" && keySha256 !== "") section.fail(undefined, "sets both key and key_sha256; give one");
+  if (keySha256 !== "" && !/^[0-9a-f]{64}$/.test(keySha256)) section.fail("key_sha256", "must be a SHA-256 digest written as 64 hex digits");
+  const scopes = section.stringArray("scopes", []);
+  if (scopes.length === 0) section.fail("scopes", `is required: a key with no scope can read nothing. Use ${MANAGEMENT_SCOPES.join(", ")}`);
+  const unknown = scopes.filter((scope) => !(MANAGEMENT_SCOPES as readonly string[]).includes(scope));
+  if (unknown.length > 0) section.fail("scopes", `${unknown.join(", ")} is not a scope; use ${MANAGEMENT_SCOPES.join(", ")}`);
+  const expires = section.string("expires", "");
+  if (expires !== "" && parseExpiry(expires) === undefined) section.fail("expires", `"${expires}" is not an ISO-8601 date`);
+  section.done();
+  const parsed: ManagementKey = { name, scopes: [...new Set(scopes)] as ManagementScope[] };
+  if (key !== "") parsed.key = key;
+  if (keySha256 !== "") parsed.keySha256 = keySha256;
+  if (expires !== "") parsed.expires = expires;
+  return parsed;
+}
+
 function parseManagement(section: Section): ManagementApiConfig {
   const apiKeys = section.stringArray("api_keys", []);
+  const keySections = section.sections("keys") ?? [];
+  const keys = keySections.map(parseManagementKey);
+  const names = new Set<string>();
+  for (const key of keys) {
+    if (names.has(key.name)) section.fail("keys", `name "${key.name}" is used twice; the operator log could not tell the two apart`);
+    names.add(key.name);
+  }
   const config: ManagementApiConfig = {
-    enabled: section.boolean("enabled", apiKeys.length > 0),
+    enabled: section.boolean("enabled", apiKeys.length > 0 || keys.length > 0),
     host: section.string("host", "127.0.0.1"),
     port: section.port("port", 9500),
     apiKeys,
     websocket: section.boolean("websocket", true),
     webhooks: (section.sections("webhooks") ?? []).map(parseWebhook),
     webhookGlobalMaxPerMinute: section.integer("webhook_global_max_per_minute", 0),
+    ...parseListenerTls(section),
+    clientCertAuthOnly: section.boolean("client_cert_auth_only", false),
+    keys,
   };
+  if (config.clientCertAuthOnly && config.clientAuth !== "require") {
+    section.fail("client_cert_auth_only", `needs client_auth = "require" — with "${config.clientAuth}" a client could arrive with neither a certificate nor a key`);
+  }
   // The API serves captured attacker data; with no keys every request is denied,
   // so an enabled-but-keyless API is a misconfiguration, not a permissive one.
-  if (config.enabled && config.apiKeys.length === 0) section.fail("api_keys", "is required when the management API is enabled");
+  if (config.enabled && config.apiKeys.length === 0 && config.keys.length === 0 && !config.clientCertAuthOnly) section.fail("api_keys", "is required when the management API is enabled, unless [[management.keys]] gives named keys or client_cert_auth_only is set");
   section.done();
   return config;
+}
+
+/**
+ * `tls_cert`, `tls_key`, `tls_ca` and `client_auth`, shared by every operator listener.
+ *
+ * Each refusal here is a setting that would otherwise look like it protects something: a CA
+ * with client_auth = "none" verifies nobody, and client_auth without a CA can verify nobody.
+ */
+function parseListenerTls(section: Section): { tlsCert: string; tlsKey: string; tlsCa: string; clientAuth: "none" | "optional" | "require" } {
+  const tlsCert = section.string("tls_cert", "");
+  const tlsKey = section.string("tls_key", "");
+  const tlsCa = section.string("tls_ca", "");
+  const clientAuth = section.enum("client_auth", ["none", "optional", "require"] as const, "none");
+  if ((tlsCert === "") !== (tlsKey === "")) section.fail(tlsCert === "" ? "tls_cert" : "tls_key", "needs its pair: the listener cannot serve TLS with a certificate and no key, or a key and no certificate");
+  if (clientAuth !== "none" && tlsCert === "") section.fail("client_auth", `is "${clientAuth}" but tls_cert is not set — client certificates only exist over TLS`);
+  if (clientAuth !== "none" && tlsCa === "") section.fail("tls_ca", `is required with client_auth = "${clientAuth}": it is what client certificates are verified against`);
+  if (clientAuth === "none" && tlsCa !== "") section.fail("tls_ca", 'only verifies client certificates, and client_auth = "none" never asks for one; set client_auth or remove tls_ca');
+  return { tlsCert, tlsKey, tlsCa, clientAuth };
 }
 
 /** Validates a parsed TOML document and fills in every default. */
@@ -1493,7 +1961,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
 
   const logging = root.section("logging");
   const loggingConfig: LoggingConfig = {
-    format: logging.enum("format", ["json", "text"] as const, "json"),
+    format: logging.enum("format", ["json", "text", "ecs"] as const, "json"),
     startup: logging.boolean("startup", true),
     includeHeaders: logging.boolean("include_headers", false),
     includeBody: logging.boolean("include_body", false),
@@ -1577,6 +2045,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   const memoryConfig: MemoryStoreConfig = {
     maxHits: memorySection.integer("max_hits", 10_000),
     maxScoreEntries: memorySection.integer("max_score_entries", 100_000),
+    retentionSeconds: memorySection.duration("retention", 0),
   };
   // 0 keeps no hits at all: scoring and blocking still work, but the management API,
   // dashboard, and IOC feed all go permanently empty — a config that looks like a
@@ -1602,7 +2071,24 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     secretHeaders: fileSection.stringArray("secret_headers", []),
     includeHeaders: fileSection.boolean("include_headers", true),
     includeBody: fileSection.boolean("include_body", true),
+    encrypt: fileSection.boolean("encrypt", false),
+    key: fileSection.string("key", ""),
+    keyFile: fileSection.string("key_file", ""),
+    oldKeys: fileSection.stringArray("old_keys", []),
   };
+  // Keys are checked here, while the operator is looking at the file, rather than at the first
+  // write: a key that cannot be used would otherwise surface as a store that records nothing.
+  // A missing key is not checked here, because the key belongs in the environment (HIT_LOG_KEY),
+  // which is applied after the file; `applyEnvOverrides` and `fileEncryption` refuse it.
+  if (fileConfig.key !== "" && fileConfig.keyFile !== "") fileSection.fail("key_file", "is set together with key; set one of them");
+  for (const [name, value] of [["key", fileConfig.key], ...fileConfig.oldKeys.map((key, index) => [`old_keys[${index}]`, key])] as Array<[string, string]>) {
+    if (value === "") continue;
+    try {
+      parseFileKey(value);
+    } catch (err) {
+      fileSection.fail(name, (err as Error).message);
+    }
+  }
   if (fileConfig.enabled && fileConfig.path === "") fileSection.fail("path", "is required when the file store is enabled");
   // Rotation off plus archives kept is a contradiction the operator should hear about
   // now rather than discover as a full disk: nothing ever rolls, so nothing is pruned.
@@ -1624,6 +2110,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     maxHits: redisSection.integer("max_hits", 10_000),
     maxRetriesPerRequest: redisSection.integer("max_retries_per_request", 3),
     commandTimeoutMs: redisSection.integer("command_timeout_ms", 5_000),
+    retentionSeconds: redisSection.duration("retention", 0),
   };
   if (redisConfig.enabled && redisConfig.url === "") redisSection.fail("url", "is required when the redis store is enabled");
   redisSection.done();
@@ -1640,7 +2127,11 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     maxHits: elasticSection.integer("max_hits", 1_000),
     refresh: elasticSection.boolean("refresh", false),
     timeoutMs: elasticSection.integer("timeout_ms", 10_000),
+    schema: elasticSection.enum("schema", ["native", "ecs"] as const, "native"),
+    retentionSeconds: elasticSection.duration("retention", 0),
+    ilm: elasticSection.boolean("ilm", false),
   };
+  if (elasticConfig.ilm && elasticConfig.retentionSeconds === 0) elasticSection.fail("ilm", "is on but retention is 0, so there is no age to put in the policy; set retention");
   if (elasticConfig.enabled) {
     if (elasticConfig.node === "") elasticSection.fail("node", "is required when the elastic store is enabled");
     if (!/^https?:\/\//i.test(elasticConfig.node)) elasticSection.fail("node", `must be an http(s) URL, got "${elasticConfig.node}"`);
@@ -1652,6 +2143,8 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   }
   elasticSection.done();
   store.done();
+
+  const privacy = parsePrivacy(root.section("privacy"));
 
   const blocklistSection = child(root, "blocklist");
   const enforcerSection = blocklistSection.section("enforcer");
@@ -1718,6 +2211,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     ttlSeconds: intelSection.integer("ttl_seconds", 3_600),
     maxEntries: intelSection.integer("max_entries", 10_000),
     enforce: intelSection.boolean("enforce", false),
+    export: parseIntelExport(intelSection.section("export")),
   };
   if (intel.enabled) {
     if (intel.feeds.length === 0) intelSection.fail("feeds", "is required when intel ingest is enabled");
@@ -1811,9 +2305,14 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   const ftp = parseFtp(root.section("ftp"));
   const telnet = parseTelnet(root.section("telnet"));
   const syslog = parseSyslog(root.section("syslog"));
+  const splunk = parseSplunk(root.section("splunk"));
+  const kafka = parseKafka(root.section("kafka"));
+  const otel = parseOtel(root.section("otel"));
   const management = parseManagement(root.section("management"));
   const dashboard = parseDashboard(root.section("dashboard"));
   const metrics = parseMetrics(root.section("metrics"));
+  const oplog = parseOperatorLog(root.section("oplog"));
+  const sensor = parseSensor(root.section("sensor"));
 
   root.done();
 
@@ -1839,6 +2338,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
 
   return {
     source,
+    sensor,
     server: serverConfig,
     logging: loggingConfig,
     engine: engineConfig,
@@ -1847,6 +2347,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     markers,
     webhooks: topLevelWebhooks,
     store: { memory: memoryConfig, file: fileConfig, redis: redisConfig, elastic: elasticConfig },
+    privacy,
     blocklist: blocklistConfig,
     intel,
     allowlist,
@@ -1860,10 +2361,76 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     ftp,
     telnet,
     syslog,
+    splunk,
+    kafka,
+    otel,
     management,
     metrics,
     dashboard,
+    oplog,
   };
+}
+
+function parseOperatorLog(section: Section): OperatorLogConfig {
+  const path = section.string("path", "");
+  const config: OperatorLogConfig = {
+    enabled: section.boolean("enabled", path !== ""),
+    path,
+    maxBytes: section.integer("max_bytes", 16 * 1024 * 1024),
+    keep: section.integer("keep", 10),
+    syslog: section.boolean("syslog", true),
+  };
+  if (config.enabled && config.path === "") section.fail("path", "is required when the operator log is enabled");
+  // A roll point smaller than one entry would rotate on every write and keep nothing whole.
+  if (config.maxBytes !== 0 && config.maxBytes < 65_536) section.fail("max_bytes", "must be 0 (never rotate) or at least 65536");
+  return config;
+}
+
+/**
+ * `[intel.export]`. Independent of ingest: a sensor can publish without consuming any feed, and
+ * what it publishes is only what it saw itself.
+ */
+function parseIntelExport(section: Section): IntelExportConfig {
+  const config: IntelExportConfig = {
+    sensorName: section.string("sensor_name", "hackerpot"),
+    tlp: section.enum("tlp", TLP_LEVELS, "amber"),
+    indicatorTtlSeconds: section.integer("indicator_ttl_seconds", DEFAULT_INDICATOR_TTL_SECONDS),
+    minScore: section.integer("min_score", 0),
+    toIdsScore: section.integer("to_ids_score", DEFAULT_TO_IDS_SCORE),
+    taxii: section.boolean("taxii", false),
+  };
+  // Every exported id is derived from this name, so an empty one would make two sensors
+  // publish colliding objects; a very long one ends up in every indicator name.
+  if (config.sensorName.trim() === "" || config.sensorName.length > 128) section.fail("sensor_name", "must be 1-128 characters");
+  // valid_until must lie after valid_from, which a zero TTL breaks for a source seen once.
+  if (config.indicatorTtlSeconds === 0) section.fail("indicator_ttl_seconds", "must be greater than 0 — exported indicators have to expire");
+  if (config.indicatorTtlSeconds > MAX_INDICATOR_TTL_SECONDS) section.fail("indicator_ttl_seconds", `must be at most ${MAX_INDICATOR_TTL_SECONDS} (ten years), got ${config.indicatorTtlSeconds}`);
+  section.done();
+  return config;
+}
+
+function parsePrivacy(section: Section): PrivacyConfig {
+  const config: PrivacyConfig = {
+    pseudonymize: section.boolean("pseudonymize", false),
+    key: section.string("key", ""),
+    scope: [],
+    keepPrefixV4: section.integer("keep_prefix_v4", 0),
+    keepPrefixV6: section.integer("keep_prefix_v6", 0),
+  };
+  const scope = section.stringArray("scope", ["stores"]);
+  for (const entry of scope) {
+    if (entry !== "stores" && entry !== "sinks") section.fail("scope", `entries must be "stores" or "sinks", got "${entry}"`);
+  }
+  // Stores are always covered: a deployment that pseudonymised its syslog feed while writing
+  // addresses in clear to its own disk would have the protection backwards.
+  if (!scope.includes("stores")) section.fail("scope", 'must include "stores": sinks cannot be pseudonymised while the stores keep addresses in clear');
+  config.scope = [...new Set(scope)] as PrivacyConfig["scope"];
+  if (config.keepPrefixV4 > 32) section.fail("keep_prefix_v4", `must be from 0 to 32, got ${config.keepPrefixV4}`);
+  if (config.keepPrefixV6 > 128) section.fail("keep_prefix_v6", `must be from 0 to 128, got ${config.keepPrefixV6}`);
+  // A missing key is refused after the environment is applied (PRIVACY_KEY), not here.
+  if (config.key !== "" && config.key.length < MIN_PSEUDONYM_KEY_LENGTH) section.fail("key", `must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+  section.done();
+  return config;
 }
 
 function parseMetrics(section: Section): MetricsListenerConfig {
@@ -1873,6 +2440,7 @@ function parseMetrics(section: Section): MetricsListenerConfig {
     port: section.port("port", 9502),
     path: section.string("path", "/metrics"),
     allowedClients: section.ipList("allowed_clients", []),
+    ...parseListenerTls(section),
   };
   if (!config.path.startsWith("/")) section.fail("path", `"${config.path}" does not start with "/", so no request could ever reach it`);
   section.done();
@@ -1891,15 +2459,142 @@ function parseDashboardControls(dashboard: Section): DashboardServiceConfig["con
   return controls;
 }
 
-const DASHBOARD_SECTIONS = ["overview", "incidents", "statistics", "sessions", "actors", "intel"] as const;
+const DASHBOARD_SECTIONS = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet"] as const;
+const DASHBOARD_ROLES = ["viewer", "analyst", "admin"] as const;
+const DASHBOARD_DEFAULT_ROLES = ["none", "viewer", "analyst", "admin"] as const;
+
+/** `[<mode>.roles]`: provider group names per dashboard role. */
+function parseDashboardRoles(parent: Section): DashboardRolesConfig {
+  const section = parent.section("roles");
+  const roles = { admin: section.stringArray("admin", []), analyst: section.stringArray("analyst", []), viewer: section.stringArray("viewer", []) };
+  section.done();
+  return roles;
+}
+
+/** `[dashboard.oidc]`: read whatever `auth` says, so a typo in it is caught either way. */
+function parseDashboardOidc(dashboard: Section): DashboardOidcConfig {
+  const section = dashboard.section("oidc");
+  const config: DashboardOidcConfig = {
+    provider: section.enum("provider", ["generic", "authentik"] as const, "generic"),
+    issuer: section.string("issuer", ""),
+    clientId: section.string("client_id", ""),
+    clientSecret: section.string("client_secret", ""),
+    redirectUri: section.string("redirect_uri", ""),
+    scopes: section.stringArray("scopes", []),
+    tokenEndpointAuth: section.enum("token_endpoint_auth", ["", "client_secret_basic", "client_secret_post", "none"] as const, ""),
+    roleClaim: section.string("role_claim", ""),
+    roles: parseDashboardRoles(section),
+    defaultRole: section.enum("default_role", DASHBOARD_DEFAULT_ROLES, "none"),
+    allowedDomains: section.stringArray("allowed_domains", []),
+    requiredClaims: section.stringTable("required_claims") ?? {},
+    postLogoutRedirectUri: section.string("post_logout_redirect_uri", ""),
+    sessionIdleMs: section.integer("session_idle_ms", 1_800_000),
+    sessionMaxMs: section.integer("session_max_ms", 43_200_000),
+    maxSessions: section.integer("max_sessions", 1000),
+    clockSkewMs: section.integer("clock_skew_ms", 60_000),
+    discoveryTtlMs: section.integer("discovery_ttl_ms", 3_600_000),
+  };
+  if (config.sessionIdleMs <= 0) section.fail("session_idle_ms", "must be greater than 0 — a session that lapses at once signs nobody in");
+  if (config.sessionMaxMs <= 0) section.fail("session_max_ms", "must be greater than 0 — a session that lapses at once signs nobody in");
+  if (config.maxSessions < 1) section.fail("max_sessions", "must be at least 1");
+  if (config.clockSkewMs < 0) section.fail("clock_skew_ms", "must not be negative");
+  if (config.discoveryTtlMs < 1000) section.fail("discovery_ttl_ms", "must be at least 1000");
+  section.done();
+  return config;
+}
+
+function parseDashboardForwardAuth(dashboard: Section): DashboardForwardAuthConfig {
+  const section = dashboard.section("forward_auth");
+  const config: DashboardForwardAuthConfig = {
+    trustedProxies: section.ipList("trusted_proxies", []),
+    userHeader: section.string("user_header", "x-authentik-username"),
+    emailHeader: section.string("email_header", "x-authentik-email"),
+    groupsHeader: section.string("groups_header", "x-authentik-groups"),
+    groupsSeparator: section.string("groups_separator", "|"),
+    roles: parseDashboardRoles(section),
+    defaultRole: section.enum("default_role", DASHBOARD_DEFAULT_ROLES, "none"),
+  };
+  section.done();
+  return config;
+}
+
+/**
+ * The dashboard's options as `startDashboard` takes them for single sign-on. Shared by the
+ * config check here and by `buildDashboardOptions`, so the file is validated by exactly the
+ * code that will run it.
+ */
+export function dashboardOidcOptions(config: DashboardOidcConfig): DashboardOidcOptions {
+  return {
+    provider: config.provider,
+    issuer: config.issuer,
+    clientId: config.clientId,
+    ...(config.clientSecret !== "" ? { clientSecret: config.clientSecret } : {}),
+    redirectUri: config.redirectUri,
+    ...(config.scopes.length > 0 ? { scopes: config.scopes } : {}),
+    ...(config.tokenEndpointAuth !== "" ? { tokenEndpointAuth: config.tokenEndpointAuth } : {}),
+    ...(config.roleClaim !== "" ? { roleClaim: config.roleClaim } : {}),
+    roles: config.roles,
+    defaultRole: config.defaultRole,
+    allowedDomains: config.allowedDomains,
+    requiredClaims: config.requiredClaims,
+    ...(config.postLogoutRedirectUri !== "" ? { postLogoutRedirectUri: config.postLogoutRedirectUri } : {}),
+    sessionIdleMs: config.sessionIdleMs,
+    sessionMaxMs: config.sessionMaxMs,
+    maxSessions: config.maxSessions,
+    clockSkewMs: config.clockSkewMs,
+    discoveryTtlMs: config.discoveryTtlMs,
+  };
+}
+
+export function dashboardForwardAuthOptions(config: DashboardForwardAuthConfig): DashboardForwardAuthOptions {
+  return {
+    trustedProxies: config.trustedProxies,
+    userHeader: config.userHeader,
+    emailHeader: config.emailHeader,
+    groupsHeader: config.groupsHeader,
+    groupsSeparator: config.groupsSeparator,
+    roles: config.roles,
+    defaultRole: config.defaultRole,
+  };
+}
+
+/**
+ * Cross-field checks for the sign-in modes: each section is required by its mode, and refused
+ * without it, because a filled-in `[dashboard.oidc]` under `auth = "basic"` looks like single
+ * sign-on and is not.
+ */
+function checkDashboardAccess(section: Section, config: DashboardServiceConfig): void {
+  const kind = config.auth.kind;
+  if (kind !== "oidc" && config.oidc.issuer !== "") section.fail("oidc", 'is configured but auth is not "oidc", so nobody would sign in through it; set auth = "oidc" or remove the section');
+  if (kind !== "forward_auth" && config.forwardAuth.trustedProxies.length > 0) section.fail("forward_auth", 'is configured but auth is not "forward_auth", so its headers would be ignored; set auth = "forward_auth" or remove the section');
+  if (section.has("role") && kind !== "basic" && kind !== "token") section.fail("role", "applies to the username/password or token account only; single sign-on and forward auth take roles from [roles]");
+  if (kind === "oidc") {
+    for (const [key, value] of [["issuer", config.oidc.issuer], ["client_id", config.oidc.clientId], ["redirect_uri", config.oidc.redirectUri]] as const) {
+      if (value === "") section.fail(`oidc.${key}`, 'is required with auth = "oidc"');
+    }
+    // A secret may still arrive from DASHBOARD_OIDC_CLIENT_SECRET, which is applied after the
+    // file and re-checked there, so a stand-in is used for the check here.
+    const options = dashboardOidcOptions(config.oidc);
+    if (options.clientSecret === undefined && options.tokenEndpointAuth !== undefined && options.tokenEndpointAuth !== "none") options.clientSecret = "<from the environment>";
+    const problem = validateAccess({ oidc: options });
+    if (problem !== undefined) section.fail("oidc", problem.replace(/`auth\.oidc\.(\w+)`/g, (_match, name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)));
+  }
+  if (kind === "forward_auth") {
+    if (config.forwardAuth.trustedProxies.length === 0) section.fail("forward_auth.trusted_proxies", "must list the proxies allowed to assert identity; without it anybody who reaches the dashboard could send the headers themselves");
+    const problem = validateAccess({ forwardAuth: dashboardForwardAuthOptions(config.forwardAuth) });
+    if (problem !== undefined) section.fail("forward_auth", problem.replace(/`auth\.forwardAuth\.(\w+)`/g, (_match, name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)));
+  }
+}
 
 function parseDashboard(section: Section): DashboardServiceConfig {
   const username = section.string("username", "");
   const password = section.string("password", "");
   const token = section.string("token", "");
-  const authMode = section.enum("auth", ["default", "basic", "token", "none"] as const, "default");
+  const authMode = section.enum("auth", ["default", "basic", "token", "none", "oidc", "forward_auth"] as const, "default");
   let auth: DashboardServiceConfig["auth"];
   if (authMode === "none") auth = { kind: "none" };
+  else if (authMode === "oidc") auth = { kind: "oidc" };
+  else if (authMode === "forward_auth") auth = { kind: "forward_auth" };
   else if (authMode === "token" || (authMode === "default" && token !== "")) {
     if (token.length < 16) section.fail("token", "must be at least 16 characters from a random source");
     auth = { kind: "token", token };
@@ -1929,7 +2624,28 @@ function parseDashboard(section: Section): DashboardServiceConfig {
     controls: parseDashboardControls(section),
     managementUrl: section.string("management_url", ""),
     managementApiKey: section.string("management_api_key", ""),
+    managementCa: section.string("management_ca", ""),
+    managementCert: section.string("management_cert", ""),
+    managementKey: section.string("management_key", ""),
+    role: section.enum("role", DASHBOARD_ROLES, "admin"),
+    oidc: parseDashboardOidc(section),
+    forwardAuth: parseDashboardForwardAuth(section),
+    sources: parseDashboardSources(section),
+    sourceTimeoutMs: section.integer("source_timeout_ms", 5000),
+    maxConcurrentSources: section.integer("max_concurrent_sources", 4),
   };
+  if ((config.managementCert === "") !== (config.managementKey === "")) {
+    section.fail(config.managementCert === "" ? "management_cert" : "management_key", "needs its pair: a client certificate is presented with its key, and either alone is unusable");
+  }
+  checkDashboardAccess(section, config);
+  // Every read of a multi-source page waits for the slowest source, so a deadline past a minute
+  // is a page that hangs rather than one that reports a sensor down.
+  if (config.sourceTimeoutMs === 0 || config.sourceTimeoutMs > MAX_SOURCE_TIMEOUT_MS) {
+    section.fail("source_timeout_ms", `must be between 1 and ${MAX_SOURCE_TIMEOUT_MS}, got ${config.sourceTimeoutMs}`);
+  }
+  if (config.maxConcurrentSources === 0 || config.maxConcurrentSources > MAX_DASHBOARD_SOURCES) {
+    section.fail("max_concurrent_sources", `must be between 1 and ${MAX_DASHBOARD_SOURCES}, got ${config.maxConcurrentSources}`);
+  }
   const loopback = ["127.0.0.1", "::1", "localhost"].includes(config.host);
   // Checked here so the service fails at startup with the config section named, rather than
   // with the dashboard's own message after every other listener is already bound.
@@ -1941,6 +2657,54 @@ function parseDashboard(section: Section): DashboardServiceConfig {
     section.fail("controls", 'edit_policy needs authentication: it replaces the policy the honeypot runs, so it cannot be granted with auth = "none"');
   }
   if (config.auth.kind === "basic" && config.refusal !== "unauthorized") section.fail("refusal", "must be \"unauthorized\" with basic auth, or no browser could ever prompt for the password");
+  section.done();
+  return config;
+}
+
+/**
+ * Most `[[dashboard.sources]]`. Every page load asks each one for incidents, stats, sessions,
+ * actors and indicators, so the cap bounds the fan-out one viewer can cause and the memory a
+ * merge holds; a fleet larger than this wants a SIEM rather than one page.
+ */
+export const MAX_DASHBOARD_SOURCES = 32;
+/** Ceiling for `[dashboard] source_timeout_ms`. */
+const MAX_SOURCE_TIMEOUT_MS = 60_000;
+/** What a source name may contain. It becomes part of an environment variable name. */
+const SOURCE_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/** `[[dashboard.sources]]`: each named once, each an http(s) URL. Keys may come from the environment instead. */
+function parseDashboardSources(dashboard: Section): DashboardSourceConfig[] {
+  const sections = dashboard.sections("sources") ?? [];
+  if (sections.length > MAX_DASHBOARD_SOURCES) dashboard.fail("sources", `lists ${sections.length} sources; at most ${MAX_DASHBOARD_SOURCES} are read`);
+  const seen = new Set<string>();
+  return sections.map((section: Section) => {
+    const name = section.string("name");
+    if (name === undefined) section.fail("name", "is required");
+    if (!SOURCE_NAME.test(name)) section.fail("name", `"${name}" must be lowercase letters, digits, _ and -, at most 32 characters, starting with a letter or digit`);
+    if (seen.has(name)) section.fail("name", `"${name}" is used by more than one source`);
+    seen.add(name);
+    const managementUrl = section.string("management_url");
+    if (managementUrl === undefined) section.fail("management_url", "is required");
+    if (!/^https?:\/\//i.test(managementUrl)) section.fail("management_url", `must be an http(s) URL, got "${managementUrl}"`);
+    const source: DashboardSourceConfig = { name, managementUrl, apiKey: section.string("api_key", "") };
+    section.done();
+    return source;
+  });
+}
+
+/** `[sensor]`: validated through the same rules the stamp is built with, so a default can never fail them. */
+function parseSensor(section: Section): SensorConfig {
+  const config: SensorConfig = {
+    id: section.string("id", ""),
+    site: section.string("site", ""),
+    tags: section.stringArray("tags", []),
+  };
+  const idProblem = config.id === "" ? undefined : sensorNameProblem(config.id, MAX_SENSOR_ID_CHARS);
+  if (idProblem !== undefined) section.fail("id", idProblem);
+  const siteProblem = config.site === "" ? undefined : sensorNameProblem(config.site, MAX_SENSOR_ID_CHARS);
+  if (siteProblem !== undefined) section.fail("site", siteProblem);
+  const tagsProblem = sensorTagsProblem(config.tags);
+  if (tagsProblem !== undefined) section.fail("tags", tagsProblem);
   section.done();
   return config;
 }

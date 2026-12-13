@@ -32,6 +32,24 @@ Three rules:
 
 Environment variables are re-read with the file, and still win.
 
+### Certificates
+
+Every SIGHUP also re-reads the TLS certificate files the process started with, before it looks at
+the config file, so a rotation takes effect even when an unrelated edit to the file fails validation:
+the [management API](management-api.md#tls-and-client-certificates) and the
+[metrics listener](metrics.md#over-tls-with-scraper-certificates) swap them in for new handshakes
+without re-binding, and [syslog over TLS](alert-sinks.md#over-tls-rfc-5425) uses them on its next
+connection.
+
+```json
+{"ts":"…","kind":"tls-reload","reloaded":["management","syslog"],"by":"SIGHUP"}
+{"ts":"…","kind":"tls-reload-failed","listener":"metrics","error":"[metrics] tls_cert: cannot read …","note":"keeping the certificates already loaded"}
+```
+
+It follows the files' contents, which is what a certificate manager rewrites. A changed path, or
+a changed `client_auth`, is a `[management]`, `[metrics]` or `[syslog]` change like any other and
+needs a restart.
+
 ## What reloads, and what does not
 
 | Applied live | |
@@ -44,6 +62,7 @@ Environment variables are re-read with the file, and still win.
 | `[service_tokens]` | |
 | `[logging]` | format, and `include_headers` / `include_body`, together |
 | `[intel]` feeds, schedule, `min_score`, `api_key`, TTL, cap | the poller is replaced |
+| `[management] api_keys`, `[[management.keys]]` | swapped in place while the API runs, so a revoked key stops working; expired keys are named again |
 
 | Needs a restart | Why |
 | --- | --- |
@@ -55,15 +74,21 @@ Environment variables are re-read with the file, and still win.
 | `[engine] detector_timeout_ms` | the engine reads it once when built |
 | `[port-scan]`, `[smtp]`, `[ssh]`, `[ftp]`, `[telnet]` | the listeners are already bound |
 | `[syslog]` | the transport is opened at startup |
-| `[management]` | the listener is already bound |
+| `[management]` (all but its keys) | the listener is already bound |
 | `[dashboard]` | the listener is already bound |
 | `[intel] enabled`, `enforce` | they decide how the blocklist is composed |
 | `[audit]` | its windows and timer are built at startup |
+| `[oplog]` | the operator log is opened at startup, and its chain continues in one file |
 | `[detectors.crawler-verification] published_ranges`, `ranges_refresh_hours` | the refresher is started at startup |
 
 The deciding principle: anything that holds **live state an attacker has accrued** (scores, blocks,
 windows) or a **bound socket** is not rebuilt, because rebuilding it would hand every attacker a clean
 slate or drop live connections.
+
+Every reload, applied, unchanged or failed, is also an entry in the
+[operator log](operator-log.md), with what changed: the policy before and after, allowlist
+entries added and removed, detectors switched on and off, management key names added and
+removed.
 
 `planReload(running, next)` is the pure function behind this, and it is exported: it returns
 `{ applied, requiresRestart, unchanged }` without applying anything.
@@ -99,3 +124,4 @@ this reason.
 - [Configuration](../reference/configuration.md) — every key
 - [Shadow mode](../detection/shadow-mode.md) — the usual reason to reload
 - [Stores](stores.md) — why the store is fixed
+- [The operator log](operator-log.md) — the record of every reload and runtime change

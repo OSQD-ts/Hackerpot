@@ -1,13 +1,13 @@
 # Alert sinks
 
-Slack, Discord, and syslog or CEF for a SIEM: every field assumed hostile, because every field is.
+Slack, Discord, syslog, Splunk, Kafka and OpenTelemetry: every field assumed hostile, because every field is.
 
 ← [Documentation](../index.md) · [Operations](index.md)
 
 ---
 
-An incident feed is only useful if it reaches somebody. Three destinations ship, and all three
-assume every field they carry is attacker-written: the request path, the User-Agent, a captured
+An incident feed is only useful if it reaches somebody. Every destination that ships
+assumes every field it carries is attacker-written: the request path, the User-Agent, a captured
 shell command, and the detector `reason` strings that quote them back.
 
 ## Where alerts are delivered from
@@ -70,6 +70,9 @@ like a wrong URL. The other refusals are reported as themselves too: `421` (a be
 plain HTTP from off-box), `401` (unknown or revoked token), `403` (the token's role cannot
 `notify.send`), `429` (per-token rate limit).
 
+A hub behind an internal CA is trusted through `NODE_EXTRA_CA_CERTS`, as for
+[webhooks](webhooks.md#a-receiver-behind-a-private-ca), or by passing your own `fetch`.
+
 What is sent is deliberately thin — who, what, and what the honeypot did. **No headers and no
 captured body**, and the path is clipped: this lands on a lock screen, and the store already
 holds the request in full. One alert per address (`dedupeKey`), the audit's own severity for an
@@ -128,9 +131,9 @@ In code: `renderAlert(format, incident, { omitBody })`, `renderAnomaly(format, a
 ```toml
 [syslog]
 host = "siem.internal"    # setting a host turns it on
-port = 514
-protocol = "udp"          # or "tcp": reconnects with backoff and reports what it lost
-format = "cef"            # "cef" | "json" | "text"
+port = 514                # default 514, or 6514 with protocol = "tls"
+protocol = "udp"          # "tcp": reconnects with backoff, reports what it lost; "tls": tcp, encrypted
+format = "cef"            # "cef" | "json" | "text" | "leef" | "ecs" | "ocsf"
 facility = 13             # 0–23; 13 is log audit
 severity = 4              # 0–7; 4 is warning
 hostname = "hackerpot"
@@ -157,6 +160,51 @@ process is reduced. Set `redact = false` for a collector that is meant to see th
 | `cef` | ArcSight Common Event Format: what Splunk, QRadar, ArcSight and Elastic parse natively |
 | `json` | the same fields the JSON log emits |
 | `text` | the key=value line the text log emits |
+| `leef` | IBM QRadar LEEF 2.0, with `^` declared as the delimiter, read by QRadar's DSM without a custom parser |
+| `ecs` | an Elastic Common Schema 8.x document; needs `max_bytes` of at least 2048 |
+| `ocsf` | an OCSF 1.x Detection Finding; needs `max_bytes` of at least 2048 |
+
+Each format's fields, and how each escapes hostile text, are in
+[field mappings](../reference/field-mappings.md). The two JSON formats are clipped field by field
+until the whole line fits `max_bytes`, because a JSON document cut at the byte ceiling is not valid
+JSON; that is also why a ceiling below 2048 is refused for them. Pair them with `protocol = "tcp"`,
+whose messages are not limited by a datagram.
+
+### Over TLS (RFC 5425)
+
+```toml
+[syslog]
+host = "siem.internal"
+protocol = "tls"                          # port defaults to 6514
+ca = "/etc/hackerpot/tls/siem-ca.pem"     # empty: Node's bundled roots
+cert = "/etc/hackerpot/tls/syslog.pem"    # client certificate, if the collector asks for one
+key = "/etc/hackerpot/tls/syslog.key"
+servername = "siem.internal"              # empty: host
+reject_unauthorized = true
+```
+
+`tls` is the TCP transport encrypted, with the framing RFC 5425 requires: each message is sent
+as `MSG-LEN SP SYSLOG-MSG`, its length in bytes, so point it at a collector's TLS syslog input
+(rsyslog `imtcp` with `StreamDriver.Mode="1"`, syslog-ng `network(transport("tls"))`, a
+Splunk or Elastic TLS syslog input) rather than a plain TCP one. Plain `tcp` keeps the newline
+framing it always used (RFC 6587's non-transparent framing), so collectors already configured
+for it are unaffected.
+
+The collector's certificate is verified against `ca`, or Node's bundled roots when `ca` is
+empty, and must carry `servername` (by default `host`, when it is a name; an address is checked
+against the certificate's IP entries). The protocol floor is TLS 1.2. Files are read at startup,
+and an unreadable file, a key that is not the certificate's own or a file that is not PEM stops
+the service there with the key named, not at the first handshake. A SIGHUP reads them again;
+the open connection keeps the certificate it was made with and the next connection uses the new
+one.
+
+`reject_unauthorized = false` turns verification off. The link is then encrypted to whoever
+answers, which on a network an attacker shares may be the attacker, so the startup line marks
+the syslog entry `CERTIFICATE NOT VERIFIED` and a warning says the same for as long as it is
+off. It exists for a first test against a self-signed collector.
+
+`ca`, `cert`, `key`, `servername` and `reject_unauthorized = false` under `udp` or `tcp` are a
+startup error: certificates on a plaintext transport would look like encryption and be none.
 
 ### Three properties the transport holds
 
@@ -170,9 +218,13 @@ All because it is fed at a rate the attacker chooses:
    datagram past the path MTU is silently lost, so a long capture is truncated rather than sent
    into a hole. Truncation never splits a UTF-8 character. The body is off by default because it
    is what blows past `max_bytes`.
-3. **Drop, never queue.** When a TCP collector is down, or connected but not reading, messages
-   are discarded and the loss is reported **once**, not once per message. A queue in front of an
-   unavailable consumer is unbounded memory growth moved somewhere less visible.
+3. **Drop, never queue.** When a TCP or TLS collector is down, or connected but not reading,
+   messages are discarded and the loss is reported **once**, not once per message. A queue in
+   front of an unavailable consumer is unbounded memory growth moved somewhere less visible. A
+   TLS handshake that has not finished within 10 seconds is given up like a refused connection:
+   reported, retried with backoff, and its messages counted as dropped, because a collector that
+   accepts the connection and never answers the hello would otherwise hold the sink in
+   "connecting" forever.
 
 ### In code
 
@@ -187,8 +239,9 @@ sink.attach(management.broker);        // or call sink.send(hit) from your own o
 | Option | Default |
 | --- | --- |
 | `host` | required |
-| `port` | `514` |
-| `protocol` | `"udp"` |
+| `port` | `514`, or `6514` for `"tls"` |
+| `protocol` | `"udp"` (`"tcp"`, `"tls"`) |
+| `tls` | `{ ca?, cert?, key?, servername?, rejectUnauthorized?, handshakeTimeoutMs? }`: PEM contents, verification on, 10000 ms |
 | `format` | `"cef"` |
 | `facility`, `severity` | `13`, `4` |
 | `hostname` | `"hackerpot"` |
@@ -198,7 +251,10 @@ sink.attach(management.broker);        // or call sink.send(hit) from your own o
 | `includeBody` | `false` |
 | `onError` | — |
 
-**Call `start()` for TCP.** Without it the connection is opened by the first `send()`, which is
+`sink.setTls(options)` replaces the certificates for the next connection, which is what the
+service does on SIGHUP.
+
+**Call `start()` for TCP and TLS.** Without it the connection is opened by the first `send()`, which is
 then dropped for want of a ready socket, so the first thing an attacker does becomes the one
 event that never reaches the SIEM. The service calls it before any listener binds, which also
 surfaces an unreachable collector at startup instead of mid-attack. It is a no-op for UDP.
@@ -224,8 +280,137 @@ new HoneypotServer({
 `syslogLine(hit, { host?, facility?, severity?, message? })` wraps the CEF line by default; pass
 `message` to ship something else. Both escape line structure and control characters in every
 field. `formatTextLine(event)` renders the same injection-safe key=value line the service logs.
+`leefFormat(hit)`, `ecsFormat(hit)` / `ecsDocument(hit)` and `ocsfFormat(hit)` / `ocsfEvent(hit)` do
+the same for the other formats, with `{ includeBody?, maxFieldChars? }`.
+
+## The bounds every SIEM sink holds
+
+Splunk, Kafka and the OpenTelemetry log exporter are cheaper per event in batches, so each keeps a
+queue, and a queue in front of a slow consumer is the thing this library refuses to keep without a
+ceiling. The three share one implementation, and the order of sacrifice is fixed:
+
+1. **New events are dropped first** once `max_queued` are waiting. What is already queued is older,
+   and an incident from the start of an attack says more than its ten-thousandth repeat.
+2. **A batch that keeps failing is dropped** after three attempts, with exponential backoff between
+   them (1 s, then 2 s), so a collector that is down is not hammered and cannot pin a batch
+   in memory forever.
+
+Every request has a deadline (`timeout_ms`, connect to last byte). Every loss is counted in
+[`hackerpot_sink_dropped_total{sink, reason}`](metrics.md#what-is-exposed) and reported **once** per
+outage under the sink's own log kind (`splunk-error`, `kafka-error`, `otel-error`), with a second line
+when delivery recovers saying how many events were lost. The startup line names each sink, where it
+sends and its ceiling, and a clean shutdown sends what is queued once and logs a `sinks` line with
+the final counts.
+
+All three sit behind the notification hub, so they get its dedupe and per-window ceiling, receive
+HTTP and protocol-honeypot incidents alike, and never touch the request path. They apply the same
+gate and the same redaction as syslog:
+
+| Key | Default | |
+| --- | --- | --- |
+| `format` | `"json"` | `"json"` (the JSON log's field set), `"ecs"` or `"ocsf"` |
+| `min_score` | `0` | proof passes regardless, as it does the hub's gate |
+| `redact` | `true` | strip credentials before the incident leaves |
+| `mask_ip` | `false` | send the network rather than the address |
+| `include_body` | `false` | |
+| `batch_size`, `flush_ms` | `100`, sink-specific | a batch is sent when full or when its oldest event has waited `flush_ms` |
+| `max_queued` | `2000` | at least `batch_size` |
+| `timeout_ms` | `10000` | |
+
+None of them can be changed by SIGHUP: each holds a queue of undelivered events, and a rebuild would
+drop exactly what the bounds exist to account for. A reload names them as needing a restart.
+
+## Splunk HTTP Event Collector
+
+```toml
+[splunk]
+url = "https://splunk.example.com:8088"   # setting a url turns it on
+index = "honeypot"
+format = "ecs"
+# token from SPLUNK_HEC_TOKEN
+```
+
+Batches are posted to `<url>/services/collector/event` as concatenated HEC events, each
+`{ time, source, sourcetype, index, host, event }`, with `Authorization: Splunk <token>`. `time` is
+the incident's own timestamp, so a delayed batch still lands at the right point on the timeline.
+`source` defaults to `hackerpot`, `sourcetype` to `hackerpot:incident`; an empty `index` or `host`
+leaves the choice to the token and to Splunk.
+
+The token is required, and belongs in `SPLUNK_HEC_TOKEN` rather than in a file baked into an image;
+it never appears in the startup line or `--print-config`. `ca` names a PEM bundle for a collector
+behind a private CA, read at startup, so a wrong path is a startup error naming the key rather than
+every delivery failing with a TLS error later. Refusals are reported in HEC's own terms: a refused
+token, an index the token may not write to, a busy server.
+
+In code: `notify.add(new SplunkHecSink({ url, token, index, format: "ecs" }))`.
+
+## Kafka
+
+```toml
+[kafka]
+brokers = ["kafka-1:9092", "kafka-2:9092"]   # setting brokers turns it on
+topic = "hackerpot-incidents"
+format = "ocsf"
+
+[kafka.sasl]
+mechanism = "scram-sha-512"
+username = "hackerpot"
+# password from KAFKA_SASL_PASSWORD
+
+[kafka.ssl]
+enabled = true
+```
+
+Kafka is not a dependency. Speaking its protocol is a client library's worth of code, and carrying
+one would cost every deployment for the few that use Kafka, so **`kafkajs` is an optional peer
+dependency**: install it beside hackerpot (`npm install kafkajs`). It is imported only when
+`[kafka]` is configured, and if it is missing the service refuses to start with the package named,
+rather than failing at the first incident with a module-resolution trace.
+
+Each record's value is the chosen format, its key the source address, so one attacker's incidents
+land on one partition in order. `acks` defaults to `-1`, every in-sync replica, so an acknowledged
+record is not lost with one broker. The client's own retries are switched off: retrying is the
+sink's job, inside its bounded queue, and the client's loop would hold batches outside every ceiling
+here. A failed produce reconnects before the next attempt. SASL without `[kafka.ssl]` is allowed,
+because a broker on a private network can be a deliberate choice, and warned about at startup;
+with `plain`, the password crosses the network in the clear.
+
+In code, `new KafkaSink({ brokers, topic, producer })` takes any object shaped like a kafkajs
+producer (`connect`, `send`, `disconnect`), in which case the package is never loaded; `start()`
+loads and connects otherwise, and rejects with `KafkaClientMissingError` when it is not installed.
+
+## OpenTelemetry
+
+```toml
+[otel]
+endpoint = "http://otel-collector:4318"   # or OTEL_EXPORTER_OTLP_ENDPOINT, with enabled = true
+headers = { "x-api-key" = "…" }
+resource_attributes = { "deployment.environment" = "production" }
+```
+
+An OTLP/HTTP exporter with the JSON encoding, written against the OTLP mapping with no SDK and no
+protobuf runtime. Incidents go to `<endpoint>/v1/logs` as log records (`logs = true`), and the
+Prometheus metrics to `<endpoint>/v1/metrics` every `interval_ms` (`metrics = true`, see
+[metrics](metrics.md#pushed-over-otlp)). The resource always carries `service.name = "hackerpot"` and
+`service.version`, which `resource_attributes` may override, for example to name a sensor.
+
+A log record's severity follows the incident's (ERROR in CEF's top band, WARN in the middle, INFO
+below), its body is the first detection's summary, and its attributes follow the semantic
+conventions where one exists: `client.address`, `http.request.method`, `url.path`,
+`user_agent.original`, `network.protocol.name` for a protocol honeypot, then `hackerpot.id`,
+`hackerpot.score`, `hackerpot.total_score`, `hackerpot.responded_with`, `hackerpot.detectors`,
+`hackerpot.proof`, `hackerpot.policy_rule` and `hackerpot.reason`. Attribute values are clipped to
+2048 characters.
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` are honoured as fallbacks: they fill an
+empty `endpoint` or `headers`, and never switch the exporter on by themselves, because a container
+may carry them for some other process and an upgrade must not start sending data somewhere because
+of it.
 
 ## Related
 
 - [Webhooks](webhooks.md) — the delivery path Slack and Discord ride on
+- [Field mappings](../reference/field-mappings.md) — CEF, LEEF, ECS and OCSF side by side
+- [Metrics](metrics.md#pushed-over-otlp) — the OTLP metric push, and the sink drop counters
+- [Stores](stores.md#ecs-documents) — ECS documents in Elasticsearch
 - [Threat model](../concepts/threat-model.md#injection-into-logs-alerts-and-metrics)

@@ -1,0 +1,38 @@
+# The attacker-facing Service: the honeypot ports and nothing else. Management, metrics and
+# the dashboard are on the internal Service, so no address this one is reachable on can
+# ever reach them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hackerpot.fullname" . }}
+  labels:
+    {{- include "hackerpot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: honeypot
+  {{- with .Values.service.public.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.public.type }}
+  {{- if and (has .Values.service.public.type (list "LoadBalancer" "NodePort")) .Values.service.public.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ .Values.service.public.externalTrafficPolicy }}
+  {{- end }}
+  {{- if and (eq .Values.service.public.type "LoadBalancer") .Values.service.public.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.service.public.loadBalancerSourceRanges | nindent 4 }}
+  {{- end }}
+  selector:
+    {{- include "hackerpot.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.honeypot.http.servicePort }}
+      targetPort: http
+      protocol: TCP
+    {{- range $name, $p := (include "hackerpot.protocols" . | fromYaml) }}
+    {{- if $p.enabled }}
+    - name: {{ $name }}
+      port: {{ $p.servicePort | int }}
+      targetPort: {{ $name }}
+      protocol: TCP
+    {{- end }}
+    {{- end }}

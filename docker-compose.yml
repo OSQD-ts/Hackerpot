@@ -51,6 +51,13 @@ services:
       MANAGEMENT_API_KEYS: "${HACKERPOT_MANAGEMENT_API_KEY:-}"
       MANAGEMENT_HOST: "0.0.0.0"
       MANAGEMENT_PORT: "9500"
+      # Bound beyond loopback without TLS, the service warns at startup. On this private
+      # network that is a known trade; to encrypt the link anyway, mount certificates and set
+      # these (and DASHBOARD_MANAGEMENT_URL=https://…, DASHBOARD_MANAGEMENT_CA below):
+      # MANAGEMENT_TLS_CERT: "/run/secrets/management.pem"
+      # MANAGEMENT_TLS_KEY: "/run/secrets/management.key"
+      # MANAGEMENT_TLS_CA: "/run/secrets/clients-ca.pem"
+      # MANAGEMENT_CLIENT_AUTH: "require"
     volumes:
       - hitlog:/data
       # Your own settings, replacing the default config baked into the image.
@@ -104,6 +111,11 @@ services:
       DASHBOARD_MANAGEMENT_API_KEY: "${HACKERPOT_MANAGEMENT_API_KEY:?set HACKERPOT_MANAGEMENT_API_KEY to the honeypot's management key}"
       DASHBOARD_USERNAME: "${DASHBOARD_USERNAME:-ops}"
       DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD; the dashboard shows captured attacker data}"
+      # With the management API on TLS above: its CA, and a client certificate when it
+      # requires one.
+      # DASHBOARD_MANAGEMENT_CA: "/run/secrets/management-ca.pem"
+      # DASHBOARD_MANAGEMENT_CERT: "/run/secrets/dashboard.pem"
+      # DASHBOARD_MANAGEMENT_CERT_KEY: "/run/secrets/dashboard.key"
     # Nothing to attack here that the honeypot does not already hold, but the same outer
     # boundary costs nothing.
     cap_drop: [ALL]

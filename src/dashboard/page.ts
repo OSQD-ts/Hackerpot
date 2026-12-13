@@ -132,6 +132,10 @@ code, .mono { font-family: var(--mono); }
 a.linkbtn { color: var(--oq-text); text-decoration: none; }
 /* A hairline between "somewhere else" and "do something here". */
 .head-actions { display: flex; gap: 6px; align-items: center; }
+/* The signed-in person and their role, beside the actions. The name ellipsises: an email
+   address can be longer than the header has room for. */
+.who { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--text-2); min-width: 0; }
+.who-name { font-weight: 600; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .links:not([hidden]) + .head-actions { padding-left: 12px; border-left: 1px solid var(--border); }
 
 /* Status, not a control: a filled pill with no border, so it never reads as pressable. */
@@ -590,6 +594,9 @@ table.feed td:nth-child(3) { min-width: 240px; }
 .req-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
 .req-sub .ip { color: var(--text-2); }
 .req-sub .actor { color: var(--violet-text); font-weight: 600; }
+.req-sub .sensor { color: var(--text-2); font-weight: 600; }
+.fleet-table .fleet-name { text-align: left; font-weight: 600; }
+.drift-list { margin: 0 0 12px; padding-left: 18px; color: var(--warn-text); }
 #tester textarea { display: block; width: 100%; margin-top: 8px; resize: vertical; min-height: 84px; font: 12px/1.5 var(--mono); color: var(--text);
   background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--oq-radius-md); padding: 8px 10px; }
 #tester textarea:focus { border-color: var(--link); }
@@ -694,6 +701,7 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
     <div id="status" class="status idle" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">loading</span></div>
     <div class="grow"></div>
     <nav class="links" id="hp-links" aria-label="Links" hidden></nav>
+    <div class="who" id="hp-who" hidden><span class="who-name" id="hp-who-name"></span><span class="oq-badge oq-neutral" id="hp-who-role"></span><button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="hp-signout" type="button" hidden>Sign out</button></div>
     <div class="head-actions">
       <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="refresh" type="button">Refresh</button>
       <select id="theme" class="oq-select oq-sm" aria-label="Colour theme">
@@ -717,6 +725,7 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
     <button class="oq-tab" type="button" role="tab" id="tab-sessions" aria-controls="pane-sessions" aria-selected="false" tabindex="-1">Sessions<span class="tab-badge oq-badge oq-neutral" id="tc-sessions">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-actors" aria-controls="pane-actors" aria-selected="false" tabindex="-1">Actors<span class="tab-badge oq-badge oq-neutral" id="tc-actors">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-intel" aria-controls="pane-intel" aria-selected="false" tabindex="-1">Threat intel<span class="tab-badge oq-badge oq-neutral" id="tc-ioc">0</span></button>
+    <button class="oq-tab" type="button" role="tab" id="tab-fleet" aria-controls="pane-fleet" aria-selected="false" tabindex="-1">Fleet<span class="tab-badge oq-badge oq-neutral" id="tc-fleet">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-policy" aria-controls="pane-policy" aria-selected="false" tabindex="-1">Policy</button>
     <button class="oq-tab" type="button" role="tab" id="tab-reference" aria-controls="pane-reference" aria-selected="false" tabindex="-1">Reference</button>
   </div>
@@ -737,6 +746,7 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
     <button id="stream-notice-reload" type="button" class="sm oq-btn oq-btn--outline oq-neutral oq-sm">Reload</button>
     <button id="stream-notice-dismiss" type="button" class="sm oq-btn oq-btn--outline oq-neutral oq-sm">Dismiss</button>
   </div>
+  <div id="fleet-notice" class="banner warn" role="status" data-needs="fleet" hidden><span id="fleet-notice-text" class="grow"></span></div>
   <div id="banner" class="banner err" role="alert" hidden><strong id="banner-title"></strong><ul id="banner-list"></ul></div>
 
   <section role="tabpanel" id="pane-overview" aria-labelledby="tab-overview">
@@ -835,6 +845,7 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
           <option value="detector">Detector</option>
           <option value="outcome">Outcome</option>
           <option value="path">Path</option>
+          <option value="sensor" data-needs="fleet">Sensor</option>
         </select>
         <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="feed-roll" type="button" aria-pressed="false" hidden>Roll up all</button>
       </div>
@@ -1004,6 +1015,15 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
       <h2 class="feed-head"><span id="actors-title">Actors</span><span class="hint" id="actors-count"></span></h2>
       <p class="panel-note">Incidents grouped by <b>actor fingerprint</b> (header order and User-Agent family) instead of by IP, so one attacker rotating through addresses collapses into a single actor. Sorted by how many IPs each used.</p>
       <div id="actors-list" class="list-body"><div class="empty">Loading actors.</div></div>
+    </section>
+  </section>
+
+  <section role="tabpanel" id="pane-fleet" aria-labelledby="tab-fleet" hidden>
+    <section class="feed-panel list-panel oq-card" aria-labelledby="fleet-title">
+      <h2 class="feed-head"><span id="fleet-title">Fleet</span><span class="hint" id="fleet-count"></span></h2>
+      <p class="panel-note">Every sensor this dashboard reads: whether it is answering, what version it runs, and a hash of its configuration with every secret left out. Sensors in one site, or sharing a tag, are expected to run the same configuration; where they do not, it is flagged as drift. This screen reads each sensor's <b>/sensor</b> route and changes nothing on any of them.</p>
+      <div id="fleet-drift" aria-live="polite"></div>
+      <div id="fleet-list" class="list-body"><div class="empty">Loading sensors.</div></div>
     </section>
   </section>
 

@@ -38,6 +38,7 @@ one Redis store so one address has one score.
 | [The client IP](client-ip.md) | Behind a proxy, getting the address right is the highest-consequence setting there is. |
 | [Service tokens](service-tokens.md) | Your uptime monitor looks exactly like what the detectors look for. |
 | [Docker](docker.md) | The image, the compose stack, and the dashboard profile. |
+| [Kubernetes](kubernetes.md) | The Helm chart and plain manifests: probes, separated Services, a NetworkPolicy. |
 
 ## Related
 

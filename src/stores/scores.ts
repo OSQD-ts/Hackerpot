@@ -44,12 +44,27 @@ export function usableScore(value: unknown): number {
   return Number.isFinite(score) && score > 0 ? score : 0;
 }
 
+export interface ScoreLedgerOptions {
+  /**
+   * Remember when each entry was last updated, so `pruneOlderThan` can drop the ones past a
+   * retention age. Off by default: it costs a second map entry per tracked address.
+   */
+  trackAge?: boolean;
+  /** Where "now" comes from when ages are tracked. Default `Date.now`. */
+  now?: () => number;
+}
+
 export class ScoreLedger {
   private readonly scores = new Map<string, number>();
   private readonly maxEntries: number;
+  /** Last update per address, in the same least-recently-updated order. Only when ages are tracked. */
+  private readonly updated: Map<string, number> | undefined;
+  private readonly now: () => number;
 
-  constructor(maxEntries = 100_000) {
+  constructor(maxEntries = 100_000, options: ScoreLedgerOptions = {}) {
     this.maxEntries = Math.max(1, maxEntries);
+    this.updated = options.trackAge ? new Map() : undefined;
+    this.now = options.now ?? Date.now;
   }
 
   /** Adds `points` to `ip`'s running total and returns the new total. */
@@ -60,7 +75,34 @@ export class ScoreLedger {
     this.scores.delete(ip);
     if (this.scores.size >= this.maxEntries) this.evict();
     this.scores.set(ip, total);
+    if (this.updated) {
+      this.updated.delete(ip);
+      this.updated.set(ip, this.now());
+    }
     return total;
+  }
+
+  /** Forgets one address entirely. True when it was tracked. For erasure requests. */
+  delete(ip: string): boolean {
+    this.updated?.delete(ip);
+    return this.scores.delete(ip);
+  }
+
+  /**
+   * Drops every entry last updated before `cutoffMs` and returns how many went. Walks from the
+   * least-recently-updated end and stops at the first fresh entry, so a sweep costs what it
+   * removes rather than the size of the ledger. Does nothing unless ages are tracked.
+   */
+  pruneOlderThan(cutoffMs: number): number {
+    if (!this.updated) return 0;
+    let removed = 0;
+    for (const [ip, at] of this.updated) {
+      if (at >= cutoffMs) break;
+      this.updated.delete(ip);
+      this.scores.delete(ip);
+      removed += 1;
+    }
+    return removed;
   }
 
   get(ip: string): number {
@@ -88,6 +130,7 @@ export class ScoreLedger {
     for (const ip of this.scores.keys()) {
       if (this.scores.size <= target) break;
       this.scores.delete(ip);
+      this.updated?.delete(ip);
     }
   }
 }

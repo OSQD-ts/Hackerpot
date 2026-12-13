@@ -1,6 +1,7 @@
 import { classOf, RESPONSE_CLASSES } from "./analysis.js";
 import { app } from "./app.js";
 import { asApiError, getJson } from "./api.js";
+import { BOOT, SECTIONS } from "./boot.js";
 import { detectorBadges, responseBadge } from "./badges.js";
 import { rankedBars } from "./charts.js";
 import { buildDetail } from "./detail.js";
@@ -201,6 +202,7 @@ function groupKey(group: FeedGroup): (incident: Incident) => string {
   if (group === "detector") return (incident) => incident.detections[0]?.detector ?? "no detector";
   if (group === "outcome") return (incident) => classOf(incident.respondedWith);
   if (group === "path") return (incident) => incident.path;
+  if (group === "sensor") return (incident) => incident.sensor?.id ?? "no sensor";
   return () => "";
 }
 
@@ -212,6 +214,7 @@ function groupQuery(group: FeedGroup, value: string): string | undefined {
   if (group === "outcome") return `outcome:${quoted}`;
   if (group === "path") return `path:${quoted}`;
   if (group === "actor") return `actor:${quoted}`;
+  if (group === "sensor" && value !== "no sensor") return `sensor:${quoted}`;
   return undefined;
 }
 
@@ -282,6 +285,13 @@ function buildRow(incident: Incident, flash: boolean): HTMLTableRowElement {
   line.setAttribute("aria-label", `${incident.method} ${incident.path}, answered with ${incident.respondedWith}. Evidence.`);
   line.append(el("span", "method", incident.method), path);
   const sub = el("div", "req-sub");
+  // Which sensor caught it, first: on a fleet dashboard that is the column a reader scans for. On
+  // a dashboard reading one process every row would carry the same name, so it is left off.
+  if (incident.sensor !== undefined && SECTIONS.fleet === true) {
+    const sensor = el("span", "sensor", incident.sensor.id);
+    sensor.title = incident.sensor.site === undefined ? `sensor ${incident.sensor.id}` : `sensor ${incident.sensor.id}, site ${incident.sensor.site}`;
+    sub.append(sensor, " · ");
+  }
   if (incident.actor !== undefined) sub.append(el("span", "actor", incident.actor.name), " · ");
   sub.append(el("span", "ip", incident.ip));
   const agent = headerValue(incident, "user-agent");
@@ -640,6 +650,10 @@ function initSavedFilters(input: HTMLInputElement): void {
       name.select();
       return;
     }
+
+    // A viewer reads; saved filters are shared with everybody who opens the dashboard, so the
+    // server refuses a viewer's write and the buttons are not offered.
+    if (BOOT.viewer?.role === "viewer") return;
 
     const save = el("button", null, "Save");
     save.type = "button";

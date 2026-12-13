@@ -69,6 +69,17 @@ describe("set-version", () => {
     expect(readFileSync(join(root, "src", "version.ts"), "utf8")).toContain('export const VERSION = "1.2.3-rc.1";');
   });
 
+  it("keeps the Helm chart and the plain manifests on the released image when they exist", () => {
+    const root = repo();
+    mkdirSync(join(root, "deploy", "helm", "hackerpot"), { recursive: true });
+    mkdirSync(join(root, "deploy", "kubernetes"), { recursive: true });
+    writeFileSync(join(root, "deploy", "helm", "hackerpot", "Chart.yaml"), 'apiVersion: v2\nname: hackerpot\nversion: 0.1.0\nappVersion: "0.1.0"\n');
+    writeFileSync(join(root, "deploy", "kubernetes", "hackerpot.yaml"), '    app.kubernetes.io/version: "0.1.0"\n          image: ghcr.io/osqd-ts/hackerpot:0.1.0\n');
+    setVersion(root, "1.2.3");
+    expect(readFileSync(join(root, "deploy", "helm", "hackerpot", "Chart.yaml"), "utf8")).toBe('apiVersion: v2\nname: hackerpot\nversion: 1.2.3\nappVersion: "1.2.3"\n');
+    expect(readFileSync(join(root, "deploy", "kubernetes", "hackerpot.yaml"), "utf8")).toBe('    app.kubernetes.io/version: "1.2.3"\n          image: ghcr.io/osqd-ts/hackerpot:1.2.3\n');
+  });
+
   it("refuses a version that is not semver", () => {
     expect(() => setVersion(repo(), "v1.2")).toThrow(/not a semver version/);
   });

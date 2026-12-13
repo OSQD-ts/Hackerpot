@@ -1,0 +1,38 @@
+{{- if or .Values.metrics.enabled .Values.management.enabled .Values.dashboard.enabled }}
+# The operator Service: ClusterIP only, never a LoadBalancer. Everything on it shows
+# captured attacker data or how detection behaves; the NetworkPolicy narrows it further.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hackerpot.fullname" . }}-internal
+  labels:
+    {{- include "hackerpot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+  {{- with .Values.service.internal.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "hackerpot.selectorLabels" . | nindent 4 }}
+  ports:
+    {{- if .Values.metrics.enabled }}
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}
+    {{- if .Values.management.enabled }}
+    - name: management
+      port: {{ .Values.management.port }}
+      targetPort: management
+      protocol: TCP
+    {{- end }}
+    {{- if .Values.dashboard.enabled }}
+    - name: dashboard
+      port: {{ .Values.dashboard.port }}
+      targetPort: dashboard
+      protocol: TCP
+    {{- end }}
+{{- end }}

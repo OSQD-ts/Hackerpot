@@ -49,8 +49,26 @@ every transitive dependency a shell in the build.
 image is created root-owned, and the container, running as uid 1000, could not write to it: every hit-log
 write failed while the startup banner still reported the file store as working.
 
-It shuts down gracefully on `SIGTERM`. Its `HEALTHCHECK` is a plain TCP connect, deliberately **not** an
-HTTP request, so the probe never registers as a honeypot hit or trips `scanner-signature`.
+It shuts down gracefully on `SIGTERM`, answering `/ready` with `503` from the first moment so traffic
+drains before the listeners close.
+
+### The health check
+
+The image's `HEALTHCHECK` is [`hackerpot healthcheck`](../testing/cli.md#healthcheck), run by Node: the
+image has no curl and needs none. It reads the same config the service does and probes the most
+informative thing that config offers:
+
+| Enabled | Probe | Unhealthy when |
+| --- | --- | --- |
+| `[management]` | `GET /ready` on the management API | a listener is not bound, the store does not answer, or shutdown has started |
+| `[metrics]` (and no management API) | `GET /ready` on the metrics listener | the same |
+| neither | a TCP connect to the honeypot port | the port is not accepting connections |
+
+It never sends an HTTP request to the honeypot listener itself, so the probe never registers as a hit or
+trips `scanner-signature`. In the compose stack, where the management API is on whenever the dashboard
+key is set, a Redis outage therefore shows as `unhealthy`. That is readiness, not a reason to restart:
+Docker does not restart an unhealthy container, and the [Kubernetes chart](kubernetes.md) uses `/health`
+for liveness and `/ready` for readiness so the two are never confused.
 
 ```bash
 docker build -t hackerpot .
@@ -152,12 +170,60 @@ Why it is shaped this way:
   password.
 - It gets the same containment, with a TCP health check of its own.
 
+### Encrypting the management link
+
+The management API listens on `0.0.0.0` inside the honeypot container without TLS, reachable only from
+the compose network, so the service logs a warning at startup saying it is bound beyond loopback in the
+clear. That is the trade the compose file makes on a private network. To encrypt the link anyway, mount
+the certificates and uncomment the TLS variables both services carry in `docker-compose.yml`:
+`MANAGEMENT_TLS_CERT`, `MANAGEMENT_TLS_KEY` and, for client certificates, `MANAGEMENT_TLS_CA` and
+`MANAGEMENT_CLIENT_AUTH` on the honeypot; `DASHBOARD_MANAGEMENT_URL=https://honeypot:9500`,
+`DASHBOARD_MANAGEMENT_CA`, `DASHBOARD_MANAGEMENT_CERT` and `DASHBOARD_MANAGEMENT_CERT_KEY` on the
+dashboard. The honeypot's certificate must carry the name `honeypot`. Send `docker compose kill -s HUP
+honeypot` after a rotation; the certificates are re-read without restarting. See
+[the management API](../operations/management-api.md#tls-and-client-certificates).
+
 To run the dashboard inside the honeypot process instead, reading the engine directly with no management
 API, set `[dashboard] enabled = true` (or `DASHBOARD_ENABLED=true`) and publish `9501`. See
 [the dashboard](../operations/dashboard.md).
 
+## Verifying a release
+
+Every image pushed to GHCR (the release tags and `edge`) is signed by digest with
+[cosign](https://docs.sigstore.dev/) keyless signing from the workflow that built it, carries a
+CycloneDX SBOM attestation signed the same way, and has BuildKit's SPDX SBOM and full SLSA provenance
+attached to the image index. The npm package is published with npm provenance, and each GitHub release
+has the package's CycloneDX SBOM attached as `hackerpot-<version>.cdx.json`.
+
+Check that an image was built by this repository's workflows before you run it, and pin the digest you
+checked:
+
+```bash
+IMAGE=ghcr.io/osqd-ts/hackerpot:0.4.1
+cosign verify "$IMAGE" \
+  --certificate-identity-regexp '^https://github\.com/OSQD-ts/Hackerpot/\.github/workflows/(publish|docker)\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# The SBOM attestation, decoded:
+cosign verify-attestation "$IMAGE" --type cyclonedx \
+  --certificate-identity-regexp '^https://github\.com/OSQD-ts/Hackerpot/\.github/workflows/(publish|docker)\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  | jq -r '.payload | @base64d | fromjson | .predicate.components | length'
+
+# BuildKit's own SBOM and provenance:
+docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance }}'
+```
+
+A release is signed by `publish.yml` and `edge` by `docker.yml`; narrow the regular expression to the
+one you expect. For the npm package, in a project that installed it:
+
+```bash
+npm audit signatures     # registry signatures, and provenance for @osqd/hackerpot
+```
+
 ## Related
 
 - [Running it standalone](../start/standalone.md) — the service the image runs
+- [Kubernetes](kubernetes.md) — the Helm chart and plain manifests, with probes on `/health` and `/ready`
 - [Environment variables](../reference/environment.md) — everything the compose file sets
 - [Stores](../operations/stores.md#redisstore) — Redis retention in detail

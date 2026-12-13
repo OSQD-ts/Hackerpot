@@ -47,6 +47,11 @@ WebSocket and webhooks push, and `onHit` receives.
   //   "rawPath"           the target as sent, when it differs from path ("//.env", "/%2eenv")
   //   "shadowDetections"  findings from shadowed detectors, which added no score
   //   "downgradedFrom"    "block", when the proof guard refused a block
+  //   "sensor"            { "id": "web-1", "site": "eu-west", "tags": ["edge"] }: the sensor that
+  //                       recorded it, set by the process from [sensor], never from the request.
+  //                       The standalone service always stamps it (the id defaults to the
+  //                       hostname); the library only when `sensor` is passed. `site` and `tags`
+  //                       appear only when configured. See operations/fleet.md
 }
 ```
 
@@ -120,6 +125,19 @@ protocol, and captures ride in `path`, `body` and `headers`:
 198.51.100.23
 ```
 
+### Intel exports
+
+`GET /misp/event.json` answers `{ "Event": { … } }`: a MISP event whose `Attribute` array holds one
+`ip-src` per source address. The TAXII routes answer TAXII 2.1 resources and envelopes
+(`{ "more": false, "next": "…", "objects": [ … ] }`) of STIX 2.1 objects. Both are standard formats,
+described field by field in [intel export](../operations/intel-export.md). The STIX and MISP text
+fields are built from detector ids, counts and timestamps only; no request content is exported.
+
+```json
+{ "Event": { "uuid": "…", "info": "HackerPot sensor edge-1: source addresses observed attacking it", "Tag": [ { "name": "tlp:amber" } ],
+  "Attribute": [ { "type": "ip-src", "value": "203.0.113.11", "to_ids": true, "comment": "first seen …, last seen …; 5 incidents, score 40, certainty strong", "Tag": [ { "name": "hackerpot:detector=\"decoy-path\"" } ] } ] } }
+```
+
 ### `GET /sessions`, `GET /sessions/:ip`
 
 ```json
@@ -149,10 +167,75 @@ protocol, and captures ride in `path`, `body` and `headers`:
 
 `/actors` answers `{ "actors": [...] }`, most addresses first.
 
+### `GET /oplog`
+
+```json
+{ "entries": [ { "seq": 42, "ts": "…", "actor": "signal", "action": "config.reload", "target": "/etc/hackerpot/hackerpot.toml", "detail": { "applied": ["policy"] }, "outcome": "ok", "prev": "…", "hash": "…" } ] }
+```
+
+Newest first. Each entry is one line of the [operator log](../operations/operator-log.md), where
+every field is described. `actor`, `target` and `detail` can quote a client (a refused call
+records the route it asked for).
+
+### `GET /health`, `GET /ready`
+
+```json
+{ "status": "ok" }
+{ "status": "ready", "checks": [{ "name": "config", "ok": true }, { "name": "listener:http", "ok": true }, { "name": "store", "ok": true }, { "name": "shutdown", "ok": true }] }
+```
+
+`/ready` answers `200` when every check passes and `503` otherwise, with the same body. Check names
+are the only detail it gives: see [readiness](../operations/management-api.md#readiness). The metrics
+listener serves both with the same shapes.
+
+### `GET /privacy/subjects/:ip`, `DELETE /privacy/subjects/:ip`
+
+```json
+{ "subject": "ph:K3FQ7ZRN2XWDPA4M", "pseudonymized": true, "exportedAt": "…",
+  "stores": [{ "store": "file", "hits": [{ "…": "incidents as above" }], "truncated": false }] }
+```
+
+```json
+{ "subject": "ph:K3FQ7ZRN2XWDPA4M", "pseudonymized": true, "erasedAt": "…",
+  "stores": [{ "store": "file", "removed": 14, "scores": 2, "files": 3 }, { "store": "redis", "removed": 9, "scores": 1 }],
+  "memory": { "activity": 1, "fingerprints": 1, "audit": 0, "refusals": 0, "verdicts": 1 },
+  "errors": [] }
+```
+
+`subject` is the token with pseudonymisation on, otherwise the address. An erasure with a non-empty
+`errors` answers `207`. See [privacy](../operations/privacy.md#access-and-erasure-requests).
+
+### `GET /sensor`
+
+```jsonc
+{
+  "sensor": {
+    "id": "web-1",
+    "site": "eu-west",                    // absent when not configured
+    "tags": ["edge"],
+    "version": "0.4.1",                   // the package this sensor runs
+    "node": "v22.11.0",
+    "startedAt": "2026-09-15T08:00:00.000Z",
+    "uptimeSeconds": 7200,
+    "configHash": "9f2c…",                // SHA-256, hex; "" from a bare ManagementServer with no config
+    "listeners": [{ "name": "server", "address": "0.0.0.0:4004", "protocol": "http" }, { "name": "ssh", "address": "0.0.0.0:2222", "protocol": "ssh" }],
+    "protocols": ["http", "ssh"],
+    "stores": ["redis"],
+    "counters": { "hits": 1284, "downgrades": 3, "drops": 0 },
+    "lastReload": { "at": "…", "outcome": "applied", "applied": ["policy"], "requiresRestart": [] }  // absent before the first SIGHUP
+  }
+}
+```
+
+`outcome` is `applied`, `unchanged` or `failed` (with `error`). `drops` counts syslog messages, webhook
+deliveries and live-feed frames dropped rather than queued, together.
+
 ### Errors
 
 ```json
 { "error": "unauthorized" }                    // 401, with WWW-Authenticate: Bearer
+{ "error": "this key has expired" }            // 401
+{ "error": "this key does not have the stats:read scope" } // 403
 { "error": "too many failed authentications" } // 429
 { "error": "not found" }                       // 404
 ```
@@ -194,6 +277,39 @@ counted and not sent. The dashboard's JSON endpoints (`/api/bootstrap`, `/api/in
 `/api/sessions`, `/api/actors`, `/api/ioc`, `/api/metrics`) answer in the management API's shapes, with
 redaction and masking applied. See [the dashboard](../operations/dashboard.md).
 
+`/api/bootstrap` also carries `controls`, the controls this viewer's role may use, and, when the
+authentication names somebody, `viewer`:
+
+```json
+{ "viewer": { "name": "akadmin", "role": "analyst", "signOut": "/auth/logout", "csrf": "…" } }
+```
+
+`signOut` and `csrf` are present for a single sign-on session only.
+
+## Dashboard access events
+
+What `onAccess` receives (`DashboardAccessEvent`), and what the service logs as a `dashboard-access`
+line with the identity flattened (`identity`, `role`, `via`) and the event's kind as `event`:
+
+```json
+{
+  "kind": "denied",
+  "at": "2026-12-01T12:00:00.000Z",
+  "address": "10.0.0.5",
+  "identity": { "name": "jo", "role": "viewer", "via": "oidc" },
+  "control": "editPolicy",
+  "reason": "the viewer role does not include it"
+}
+```
+
+| Field | |
+| --- | --- |
+| `kind` | `login` and `logout` (single sign-on sessions), `login-failed` (a refused sign-in: a token that failed a check, groups mapping to no role, a wrong password, identity headers from an untrusted peer), `denied` (a control the role does not include) |
+| `address` | the socket peer |
+| `identity` | `{ name, role, via }` when the dashboard could tell who; `via` is `none`, `basic`, `token`, `authorize`, `oidc` or `forward-auth` |
+| `reason` | for `login-failed` and `denied`, a sentence |
+| `control` | for `denied`: `testRequest`, `previewPolicy`, `editPolicy` or `savedFilters` |
+
 ## Webhook payloads
 
 With `format = "hackerpot"`:
@@ -209,6 +325,12 @@ With `format = "hackerpot"`:
 ```json
 { "type": "suppressed", "count": 12, "windowSeconds": 60 }
 ```
+
+```json
+{ "type": "oplog", "entry": { "seq": 42, "ts": "…", "actor": "signal", "action": "config.reload", "outcome": "ok", "prev": "…", "hash": "…" } }
+```
+
+The last only to webhooks with `oplog = true`; see [the operator log](../operations/operator-log.md).
 
 Headers on every delivery with a `secret`: `X-Hackerpot-Signature`, `X-Hackerpot-Signature-V2`,
 `X-Hackerpot-Timestamp`. The incident is redacted unless `redact = false`, and has no `body` with
@@ -245,11 +367,24 @@ suppress-embeds flag). See [alert sinks](../operations/alert-sinks.md).
 One JSON object per line on stdout (with `[logging] format = "json"`). A hit:
 
 ```json
-{"ts":"2026-09-15T10:00:00.000Z","kind":"hit","id":"…","ip":"203.0.113.7","method":"GET","path":"/.env","score":10,"totalScore":10,"respondedWith":"decoy-content","detectors":["decoy-path"],"reasons":["Exposed .env file probe"]}
+{"ts":"2026-09-15T10:00:00.000Z","kind":"hit","id":"…","ip":"203.0.113.7","method":"GET","path":"/.env","score":10,"totalScore":10,"respondedWith":"decoy-content","detectors":["decoy-path"],"reasons":["Exposed .env file probe"],"sensor":"web-1","site":"eu-west"}
 ```
 
-`headers` and `body` are added with `include_headers` and `include_body`. Every other kind is listed in
-[operations](../operations/index.md#the-service-log).
+`sensor` and `site` are added after the request fields when the hit is stamped, which in the
+standalone service is always. `headers` and `body` are added with `include_headers` and `include_body`. Every other kind is listed in
+[operations](../operations/index.md#the-service-log). With `format = "ecs"` each line is an ECS
+document instead; see [field mappings](field-mappings.md#the-ecs-log-format). Two kinds carry data governance:
+
+```json
+{"ts":"…","kind":"retention","store":"redis","removedHits":412,"removedScores":0,"cutoff":"2026-11-13T09:00:00.000Z"}
+{"ts":"…","kind":"privacy","action":"erase","subject":"ph:K3FQ7ZRN2XWDPA4M","pseudonymized":true,"by":"dpo","records":14,"errors":[]}
+```
+
+## SIEM formats
+
+The CEF, LEEF, ECS and OCSF renderings an incident takes on its way to a SIEM are mapped side by side
+in [field mappings](field-mappings.md). Every one of them carries attacker-written text, escaped for
+its own format and clipped per field.
 
 ## `hackerpot explain --json`
 
@@ -271,4 +406,5 @@ One JSON object per line on stdout (with `[logging] format = "json"`). A hit:
 ## Related
 
 - [How it works](../concepts/how-it-works.md#what-a-hit-records) — what each incident field means
+- [Field mappings](field-mappings.md) — the same incident as CEF, LEEF, ECS and OCSF
 - [Management API](../operations/management-api.md) · [Webhooks](../operations/webhooks.md)

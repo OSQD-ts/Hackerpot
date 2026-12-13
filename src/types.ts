@@ -9,6 +9,7 @@ import type { ActorLabels, LabelledActor } from "./labels.js";
 import type { MarkerCookie } from "./marker.js";
 import type { ResponseAction } from "./actions/types.js";
 import type { ResponsePolicy } from "./policy/types.js";
+import type { SensorStamp } from "./sensor.js";
 
 export interface HoneypotHit {
   id: string;
@@ -46,6 +47,11 @@ export interface HoneypotHit {
   reason?: string | undefined;
   /** `"block"` when the policy chose a block that a proof requirement refused. See `EvaluateOptions.blockRequiresProof`. */
   downgradedFrom?: string | undefined;
+  /**
+   * Which sensor recorded this hit, when one is configured. Set by the process — the engine or a
+   * protocol listener — and never from anything in the request. See `SensorStamp`.
+   */
+  sensor?: SensorStamp | undefined;
 }
 
 /**
@@ -67,6 +73,10 @@ export interface HitQuery {
   fingerprint?: string;
   /** Only hits at or after this epoch-ms timestamp. */
   sinceMs?: number;
+  /** Only hits stamped with this sensor id. A hit with no stamp matches no sensor. */
+  sensor?: string;
+  /** Only hits stamped with this site. */
+  site?: string;
   /** At most this many hits — the **most recent** ones. */
   limit?: number;
 }
@@ -95,6 +105,48 @@ export interface HitStore {
    * `list()`: they summarize the whole corpus, so there is nothing to push down.
    */
   query?(query: HitQuery): HoneypotHit[] | Promise<HoneypotHit[]>;
+  /**
+   * Optional, cheap reachability check for the readiness probe (`GET /ready`): resolves
+   * true when the backend answers. False or a rejection means unreachable. A store local
+   * to the process (memory, file) omits it and counts as always ready. The probe caches
+   * the answer for a few seconds, so this is never called at the request rate.
+   */
+  ping?(): boolean | Promise<boolean>;
+  /**
+   * Optional: every retained record whose source is `ip`, for a data-subject access request.
+   * Takes the address as stored: a store wrapped by `PseudonymizingStore` is handed the token,
+   * so a backend never needs to know whether pseudonymisation is on. Off the request path.
+   */
+  exportSubject?(ip: string): SubjectExport[] | Promise<SubjectExport[]>;
+  /**
+   * Optional: removes every retained record and score whose source is `ip`, for an erasure
+   * request, and says what it removed. Same addressing as `exportSubject`. Off the request path.
+   */
+  eraseSubject?(ip: string): SubjectErasure[] | Promise<SubjectErasure[]>;
+}
+
+/** What one store holds about one source address. */
+export interface SubjectExport {
+  /** Which backend answered: `memory`, `file`, `redis`, `elastic`. */
+  store: string;
+  /** The records, oldest first. */
+  hits: HoneypotHit[];
+  /** True when the store holds more than it returned (each backend caps an export). */
+  truncated: boolean;
+}
+
+/** What one store removed for one source address. */
+export interface SubjectErasure {
+  /** Which backend answered: `memory`, `file`, `redis`, `elastic`. */
+  store: string;
+  /** Hit records removed. */
+  removed: number;
+  /** Per-IP score entries removed (0 or 1 per store, plus any checkpoint). */
+  scores: number;
+  /** Files rewritten, for the file store: the live segment and every archive holding a match. */
+  files?: number;
+  /** Failures, each one sentence. An erasure that partly failed says so rather than claiming success. */
+  errors?: string[];
 }
 
 /**
@@ -263,6 +315,11 @@ export interface HoneypotConfig {
    * behaviour testable without sleeping.
    */
   clock?: Clock;
+  /**
+   * The identity stamped on every hit this engine records, for telling sensors apart when several
+   * feed one place. Absent by default, and then hits carry no `sensor` field. See `SensorStamp`.
+   */
+  sensor?: SensorStamp;
 }
 
 /** A request a shadowed detector fired on. See `HoneypotConfig.shadowDetectors`. */
