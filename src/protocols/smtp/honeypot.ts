@@ -1,4 +1,5 @@
 import net from "node:net";
+import { traceSession } from "../session-trace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
@@ -137,6 +138,7 @@ export class SmtpHoneypot {
     // its handler first; this is the same fix.
     socket.on("error", () => undefined);
     this.sockets.add(socket);
+    traceSession(this.opts.tracer, "smtp", socket.remoteAddress ?? "unknown", socket, socket);
     socket.once("close", () => this.sockets.delete(socket));
 
     const ip = socket.remoteAddress ?? "unknown";

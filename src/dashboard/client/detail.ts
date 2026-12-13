@@ -11,6 +11,7 @@ import { state } from "./store.js";
 import { canPreviewPolicy, draftRuleFor } from "./policy.js";
 import { copyText, download } from "./transfer.js";
 import type { Detection, Incident } from "./types.js";
+import { buildTriagePanel, triageOn } from "./triage.js";
 
 /**
  * One incident, explained: why each detector fired, what the response did and why, what
@@ -55,6 +56,8 @@ function details(summary: string, content: Node): HTMLDetailsElement {
 
 export function buildDetail(incident: Incident): HTMLElement {
   const root = el("div", "detail-inner");
+  // First, because it is what an analyst came to the row to change.
+  if (triageOn()) root.append(buildTriagePanel(incident));
 
   if (incident.fingerprint !== undefined || incident.enrichment !== undefined) {
     const actor = el("div", "actor");
@@ -83,6 +86,35 @@ export function buildDetail(incident: Incident): HTMLElement {
     responseCard.append(line("Downgraded", [`from ${incident.downgradedFrom}: the policy chose it, and a proof requirement refused it.`]));
   }
   const rightCards: Node[] = [responseCard];
+
+  if (incident.honeytoken !== undefined) {
+    const token = incident.honeytoken;
+    const card = el("div", "ex-card");
+    const head = el("div", "ex-head");
+    head.append(plainBadge("honeytoken"), el("span", "ex-reason", `${token.kind} token planted in ${token.location}`));
+    card.append(head, line("Token", [el("code", null, token.fingerprint), ` · ${token.id}`]));
+    if (token.owner !== undefined) card.append(line("Owner", [token.owner]));
+    card.append(line("Meaning", ["Proof: the token exists only where it was planted, so whoever used it read it there."]));
+    rightCards.push(card);
+  }
+
+  if (incident.reputation !== undefined) {
+    const rep = incident.reputation;
+    const card = el("div", "ex-card");
+    const head = el("div", "ex-head");
+    head.append(plainBadge("reputation"), el("span", "ex-reason", rep.verdict), el("span", "ex-score", rep.scoreBump ? `+${fmtInt(rep.scoreBump)}` : "+0"));
+    card.append(head);
+    for (const source of rep.sources) {
+      const bits = [source.verdict];
+      if (source.score !== undefined) bits.push(`confidence ${source.score}`);
+      if (source.reports !== undefined) bits.push(`${fmtInt(source.reports)} reports`);
+      if (source.classification !== undefined) bits.push(source.classification);
+      if (source.name !== undefined) bits.push(source.name);
+      card.append(line(source.provider, [bits.join(" · ")]));
+    }
+    card.append(line("Checked", [new Date(rep.checkedAt).toLocaleString(), ". A third party's opinion of the address: it adds at most a capped number of points and never proves anything on its own."]));
+    rightCards.push(card);
+  }
 
   // One request is rarely the story; the address's arc is.
   const kin = state.all.filter((other) => other.ip === incident.ip && Number.isFinite(timeOf(other)));

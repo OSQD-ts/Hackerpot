@@ -173,6 +173,142 @@ All notable changes to this project are documented here. The format follows
 - **The dashboard's Fleet screen.** Each sensor's status, version, uptime and config hash, with config drift
   flagged within a site or tag and version skew called out. Incidents name their sensor, and the search box
   takes `sensor:` and `site:`.
+- **An integration suite that runs the stores, sinks and sign-in against real servers:** `npm run
+  test:integration` drives `RedisStore`, `ElasticStore` (both schemas, under an API key holding only the
+  documented privileges), `KafkaSink` with the real `kafkajs`, the OTLP exporter, the Splunk HEC sink, syslog
+  over TLS and the dashboard's OpenID Connect sign-in against pinned Redis 7.4, Elasticsearch 8.19, Kafka 3.9
+  (KRaft), an OpenTelemetry Collector, syslog-ng and Keycloak 26. `npm run integration:up` starts them in
+  Docker. Each suite skips itself, naming its variable, when its backend is not configured.
+- **The Helm chart is installed into a kind cluster with Calico in CI (`scripts/helm-it.sh`), so the
+  NetworkPolicy is actually enforced and checked; tool versions are pinned and checksum-verified.**
+- **`.github/workflows/integration.yml` runs the backends, the chart and (nightly) every browser engine, and on
+  demand rehearses the image's SBOM, signing and attestation steps against a registry inside the job.**
+- **The Elasticsearch key's privileges are documented in docs/operations/stores.md.**
+- **Incident triage.** Incidents and per-address or per-actor cases carry a status (new, acknowledged, false
+  positive, resolved), an owner and a capped comment thread, kept in memory, an append-only file (encrypted with
+  the hit log's key when `[store.file] encrypt` is on) or Redis. Turn it on with `[triage]`.
+- **Suppressions: expiring rules by detector with an optional path glob, address or CIDR, and fingerprint.** A
+  covered incident is still recorded, scored and answered, but carries `suppressed` and `alert: false`, so the
+  notification hub, webhooks and paging sinks leave it out and the dashboard hides it by default.
+- **Management routes `/triage`, `/triage/bulk`, `/incidents/:id/triage`, `/cases/:case/triage`, their
+  `/comments`, and `/suppressions`, with a new `triage:write` scope.** Suppression writes need `admin`. Every
+  change goes to the operator log.
+- **Dashboard `triage` and `suppress` controls (analyst and admin; admin only):** status chips, owner and Assign
+  to me, a comment thread, status and owner filters, bulk acknowledge, a Suppressions screen, and a
+  noisy-detectors table on Statistics.
+- **Metrics `hackerpot_triage_total{detector,status}`, `hackerpot_triage_open`,
+  `hackerpot_triage_suppressed_total` and `hackerpot_triage_suppressions`.**
+- **Paging and ticketing sinks for PagerDuty (Events API v2), Opsgenie (Alert API), ServiceNow (Table API, basic
+  auth or OAuth client credentials) and Jira (Cloud REST v3 with ADF, Data Center REST v2 with wiki markup),
+  configured through `[pagerduty]`, `[opsgenie]`, `[servicenow]` and `[jira]`, with secrets from
+  `PAGERDUTY_ROUTING_KEY`, `OPSGENIE_API_KEY`, `SERVICENOW_PASSWORD`, `SERVICENOW_CLIENT_SECRET`,
+  `JIRA_API_TOKEN` and `JIRA_PAT`.** Off by default; only proof opens an alert unless `proof_only = false`.
+- **Paging incidents fold into groups under a stable dedup key (`group_by`; source and detector family by
+  default), so a burst opens one alert.** The key is PagerDuty's `dedup_key`, Opsgenie's `alias`, ServiceNow's
+  `correlation_id` and a Jira label; ServiceNow and Jira look for an open record before creating one. Follow-ups
+  are capped per group (`max_updates` per `update_window`).
+- **`max_per_hour` per paging sink, with one "N more suppressed" follow-up when the hour ends, counted in
+  `hackerpot_sink_dropped_total{reason="rate_capped"}`.**
+- **`resolve_after` resolves a quiet group:** PagerDuty resolves, Opsgenie closes, ServiceNow and Jira get a
+  comment and close only with `auto_close = true`.
+- **`[dashboard] public_url`; paging and ticketing alerts link to the dashboard.**
+- **Attacker text is escaped for each paging destination, and paging alerts never carry bodies or headers.**
+- **Policy versions:** every policy applied from the file (startup or SIGHUP), the dashboard or the management
+  API is recorded with id, time, author, source, reason and hash, kept in memory, a JSONL file or Redis
+  (`[policy.history]`), with a rule-level diff and rollback recorded as a new version.
+- **Four-eyes approval for policy changes (`[policy.change] require_approval`, `approvers_min`,
+  `proposal_ttl`).** The proposer can never approve their own change; rejection and expiry are recorded in the
+  operator log. Approval is refused when identities cannot be told apart, and startup says why.
+- **Shadow comparison of a pending proposal against live hits (`[policy.change] shadow`, `shadow_sample_rate`),
+  bounded and sampled off the request path, reporting counts by response, sample incidents and unproven
+  blocks.**
+- **Management API `/policy/versions`, `/policy/versions/:id`, `/policy/diff`, `/policy/proposals` (with
+  `approve`/`reject`) and `/policy/rollback/:id`, with the scopes `policy:read` and `policy:write`.**
+- **The dashboard's policy page shows history with diffs and rollback, and proposals with approve/reject and the
+  shadow report, gated by `edit_policy`.**
+- **`hackerpot policy diff <a.toml> <b.toml>` (exits 1 when the policies differ), `hackerpot policy history`,
+  `show` and `rollback`.**
+- **Secret references:** any secret-bearing key can be `file:`, `env:`, `vault:`, `aws-sm:`, `gcp-sm:` or
+  `azure-kv:` (with `literal:` to escape), resolved at startup and on SIGHUP, configured in `[secrets.*]`, with
+  no cloud SDKs. A failed lookup at startup names the key, never the value; on reload the old value is kept and
+  `secret-refresh-failed` is logged.
+- **`[secrets] refresh_seconds` re-reads references on a timer and swaps management keys, dashboard credentials,
+  the OIDC client secret, webhook secrets, the Splunk token and OTLP headers without a restart.** Each rotation
+  is recorded in the operator log as `secrets.rotate`, with key names only.
+- **`hackerpot secrets check [--json]` resolves every reference and reports which failed.**
+- **`[privacy] previous_keys`:** lookups, export and erasure find tokens made under older keys; `hackerpot
+  privacy rekey` moves them to the current key in the file store, Redis and Elasticsearch (dry run by default,
+  bounded, resumable).
+- **Helm `secretFiles` mounts existing Secrets as files for `file:` references.**
+- **Rotation runbooks in docs/operations/secrets.md.**
+- **A monitoring pack ships with the code:** eighteen Prometheus alert rules (`deploy/monitoring/prometheus`),
+  each with a `promtool` unit test and a runbook in `docs/operations/alerts.md`, and three Grafana dashboards
+  (overview, operations, fleet) that pick their data source from a variable. The Helm chart installs both on
+  request (`prometheusRule.enabled`, `grafanaDashboards.enabled`); everything is generated from one script (`npm
+  run monitoring`).
+- **Every series an alert reads exists from the first scrape:**
+  `hackerpot_build_info{version,config_hash,sensor,site}`, `hackerpot_ready`,
+  `hackerpot_readiness_check{check}`, `hackerpot_management_key_expiry_seconds{key}`,
+  `hackerpot_webhook_dropped_total{source}`, `hackerpot_store_errors_total`,
+  `hackerpot_retention_sweep_failures_total` and `hackerpot_oplog_write_errors_total`.
+- **OTLP traces without the SDK:** with `[otel] traces = true`, each evaluated request becomes a span tree
+  (detectors, policy, proof guard, action), and each protocol session, sink delivery and management request gets
+  a span, sent to `/v1/traces` through a bounded queue. Proof incidents and failed deliveries are always kept,
+  the rest at `trace_sample_ratio` (default 0.05). An attacker's `traceparent` is never adopted; only
+  `trust_traceparent_from` addresses and authenticated management requests continue a trace.
+- **`npm run load` and published performance numbers in `docs/operations/performance.md`.**
+- **A honeytoken registry:** `hackerpot tokens new aws|database|bearer|url|hostname|document --location …`
+  generates bait for your own systems and records where it was planted. A use is proof, names the token by
+  fingerprint, marks it triggered with first and last use, and logs "token planted in X was used from Y"; the
+  material is replaced by `[honeytoken <fp>]` before anything stores or sends the request. The registry is a
+  0600 JSONL file (sealed with the `[store.file]` key) or Redis, and matching costs the same whether it holds
+  one token or 10,000. `hackerpot tokens list|retire|report` manage it.
+- **`GET /honeytokens` (scope `honeytokens:read`), `POST /honeytokens` and `POST /honeytokens/:id/retire`
+  (admin, written to the operator log), and a Honeytokens dashboard screen with an admin-only
+  `retire_honeytokens` control.**
+- **Optional `[reputation]` lookups against AbuseIPDB and GreyNoise (community or enterprise), never on the
+  request path:** cached, rate-limited and quota-aware, sent only for global addresses. The verdict is attached
+  to incidents, the dashboard detail, alerts and SIEM records, and is never proof; `score_bump` is capped at 5
+  and a block it alone would cause is refused.
+- **An optional `HitStore.annotate(id, patch)`, implemented by the memory and composite stores.**
+- **Multiple customers on one installation.** `[sensor] tenant` (`SENSOR_TENANT`) stamps each incident with the
+  customer its sensor belongs to. Management keys with `tenants = [...]` read only those tenants' incidents, on
+  every read route, in every aggregate and on the live feed. `?tenant=` narrows any read, and routes that cannot
+  be narrowed refuse a bound key. See docs/operations/multi-tenancy.md.
+- **Dashboard viewers bound to tenants:** `tenants` on the basic or token account, `[dashboard.oidc.tenants]`
+  and `[dashboard.forward_auth.tenants]` mapping groups to tenants (`"*"` for the provider's own staff), or
+  `tenants` from an `authorize` hook. A bound viewer sees only their tenants' incidents, statistics and sensors.
+  `[[dashboard.sources]] tenants` says which tenants a sensor holds.
+- **Per-tenant settings:** `tenants` on webhooks, `{tenant}` in the Splunk `index` and the file store `path`,
+  `[store.redis] tenant_namespacing`, and `[tenants.<id>] retention`.
+- **Privacy requests through a key bound to tenants are scoped to those tenants; an erasure that would reach
+  another tenant's records is refused with `403` (`SubjectScopeError` in a library).**
+- **The tenant is carried in the Elasticsearch mappings, syslog, CEF (`cs4Label=tenant`), the SIEM sinks, the
+  service log and `/sensor`.**
+- **The public surface is written down, and a change to it fails the build until the record is updated.** `api/`
+  holds four generated reports: every TypeScript export with its declaration, every config key with its type and
+  default, every command and flag, and every management route with its scope, answer shape and the metric names.
+  `npm run api:report` rewrites them; `npm test` and CI fail when they are stale. Experimental exports carry
+  `@experimental` and are listed apart.
+- **Stability and support are stated in `docs/start/stability.md`:** what semver covers, which surfaces are
+  experimental, how deprecation works, and how long each major is supported (twelve months after the next major,
+  security fixes only for the last six).
+- **Deprecated config keys keep working and say so:** a key listed in `src/config/deprecations.ts` is rewritten
+  to its replacement as the file is read, and the service logs a `warning` with `what: "config.deprecated"`;
+  `check` and `config` print it on stderr. Setting a deprecated key and its replacement together is refused.
+- **Long-term-support releases:** a push to `release/<major>.x` publishes the next patch of that major under the
+  npm dist-tag `v<major>-lts` and the image tag of the same name, never `latest`. A breaking change, a minor
+  bump or a `Release-As` outside the line stops the release, and a tagged version older than `latest` can no
+  longer move `latest` backwards.
+- **FIPS mode (experimental):** `[security] fips = true` or `HACKERPOT_FIPS=1` refuses to start unless Node's
+  OpenSSL runs a FIPS provider, then narrows TLS to 1.2+ with AES-GCM suites and NIST curves, limits the SSH
+  emulator to approved algorithms, refuses EdDSA ID tokens and the MD5-indexed MISP feed, and requires HMAC
+  secrets of at least 14 bytes. See `docs/operations/fips.md`.
+- **`hackerpot report compliance` (experimental):** a read-only evidence pack for SOC 2 and ISO 27001 auditors
+  (Markdown, JSON or HTML) covering retention and sweeps, privacy requests, the operator log's chain
+  verification, the key inventory, access and encryption per channel, the config hash, the version and the SBOM,
+  with a control mapping. With `--management-url` it checks that the running service matches the file.
+- **Retention sweeps are recorded in the operator log (`retention.sweep`).**
 
 ### Changed
 
@@ -185,6 +321,27 @@ All notable changes to this project are documented here. The format follows
   the metrics listener still start; the warning says the API key and the captured data cross the network in
   the clear. The shipped compose stack, which binds the management API on its private network, prints it;
   see the Docker page for the TLS variables that silence it.
+- **Privacy access and erasure requests also cover triage records and address-specific suppressions.**
+- **A SIGHUP reloads `[policy]` only when that section changed; when it replaces a policy applied at runtime, it
+  warns and records a new version.**
+- **`[webhooks]` changes on reload are reported as needing a restart instead of being ignored.**
+- **SECURITY.md is a full advisory process:** private reporting through GitHub, response targets by severity,
+  CVEs through GitHub Security Advisories, 90-day coordinated disclosure, credit, and how fixes reach every
+  supported line. The issue chooser points security reports there.
+- **With `[privacy] scope` including `"sinks"`, Splunk, Kafka and OpenTelemetry logs also receive pseudonyms
+  instead of addresses, like syslog, webhooks and the paging sinks.**
+- **Viewers and keys bound to tenants are refused triage, suppressions, the policy's history and the honeytoken
+  registry, which every tenant of a process shares; their dashboard hides those screens and controls.**
+- **A dashboard link of the form `#incidents?id=<id>`, as paging and ticketing alerts send, opens that incident
+  expanded.**
+
+### Fixed
+
+- **An ECS-schema Elasticsearch store now expires, exports and erases.** Retention, subject export and erasure
+  named the native layout's `timestamp` and `ip` fields, which an ECS index does not map: retention deleted
+  nothing, a subject export failed with a 400, and an erasure answered "0 removed" while every document stayed.
+  All three now use the schema's own fields, and the export decodes ECS documents.
+- **`hackerpot config` printed the dashboard's management API key unredacted.**
 
 ## [0.4.0] - 2026-11-25
 

@@ -3,7 +3,7 @@ import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { IpAllowlist } from "../allowlist.js";
 import type { IncidentBroker } from "./broker.js";
-import { type EngineCounters, IncidentCounters } from "./metrics.js";
+import { type EngineCounters, IncidentCounters, renderReadinessMetrics } from "./metrics.js";
 import type { ListenerTlsOptions } from "./types.js";
 import { clientCertificate, secureContextOptions, serverTlsOptions, validateListenerTls } from "../internal/tls.js";
 import { Readiness, readinessStatus } from "./readiness.js";
@@ -91,7 +91,9 @@ export class MetricsListener {
   async text(): Promise<string> {
     const gauges = this.options.gauges ? await this.options.gauges() : undefined;
     const engine = this.options.engineCounters?.();
-    return this.counters.render(gauges, undefined, engine?.detectorFailures, engine);
+    // Readiness as gauges too, so "not ready" can be alerted on from the scrape and not only
+    // seen by whatever polls `/ready`.
+    return `${this.counters.render(gauges, undefined, engine?.detectorFailures, engine)}${renderReadinessMetrics(await this.readiness.report())}`;
   }
 
   async listen(): Promise<void> {

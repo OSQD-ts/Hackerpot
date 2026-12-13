@@ -6,6 +6,7 @@ import { HoneypotEngine } from "../src/core.js";
 import { startDashboard } from "../src/dashboard/index.js";
 import type { DashboardAccessEvent, DashboardOidcOptions, DashboardServer } from "../src/dashboard/index.js";
 import { ManualClock } from "../src/internal/clock.js";
+import { enableFipsMode, resetFipsModeForTests } from "../src/internal/fips.js";
 
 /**
  * Single sign-on against a provider that lives in this test: discovery, a JWKS, a token
@@ -239,7 +240,7 @@ describe("signing in with OpenID Connect", () => {
     const boot = await bootstrapOf(s, session!);
     expect(boot.viewer).toMatchObject({ name: "akadmin", role: "admin" });
     expect(boot.viewer?.csrf).toMatch(/^[A-Za-z0-9_-]{20,}$/);
-    expect(boot.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: true });
+    expect(boot.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: true, triage: false, suppress: false, retireHoneytokens: false });
     const page = await fetch(s.dashboard.url, { headers: withSession(session!) });
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("akadmin");
@@ -447,7 +448,7 @@ describe("roles from the provider's groups", () => {
     const { session } = await signIn(s);
     const boot = await bootstrapOf(s, session!);
     expect(boot.viewer?.role).toBe("viewer");
-    expect(boot.controls).toEqual({ testRequest: false, previewPolicy: false, editPolicy: false });
+    expect(boot.controls).toEqual({ testRequest: false, previewPolicy: false, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false });
     expect((await fetch(`${s.dashboard.url}api/stats`, { headers: withSession(session!) })).status).toBe(200);
 
     const apply = await post(s, "api/policy/apply", session!, { rules: [] }, boot.viewer!.csrf);
@@ -479,6 +480,22 @@ describe("roles from the provider's groups", () => {
     expect(applied.status).toBe(200);
     // Attributed to the person, not to "dashboard".
     expect(await applied.json()).toEqual({ applied: 0, by: "akadmin" });
+  });
+
+  it("binds a person to the tenants their groups map to, and refuses one mapped to none", async () => {
+    const tenants = { "*": ["soc"], acme: ["acme-security"] };
+    const s = await setup({ tenants }, (provider) => {
+      provider.groups = ["hp-viewers", "acme-security"];
+    });
+    const bound = await signIn(s);
+    expect(((await bootstrapOf(s, bound.session!)) as { viewer?: { tenants?: string[] } }).viewer?.tenants).toEqual(["acme"]);
+    s.provider.groups = ["hp-viewers", "soc"];
+    const staff = await signIn(s);
+    expect(((await bootstrapOf(s, staff.session!)) as { viewer?: { tenants?: string[] } }).viewer?.tenants).toBeUndefined();
+    s.provider.groups = ["hp-viewers"];
+    const unmapped = await signIn(s);
+    expect(unmapped.response.status).toBe(403);
+    expect(unmapped.body).toMatch(/maps to a tenant/);
   });
 
   it("reads a nested claim path such as Keycloak's realm_access.roles", async () => {
@@ -615,5 +632,30 @@ describe("configuration the dashboard refuses", () => {
     cleanups.push(() => dashboard.close());
     const login = await fetch(`${dashboard.url}auth/login`, { redirect: "manual" });
     expect(login.headers.getSetCookie()[0]).toMatch(/^__Host-hackerpot-login=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Secure/);
+  });
+});
+
+describe("single sign-on in FIPS mode", () => {
+  afterEach(() => resetFipsModeForTests());
+
+  it("refuses an EdDSA-signed ID token, which no validated FIPS provider verifies", async () => {
+    enableFipsMode({ getFips: () => 1, tlsDefaults: false });
+    const s = await setup({}, (provider) => {
+      provider.keys = [makeKey("k-ed", "EdDSA")];
+    });
+    const { response, session, body } = await signIn(s);
+    expect(response.status).toBe(403);
+    expect(session).toBeUndefined();
+    expect(body).toMatch(/FIPS mode does not accept/);
+  });
+
+  it("still accepts RS256 and ES256", async () => {
+    enableFipsMode({ getFips: () => 1, tlsDefaults: false });
+    for (const alg of ["RS256", "ES256"] as const) {
+      const s = await setup({}, (provider) => {
+        provider.keys = [makeKey(`k-${alg}`, alg)];
+      });
+      expect((await signIn(s)).response.status).toBe(303);
+    }
   });
 });

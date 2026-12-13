@@ -9,6 +9,10 @@ declare module "*next-version.mjs" {
   export function bumpVersion(current: string, bump: "none" | "patch" | "minor" | "major"): string;
   export function baseVersion(packageVersion: string, tag: string | undefined): string;
   export function nextVersion(current: string, commits: readonly string[], say?: (message: string) => void): string | undefined;
+  export function maintenanceMajor(branch: string | undefined): number | undefined;
+  export function ltsTag(major: number): string;
+  export function maintenanceVersion(current: string, commits: readonly string[], major: number, say?: (message: string) => void): string | undefined;
+  export function distTagFor(version: string, options?: { branch?: string | undefined; latest?: string | undefined }): string;
 }
 
 declare module "*set-version.mjs" {

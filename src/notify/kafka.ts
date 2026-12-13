@@ -101,6 +101,7 @@ export class KafkaSink implements NotifySink {
       flushMs: Math.max(1, options.flushMs ?? 1000),
       ...(options.maxQueued !== undefined ? { maxQueued: options.maxQueued } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      ...(options.onDelivery !== undefined ? { onDelivery: options.onDelivery } : {}),
       send: async (batch) => {
         const producer = this.producer;
         if (producer === undefined) throw new Error("the producer has not been started");

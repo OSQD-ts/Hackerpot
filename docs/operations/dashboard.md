@@ -135,7 +135,10 @@ Open a row (click it, or focus it and press Enter) and it explains itself:
   what the attacker was after and how the detector recognised it. [Shadow
   detectors](../detection/shadow-mode.md) are listed separately, scored at zero.
 - **Response**: what the action did and why the policy chose it, and what this address did overall,
-  with a button to show only its incidents.
+  with a button to show only its incidents. An incident that used a
+  [registered honeytoken](../detection/honeytoken-registry.md) adds a card naming the token by
+  fingerprint, where it was planted and its owner; one with a
+  [reputation verdict](reputation.md) adds each provider's reading and the points it added, if any.
 - **Decoded payloads**: values from the query, headers, body and detector samples that were hidden
   behind URL, base64 or hex encoding, often layered, peeled back to what they say. The encoding chain
   is shown (`url → base64`), up to twelve values per incident.
@@ -185,6 +188,26 @@ different configurations, and one for version skew. The screen reads each sensor
 and changes nothing. On a fleet dashboard each incident row also names its sensor, the search box
 takes `sensor:` and `site:`, and the feed can be grouped by sensor. See [Running many sensors](fleet.md).
 
+With [triage](triage.md) on, each row carries a status chip, the detail view a triage panel
+(status, owner, **Assign to me**, comments), and the toolbar a status and owner filter, a
+**Show suppressed** toggle (suppressed incidents are hidden by default) and **Acknowledge page**.
+Statistics gains a **noisy detectors** table, and admins with the `suppress` control a
+**Suppressions** screen.
+
+### Honeytokens
+
+Present when the source has a [honeytoken registry](../detection/honeytoken-registry.md): an
+engine in this process with `[honeytokens]` on, or a management API whose key has
+`honeytokens:read` (the standalone `hackerpot dashboard` asks only when its own configuration turns
+`[honeytokens]` on). One row per planted token, used tokens first: its fingerprint and id, kind,
+where it was planted with owner, system and tags, its state (watching, used or retired, in words),
+how often it was used and when first and last. The count on the tab is how many have been used.
+The material is never sent to the page. With the
+[`retireHoneytokens` control](#what-a-viewer-may-do) an admin gets a **Retire** button, confirmed
+by a second click; retiring through a dashboard that reads another process's management API is
+not offered. Planting tokens stays with `hackerpot tokens new` and the management API, because the
+material is shown once when a token is made.
+
 ### Policy
 
 The policy as data: a list of rules, in the order they are read, where the first whose match fits
@@ -203,6 +226,33 @@ this screen's own **Changes** panel — what was replaced in this process at run
 where the dashboard's authentication could say. With the [operator log](operator-log.md) on
 (`operatorLog` in code), it is also written there as `policy.apply`, with the rules applied.
 **Export** downloads the rules being edited.
+
+#### Controlled policy changes
+
+With a policy history (always, inside `hackerpot serve`; `policyChanges` in code), the screen
+also shows what ran and what waits. See [controlled policy changes](../responses/policy-changes.md).
+
+- **Apply** takes a reason, recorded with the change, and records a version. With
+  `[policy.change] require_approval` on it becomes a **proposal** instead, and the page says
+  nothing has changed yet.
+- **History**: every version, newest first, with its source, author, reason, rule count and hash,
+  the live one marked. **Diff with live** shows the rule-level difference; **Roll back**
+  (`editPolicy`) asks for a second click on the same button, then records a new version with that
+  version's rules, or a proposal when approval is required.
+- **Proposals**: each with its diff against the version it was proposed against, its approvals,
+  when it expires and, when it ran in shadow, the report: hits compared, answered differently by
+  response, examples, and blocks it asked for without proof. **Approve** and **Reject** need
+  `editPolicy` and the `admin` role.
+
+Who approves is the viewer's identity, so approval works only where the dashboard can tell two
+people apart: single sign-on, forward auth, or an `authorize` hook answering a name. Behind one
+Basic account or one token every viewer is the same name, and the panel says that nobody can
+propose or approve from this dashboard. A dashboard reading another process's management API has
+no history of its own and answers these routes `404`: an approval through it would be attributed
+to the dashboard's key, not to the person. Use that process's management API or
+`hackerpot policy` instead.
+
+The **Running now** panel names the live version.
 
 An opened incident has a **Draft a rule** button: it writes a rule matching that incident's
 detector and path, answering exactly as it was answered — a rule that changes nothing, as a
@@ -590,6 +640,9 @@ automatically somebody who may change what the honeypot does to the next request
 | `testRequest` | off | run a pasted request through the detectors as a dry run — nothing recorded, no score moved, no response served. The page shows it as **Test a request** beside the Incidents table |
 | `previewPolicy` | off | replay the incidents already on screen against a candidate rule set |
 | `editPolicy` | off | replace the running policy from the page |
+| `triage` | off | change incident status and owner, comment, and acknowledge a page at once. Needs a triage service (`[triage]` on); see [incident triage](triage.md) |
+| `suppress` | off | create and remove [suppressions](triage.md#suppressions) on the Suppressions screen. Needs a triage service and authentication |
+| `retireHoneytokens` | off | retire a planted token from the Honeytokens screen; needs authentication, like `editPolicy` |
 
 From the standalone service, grant them in the configuration file:
 
@@ -597,7 +650,9 @@ From the standalone service, grant them in the configuration file:
 [dashboard.controls]
 test_request = true
 preview_policy = true
-edit_policy = false      # needs authentication; a SIGHUP reload puts the file's policy back
+edit_policy = false      # needs authentication; a SIGHUP that changes [policy] puts the file's policy back
+triage = false           # needs [triage] enabled
+suppress = false         # needs [triage] enabled and authentication
 ```
 
 **Every control is off unless you turn it on** — the opposite of sections, which are on unless you
@@ -616,8 +671,8 @@ deployment can make; deciding what the honeypot does to every later request is a
 | Role | May |
 | --- | --- |
 | `viewer` | read every section this dashboard shows, and nothing else |
-| `analyst` | also `testRequest` and `previewPolicy`, and save filters |
-| `admin` | also `editPolicy` — every control the deployment granted |
+| `analyst` | also `testRequest`, `previewPolicy` and `triage`, and save filters |
+| `admin` | also `editPolicy`, `suppress` and `retireHoneytokens` — every control the deployment granted |
 
 A role never widens `controls`: an admin on a dashboard whose `editPolicy` is off still finds the
 endpoint absent. The role is enforced on the server for every control route — a viewer's `POST` to
@@ -747,6 +802,7 @@ process. Hiding a screen in `<hackerpot-dashboard>` is cosmetic by comparison. I
 | `actors` | `/api/actors`, `/api/actors/:fingerprint` |
 | `intel` | `/api/ioc`, `/api/metrics` |
 | `fleet` | `/api/fleet`. Also off, whatever this says, when the source cannot describe a sensor (an engine in this process) |
+| `honeytokens` | `/api/honeytokens`, `POST /api/honeytokens/:id/retire`. Also off when the source has no registry |
 
 **Read the `incidents` row carefully.** The Overview and Statistics screens are computed from the
 incident list, so with either of them on, the list and the live feed are still served, and each
@@ -782,6 +838,7 @@ the `[dashboard]` key that sets the same thing.
 | `maxEventsPerSecond` | `100` | none | Incidents per second per viewer; the surplus is skipped and counted. `0` removes the cap. |
 | `onError` | ignored | logged by the service | Failures the dashboard absorbs: a source that is down, a viewer's socket error. |
 | `onAccess` | ignored | logged by the service as `dashboard-access` | Sign-ins, sign-outs, refused sign-ins and refused controls, with who. |
+| `policyChanges` | none | built by the service from `[policy.change]` | The policy's history, rollback and proposals on the Policy screen, and what Apply does. In-process engines only. See [controlled policy changes](#controlled-policy-changes). |
 
 Every option except `port` and `host` applies to `createDashboardHandler`, where `auth` is required.
 
@@ -806,9 +863,22 @@ unless the table says otherwise.
 | `/api/counts` | `{ total, oldest, series }` — how many incidents happened, in minute buckets. Counted apart from the incidents themselves, so a window longer than what the store retained can still be counted, and a muted actor is still tallied. Counting starts when the first viewer opens the page, so the page takes the larger of this and the store's own total No addresses, no headers: a bucket is an integer and a timestamp |
 | `POST /api/test` | `{ text }` — a curl command, a request line with headers, a header block or a User-Agent — run through the detectors. Answers the detections, score, confidence and decision. A **dry run**: nothing recorded, no score moved, no response served. Needs the `testRequest` control and an engine in this process |
 | `POST /api/policy/preview` | `{ rules }` — replays the last 1000 incidents against a candidate rule set and answers `{ total, changed, unchanged, skipped }`. Reads only. Needs `previewPolicy` |
-| `POST /api/policy/apply` | `{ rules }` — replaces the running policy, attributed to the viewer. Needs `editPolicy`, which needs authentication |
+| `POST /api/policy/apply` | `{ rules, reason? }` — replaces the running policy, attributed to the viewer. Needs `editPolicy`, which needs authentication. With a policy history it answers `{ applied, by, version }`, or `202 { proposal, by }` when approval is required |
+| `/api/policy/versions` | `{ versions, live, backend, settings, viewer }` — the policy's versions, newest first, and whether this viewer's identity can approve. Needs `previewPolicy` or `editPolicy`, and a policy history (`404` otherwise) |
+| `/api/policy/versions/:id` | `{ version }` with its rules |
+| `/api/policy/diff?from=&to=` | `{ diff }` — rule-level, with `text` lines |
+| `/api/policy/proposals` | `{ proposals }` — each with status, approvals, diff and shadow report |
+| `POST /api/policy/proposals/:id/approve`, `…/reject` | `{ note? }` — answers `{ proposal }`. Needs `editPolicy` |
+| `POST /api/policy/rollback/:id` | `{ reason? }` — a new version with that version's rules (`{ version }`), or `202 { proposal }`. Needs `editPolicy` |
+| `/api/triage` | `{ records }`, triage summaries; `?status=`. With a triage service only, and goes with the Incidents section |
+| `POST /api/triage/bulk` | `{ ids, status?, owner? }`, at most 500 ids. Needs `triage` |
+| `/api/incidents/:id/triage` | `{ triage }`; `PATCH { status?, owner? }` needs `triage`. `:id` may be `case:ip:<address>` or `case:actor:<fingerprint>` |
+| `POST /api/incidents/:id/comments` | `{ text }`; answers 201 `{ triage }`. Needs `triage` |
+| `/api/suppressions` | `{ suppressions }`; `POST` creates one and needs `suppress` |
+| `DELETE /api/suppressions/:id` | removes one. Needs `suppress` |
+| `POST /api/honeytokens/:id/retire` | stops watching one planted token and answers `{ honeytoken }`, written to the operator log as `honeytokens.retire`. Needs `retireHoneytokens`, which needs authentication, and an engine in this process |
 
-The three `POST` endpoints require a same-origin request, like every unsafe method here, and each
+The `POST` endpoints require a same-origin request, like every unsafe method here, and each
 answers `404` when its [control](#what-a-viewer-may-do) is off — the endpoint does not exist on that
 dashboard, and "forbidden" would tell a caller there is something to be let into. A control the
 deployment granted but the viewer's [role](#roles) does not include is `403`: the person already
@@ -826,6 +896,7 @@ a recorded incident carries its scores but not the window they came from.
 | `/api/ioc` | `{ indicators }`; `?min_score=` |
 | `/api/metrics` | Prometheus text; through a merged source, every sample labelled `sensor="<name>"` |
 | `/api/fleet` | `{ fleet }`: every sensor's status, summary, drift and version skew. `404` with the reason when the source is one process with no sensor to describe |
+| `/api/honeytokens` | `{ honeytokens }`: every planted token, without material. `404` with the reason when the source has no registry |
 
 The shapes are the management API's; see [data shapes](../reference/data-shapes.md). A source that fails
 answers `502` with the reason.
@@ -884,6 +955,7 @@ restart; "what happened last week" needs a [store](stores.md) that keeps last we
 - [Management API](management-api.md): the REST and WebSocket API a remote source reads
 - [Running many sensors](fleet.md): sensor identity, `/sensor`, the merged view and drift
 - [Metrics](metrics.md): the exposition on the Threat intel screen
+- [Incident triage](triage.md): status, owner, comments and suppressions on the Incidents screen
 - [Threat model](../concepts/threat-model.md#exposure-of-the-management-api-and-the-dashboard): why the
   operator surfaces are bounded the way they are
 - [Try it locally](../testing/try-it.md): the demo, with the dashboard on port 9501

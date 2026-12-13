@@ -1,4 +1,5 @@
 import net from "node:net";
+import { traceSession } from "../session-trace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
@@ -125,6 +126,7 @@ export class TelnetHoneypot {
     // during it delivers ECONNRESET into exactly that window.
     socket.on("error", () => undefined);
     this.sockets.add(socket);
+    traceSession(this.opts.tracer, "telnet", socket.remoteAddress ?? "unknown", socket, socket);
     socket.once("close", () => this.sockets.delete(socket));
 
     const ip = socket.remoteAddress ?? "unknown";

@@ -89,6 +89,8 @@ export const ECS_INDEX_MAPPINGS = {
         shadow_detections: { type: "object", enabled: false },
         headers: { type: "object", enabled: false },
         enrichment: { type: "object", enabled: false },
+        // Typed so a tenant filter is an exact term, not a match against analysed text.
+        sensor: { properties: { id: { type: "keyword" }, site: { type: "keyword" }, tags: { type: "keyword" }, tenant: { type: "keyword" } } },
       },
     },
   },
@@ -105,10 +107,20 @@ export function ecsIndexTemplate(index: string): Record<string, unknown> {
 }
 
 /** The field each schema keeps a query dimension in. */
-const FIELDS: Record<ElasticSchema, { ip: string; timestamp: string; score: string; detector: string; fingerprint: string }> = {
-  native: { ip: "ip", timestamp: "timestamp", score: "score", detector: "", fingerprint: "" },
-  ecs: { ip: "source.ip", timestamp: "@timestamp", score: "hackerpot.score", detector: "hackerpot.detectors", fingerprint: "hackerpot.fingerprint" },
+const FIELDS: Record<ElasticSchema, { ip: string; timestamp: string; score: string; detector: string; fingerprint: string; tenant: string }> = {
+  native: { ip: "ip", timestamp: "timestamp", score: "score", detector: "", fingerprint: "", tenant: "sensor.tenant" },
+  ecs: { ip: "source.ip", timestamp: "@timestamp", score: "hackerpot.score", detector: "hackerpot.detectors", fingerprint: "hackerpot.fingerprint", tenant: "hackerpot.sensor.tenant" },
 };
+
+/**
+ * A filter matching documents stamped with one of `tenants`, on the keyword field this store
+ * maps and on the `.keyword` sub-field dynamic mapping gives an index created before tenants
+ * existed. Either way the hits are filtered again locally, so this can only narrow what comes
+ * back, never widen it.
+ */
+function tenantFilter(field: string, tenants: readonly string[]): unknown {
+  return { bool: { should: [{ terms: { [field]: [...tenants] } }, { terms: { [`${field}.keyword`]: [...tenants] } }], minimum_should_match: 1 } };
+}
 
 /** Reads a stored document in either schema, so an index holding both still lists cleanly. */
 function decode(source: unknown): HoneypotHit {
@@ -182,6 +194,13 @@ export interface ElasticStoreOptions {
   onSweep?: (sweep: RetentionSweep) => void;
   /** Where "now" comes from for retention. Default `Date.now`. */
   now?: () => number;
+  /**
+   * Limits the delete-by-query sweep to documents stamped with this tenant, so that several
+   * tenants' sensors writing one index can each keep their own retention (`[tenants.<id>]
+   * retention_seconds`) without one tenant's sweep deleting another's records. Unset: the
+   * sweep covers every document, as before.
+   */
+  retentionTenant?: string;
 }
 
 /**
@@ -218,6 +237,7 @@ export class ElasticStore implements HitStore {
   private readonly onSweep: ((sweep: RetentionSweep) => void) | undefined;
   private readonly stopSweeper: (() => void) | undefined;
   private policyInstalled = false;
+  private readonly retentionTenant: string | undefined;
 
   constructor(options: ElasticStoreOptions) {
     this.node = options.node.replace(/\/+$/, "");
@@ -236,6 +256,7 @@ export class ElasticStore implements HitStore {
     }
     this.retentionSeconds = Math.max(0, options.retentionSeconds ?? 0);
     this.retentionMode = options.retentionMode ?? "delete_by_query";
+    this.retentionTenant = options.retentionTenant;
     this.now = options.now ?? Date.now;
     this.onSweep = options.onSweep;
     if (this.retentionSeconds > 0) {
@@ -267,8 +288,12 @@ export class ElasticStore implements HitStore {
       return undefined;
     }
     const cutoff = new Date(this.now() - this.retentionSeconds * 1000).toISOString();
+    // The schema's own timestamp field: an ECS index has `@timestamp` and no `timestamp`, and a
+    // range on a field the index does not map matches nothing, so the sweep used to report
+    // nothing to expire there and keep every document for ever.
+    const age = { range: { [this.fields.timestamp]: { lt: cutoff } } };
     const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&max_docs=${SWEEP_MAX_DOCS}`, {
-      query: { range: { timestamp: { lt: cutoff } } },
+      query: this.retentionTenant === undefined ? age : { bool: { filter: [age, tenantFilter(this.fields.tenant, [this.retentionTenant])] } },
     });
     // No index yet means nothing to expire.
     if (res.status === 404) return undefined;
@@ -288,15 +313,17 @@ export class ElasticStore implements HitStore {
    */
   async exportSubject(ip: string): Promise<SubjectExport[]> {
     await this.ensureIndex();
+    // Fields and decoding by schema, as every other read does: in an ECS index the sort on
+    // `timestamp` failed the export outright, and the documents need translating back.
     const res = await this.request("POST", `/${this.index}/_search`, {
       size: MAX_SUBJECT_EXPORT,
-      sort: [{ timestamp: "asc" }],
+      sort: [{ [this.fields.timestamp]: "asc" }],
       track_total_hits: true,
-      query: { term: { ip } },
+      query: { term: { [this.fields.ip]: ip } },
     });
     if (!res.ok) throw new Error(`subject export failed: ${res.status} ${await res.text()}`);
-    const json = (await res.json()) as { hits?: { total?: { value?: number } | number; hits?: Array<{ _source: HoneypotHit }> } };
-    const hits = (json.hits?.hits ?? []).map((h) => upgradeHit(h._source));
+    const json = (await res.json()) as { hits?: { total?: { value?: number } | number; hits?: Array<{ _source: unknown }> } };
+    const hits = (json.hits?.hits ?? []).map((h) => decode(h._source));
     const total = typeof json.hits?.total === "number" ? json.hits.total : (json.hits?.total?.value ?? hits.length);
     return [{ store: "elastic", hits, truncated: total > hits.length }];
   }
@@ -312,7 +339,9 @@ export class ElasticStore implements HitStore {
     // unrefreshed write from a moment ago would survive without this.
     const refreshed = await this.request("POST", `/${this.index}/_refresh`);
     if (refreshed.status === 404) return [{ store: "elastic", removed: 0, scores: 0 }];
-    const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&refresh=true`, { query: { term: { ip } } });
+    // `source.ip` in an ECS index. A term on `ip` there matched nothing, so an erasure reported
+    // zero documents removed and left every one of them in place.
+    const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&refresh=true`, { query: { term: { [this.fields.ip]: ip } } });
     if (res.status === 404) return [{ store: "elastic", removed: 0, scores: 0 }];
     if (!res.ok) throw new Error(`subject erasure failed: ${res.status} ${await res.text()}`);
     const json = (await res.json()) as { deleted?: number; failures?: unknown[]; version_conflicts?: number };
@@ -320,6 +349,56 @@ export class ElasticStore implements HitStore {
     const missed = (Array.isArray(json.failures) ? json.failures.length : 0) + (Number(json.version_conflicts) || 0);
     if (missed > 0) report.errors = [`${missed} document(s) could not be deleted; run the erasure again`];
     return [report];
+  }
+
+  /**
+   * Every pseudonym in the index's `ip` field, through a paged composite aggregation, at most
+   * `limit`. Native schema only: the ECS schema types `source.ip` as an IP, which a token is not.
+   */
+  async pseudonymTokens(limit: number): Promise<Set<string>> {
+    if (this.schema !== "native") throw new Error("the ECS schema keeps source.ip typed as an IP address, which cannot hold a pseudonym; there is nothing to rekey");
+    const found = new Set<string>();
+    let after: Record<string, unknown> | undefined;
+    while (found.size < limit) {
+      const res = await this.request("POST", `/${this.index}/_search`, {
+        size: 0,
+        query: { prefix: { ip: "ph:" } },
+        aggs: { tokens: { composite: { size: 1000, sources: [{ ip: { terms: { field: "ip" } } }], ...(after ? { after } : {}) } } },
+      });
+      if (res.status === 404) return found;
+      if (!res.ok) throw new Error(`token listing failed: ${res.status}`);
+      const json = (await res.json()) as { aggregations?: { tokens?: { buckets?: Array<{ key?: { ip?: unknown } }>; after_key?: Record<string, unknown> } } };
+      const buckets = json.aggregations?.tokens?.buckets ?? [];
+      for (const bucket of buckets) if (typeof bucket.key?.ip === "string" && found.size < limit) found.add(bucket.key.ip);
+      after = json.aggregations?.tokens?.after_key;
+      if (buckets.length === 0 || after === undefined) break;
+    }
+    return found;
+  }
+
+  /**
+   * Rewrites `ip` from old tokens to new with `_update_by_query`, 500 tokens a request. Only the
+   * `ip` field: an address quoted inside a detection summary keeps its old token. Idempotent, so
+   * a run that stops part-way is finished by running it again.
+   */
+  async remapPseudonyms(mapping: ReadonlyMap<string, string>): Promise<{ updated: number; failures: number }> {
+    if (this.schema !== "native") throw new Error("the ECS schema keeps source.ip typed as an IP address, which cannot hold a pseudonym; there is nothing to rekey");
+    const entries = [...mapping];
+    let updated = 0;
+    let failures = 0;
+    for (let i = 0; i < entries.length; i += 500) {
+      const batch = Object.fromEntries(entries.slice(i, i + 500));
+      const res = await this.request("POST", `/${this.index}/_update_by_query?conflicts=proceed&refresh=true`, {
+        query: { terms: { ip: Object.keys(batch) } },
+        script: { lang: "painless", source: "def next = params.m.get(ctx._source.ip); if (next != null) { ctx._source.ip = next } else { ctx.op = 'noop' }", params: { m: batch } },
+      });
+      if (res.status === 404) return { updated, failures };
+      if (!res.ok) throw new Error(`rekey update_by_query failed: ${res.status}`);
+      const json = (await res.json()) as { updated?: number; failures?: unknown[]; version_conflicts?: number };
+      updated += Number(json.updated) || 0;
+      failures += (Array.isArray(json.failures) ? json.failures.length : 0) + (Number(json.version_conflicts) || 0);
+    }
+    return { updated, failures };
   }
 
   private headers(): Record<string, string> {
@@ -354,7 +433,7 @@ export class ElasticStore implements HitStore {
               totalScore: { type: "integer" },
               respondedWith: { type: "keyword" },
               // Typed so a dashboard or Kibana can aggregate by sensor in a new index.
-              sensor: { properties: { id: { type: "keyword" }, site: { type: "keyword" }, tags: { type: "keyword" } } },
+              sensor: { properties: { id: { type: "keyword" }, site: { type: "keyword" }, tags: { type: "keyword" }, tenant: { type: "keyword" } } },
             },
           },
         });
@@ -453,12 +532,16 @@ export class ElasticStore implements HitStore {
       // are exact and pushed down too; the native mapping leaves them to dynamic mapping.
       if (f.detector !== "" && query.detector !== undefined) filters.push({ term: { [f.detector]: query.detector } });
       if (f.fingerprint !== "" && query.fingerprint !== undefined) filters.push({ term: { [f.fingerprint]: query.fingerprint } });
+      // Pushed down so a tenant's newest records are found in an index shared with busier
+      // tenants, and still matched locally (below) because the cluster's mapping decides
+      // whether the term matched exactly.
+      if (query.tenants !== undefined) filters.push(tenantFilter(f.tenant, query.tenants));
       // Only a limit that needs no local filtering can be applied server-side: with a
       // client-side filter still to run, `size` would cap the candidates rather than
       // the results, and the newest N matches could fall outside the newest N documents.
       // The sensor stamp is matched here too: an index created before stamps existed maps
       // `sensor` dynamically, so a term query on it depends on cluster settings as well.
-      const localFilter = (f.detector === "" && query.detector !== undefined) || (f.fingerprint === "" && query.fingerprint !== undefined) || query.sensor !== undefined || query.site !== undefined;
+      const localFilter = (f.detector === "" && query.detector !== undefined) || (f.fingerprint === "" && query.fingerprint !== undefined) || query.sensor !== undefined || query.site !== undefined || query.tenants !== undefined;
       const size = !localFilter && query.limit !== undefined && query.limit >= 0 ? Math.min(query.limit, this.maxHits) : this.maxHits;
 
       const res = await this.request("POST", `/${this.index}/_search`, {

@@ -2,6 +2,7 @@ import type { HoneypotHit } from "../types.js";
 import { VERSION } from "../version.js";
 import { BatchQueue, type OutgoingOptions, outgoingCopy, postBody, type SinkStats } from "./batch.js";
 import { siemSeverity } from "./siem.js";
+import { type FinishedSpan, otlpSpan } from "./trace.js";
 import type { NotifyEvent, NotifySink } from "./types.js";
 
 /**
@@ -19,6 +20,7 @@ import type { NotifyEvent, NotifySink } from "./types.js";
  * derived from a store that trims.
  */
 
+/** @experimental */
 export interface OtlpExporterOptions extends OutgoingOptions {
   /** Base OTLP/HTTP URL, e.g. `http://otel-collector:4318`. `/v1/logs` and `/v1/metrics` are appended. */
   endpoint: string;
@@ -28,6 +30,11 @@ export interface OtlpExporterOptions extends OutgoingOptions {
   logs?: boolean;
   /** Export metrics. Default true; needs `metricsSource`. */
   metrics?: boolean;
+  /**
+   * Export spans handed to `exportSpans` to `/v1/traces`. Default false. They share the log
+   * records' batch size, flush interval and ceiling, in a queue of their own.
+   */
+  traces?: boolean;
   /** Metric push interval, ms. Default 60000. */
   intervalMs?: number;
   /** Resource attributes beyond `service.name` and `service.version`, which they may override. */
@@ -284,21 +291,26 @@ export function parseOtlpHeaders(text: string): Record<string, string> {
   return headers;
 }
 
+/** @experimental */
 export class OtlpExporter implements NotifySink {
   readonly id = "otel";
   private readonly opts: OtlpExporterOptions;
   private readonly base: string;
   private readonly logs: BatchQueue<Record<string, unknown>> | undefined;
+  private readonly traces: BatchQueue<Record<string, unknown>> | undefined;
   private readonly resource: { attributes: KeyValue[] };
   private readonly startMs = Date.now();
   private timer: NodeJS.Timeout | undefined;
   private pushing: Promise<void> | undefined;
   private metricFailureReported = false;
   private readonly metricStats = { pushed: 0, failed: 0, skipped: 0 };
+  /** Read on every push, so rotated vendor credentials take effect without a rebuild. See `setHeaders`. */
+  private headers: Record<string, string> | undefined;
 
   constructor(options: OtlpExporterOptions) {
     if (!/^https?:\/\//i.test(options.endpoint)) throw new Error(`OtlpExporter: endpoint must be an http(s) URL, got "${options.endpoint}"`);
     this.opts = options;
+    this.headers = options.headers;
     this.base = options.endpoint.replace(/\/+$/, "");
     this.resource = { attributes: attributes({ "service.name": "hackerpot", "service.version": VERSION, ...(options.resourceAttributes ?? {}) }) };
     if (options.logs !== false) {
@@ -309,8 +321,46 @@ export class OtlpExporter implements NotifySink {
         ...(options.maxQueued !== undefined ? { maxQueued: options.maxQueued } : {}),
         ...(options.onError !== undefined ? { onError: options.onError } : {}),
         send: (batch) => this.post("/v1/logs", { resourceLogs: [{ resource: this.resource, scopeLogs: [{ scope: { name: "hackerpot", version: VERSION }, logRecords: batch }] }] }),
+        ...(options.onDelivery !== undefined ? { onDelivery: options.onDelivery } : {}),
       });
     }
+    // Its own queue, so a burst of spans can never push incidents out of the log queue. Not
+    // observed for delivery spans: a trace of the trace exporter would feed itself.
+    if (options.traces === true) {
+      this.traces = new BatchQueue<Record<string, unknown>>({
+        name: "otel traces",
+        batchSize: Math.max(1, options.batchSize ?? 100),
+        flushMs: Math.max(1, options.flushMs ?? 5000),
+        ...(options.maxQueued !== undefined ? { maxQueued: options.maxQueued } : {}),
+        ...(options.onError !== undefined ? { onError: options.onError } : {}),
+        send: (batch) => this.post("/v1/traces", { resourceSpans: [{ resource: this.resource, scopeSpans: [{ scope: { name: "hackerpot", version: VERSION }, spans: batch }] }] }),
+      });
+    }
+  }
+
+  /** Whether spans are exported. */
+  get tracing(): boolean {
+    return this.traces !== undefined;
+  }
+
+  /** Queues finished spans for `/v1/traces`. Synchronous, never throws; a no-op with traces off. */
+  exportSpans(spans: readonly FinishedSpan[]): void {
+    if (this.traces === undefined) return;
+    try {
+      for (const span of spans) this.traces.push(otlpSpan(span));
+    } catch (error) {
+      this.opts.onError?.(error as Error);
+    }
+  }
+
+  /** Span delivery counters, when traces are on. */
+  traceStats(): SinkStats | undefined {
+    return this.traces?.snapshot();
+  }
+
+  /** Swaps the request headers (a vendor API key) in place, for a rotation. The queue and timer are kept. */
+  setHeaders(headers: Record<string, string>): void {
+    this.headers = { ...headers };
   }
 
   /** Starts the metric push timer. A no-op when metrics are off or have no source. */
@@ -382,12 +432,13 @@ export class OtlpExporter implements NotifySink {
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
     await this.logs?.close();
+    await this.traces?.close();
     if (this.opts.metrics !== false && this.opts.metricsSource !== undefined) await this.pushMetrics();
   }
 
   private async post(path: string, payload: unknown): Promise<void> {
     const response = await postBody(`${this.base}${path}`, JSON.stringify(payload), {
-      headers: { ...(this.opts.headers ?? {}), "content-type": "application/json" },
+      headers: { ...(this.headers ?? {}), "content-type": "application/json" },
       timeoutMs: this.opts.timeoutMs ?? 10_000,
       ca: this.opts.ca,
     });

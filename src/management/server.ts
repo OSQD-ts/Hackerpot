@@ -5,13 +5,14 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { HitStore } from "../types.js";
 import { extractApiKey } from "./auth.js";
-import { hasScope, KeyRing, RouteScopes, type KeyCheck, type ManagementKey, type RouteAccess } from "./keys.js";
+import { hasScope, KeyRing, RouteScopes, type KeyCheck, type ManagementKey, type RouteAccess, type RouteTenancy } from "./keys.js";
 import { AuthFailureRecorder, type OperatorLog, type OperatorLogEntry, type OperatorLogQuery } from "../oplog.js";
 import { IncidentBroker } from "./broker.js";
 import { WebhookDispatcher } from "./webhooks.js";
 import { computeActors, computeIoc, computeSessions, computeStats, getIncident, listIncidents } from "./rest.js";
-import { IncidentCounters } from "./metrics.js";
+import { IncidentCounters, renderKeyExpiry, renderReadinessMetrics } from "./metrics.js";
 import type { EngineCounters } from "./metrics.js";
+import { SpanKind, type Tracer } from "../notify/trace.js";
 import { hardenHttpServer } from "../internal/http-hardening.js";
 import type { ManagementConfig, ManagementTlsOptions } from "./types.js";
 import { clientCertificate, secureContextOptions, serverTlsOptions, validateListenerTls } from "../internal/tls.js";
@@ -24,6 +25,15 @@ import type { Incident } from "./types.js";
 import type { SubjectErasureReport, SubjectExportReport } from "../privacy/subjects.js";
 import { defaultSensorId, type SensorSummary } from "../sensor.js";
 import { VERSION } from "../version.js";
+import { effectiveTenants, inTenantScope, MAX_COUNTED_TENANTS, parseTenantParam, tenantView } from "../tenancy.js";
+import { mergeExpositions } from "../dashboard/merged.js";
+import { readBody } from "../internal/http.js";
+import { caseSubject, incidentSubject, TriageError, TriageService, type TriageSubject } from "../triage/service.js";
+import { isTriageStatus, TRIAGE_LIMITS, type TriageQuery } from "../triage/types.js";
+import type { PolicyChanges } from "../policy/changes.js";
+import { handlePolicyRoute } from "./policy-routes.js";
+import { handleHoneytokenRoute } from "./honeytokens.js";
+import type { HoneytokenAdmin } from "../honeytokens/admin.js";
 
 /**
  * Routes that act on personal data rather than read the incident feed, and so need the
@@ -32,10 +42,14 @@ import { VERSION } from "../version.js";
  */
 export const ADMIN_ROUTES: readonly string[] = ["GET /privacy/subjects/:ip", "DELETE /privacy/subjects/:ip"];
 
-/** What the privacy routes call. `SubjectRequests` fits. */
+/**
+ * What the privacy routes call. `SubjectRequests` fits. `tenants` is set for a tenant-bound key:
+ * the export then holds only those tenants' records, and the erasure must refuse (throwing
+ * `SubjectScopeError`) an address that also has records outside them.
+ */
 export interface PrivacyRequestHandler {
-  export(address: string, options: { by?: string }): Promise<SubjectExportReport>;
-  erase(address: string, options: { by?: string }): Promise<SubjectErasureReport>;
+  export(address: string, options: { by?: string; tenants?: readonly string[] }): Promise<SubjectExportReport>;
+  erase(address: string, options: { by?: string; tenants?: readonly string[] }): Promise<SubjectErasureReport>;
 }
 
 export interface ManagementServerOptions extends ManagementConfig {
@@ -100,6 +114,29 @@ export interface ManagementServerOptions extends ManagementConfig {
    * with an empty `configHash` because there is no config file to hash.
    */
   sensor?: () => SensorSummary | Promise<SensorSummary>;
+  /**
+   * Incident triage: the `/triage`, `/incidents/:id/triage`, `/cases/:id/triage`, comment and
+   * `/suppressions` routes, and the triage series on `/metrics`. Without it those routes
+   * answer 404. See `TriageService`.
+   */
+  triage?: TriageService;
+  /**
+   * Controlled policy changes: what `/policy/versions`, `/policy/diff`, `/policy/proposals`
+   * and `/policy/rollback/:id` read and write. Without it those routes answer 404. See
+   * `PolicyChanges`.
+   */
+  policyChanges?: PolicyChanges;
+  /**
+   * Records a span per request for OTLP traces. A request the server authenticated continues
+   * its caller's `traceparent`; any other starts a new trace and keeps the incoming one only as
+   * an attribute. The probes (`/health`, `/ready`) are not traced.
+   */
+  tracer?: Tracer;
+  /**
+   * The honeytoken registry behind `/honeytokens`, with the config's generation defaults and the
+   * operator log writes are recorded in. Without it those routes answer 404.
+   */
+  honeytokens?: HoneytokenAdmin;
 }
 
 /** Why a management request was refused, for `hackerpot_management_refused_total`. */
@@ -136,7 +173,13 @@ export class ManagementServer {
   private readonly outgoing: ((incident: Incident) => Incident) | undefined;
   private readonly intelExport: ResolvedIntelExportOptions;
   private readonly sensorSummary: (() => SensorSummary | Promise<SensorSummary>) | undefined;
+  private readonly triage: TriageService | undefined;
+  private policyChanges: PolicyChanges | undefined;
+  private readonly honeytokens: HoneytokenAdmin | undefined;
   private readonly startedAt = Date.now();
+  private readonly tracer: Tracer | undefined;
+  /** Requests admitted with a key or certificate, so their span may continue the caller's trace. */
+  private readonly admittedKeys = new WeakMap<http.IncomingMessage, string>();
   private server?: http.Server | https.Server;
   private tls: ManagementTlsOptions | undefined;
   private wss?: WebSocketServer;
@@ -154,6 +197,11 @@ export class ManagementServer {
   private streamDroppedTotal = 0;
   /** `/metrics` numbers, counted as incidents are published rather than read from the store. */
   private readonly counters = new IncidentCounters();
+  /**
+   * The same numbers per tenant, for a tenant-bound key's `/metrics`: a tenant's scrape must not
+   * carry counts that include another tenant's incidents. Bounded by `MAX_COUNTED_TENANTS`.
+   */
+  private readonly tenantCounters = new Map<string, IncidentCounters>();
   /** Shared with the metrics listener in the standalone service. */
   readonly readiness: Readiness;
 
@@ -163,7 +211,18 @@ export class ManagementServer {
     // channel; a broker passed in keeps whatever channel its owner gave it.
     this.broker = options.broker ?? new IncidentBroker((err) => options.onError?.(err as Error));
     // Subscribed at construction, so incidents published before `listen()` still count.
-    this.broker.subscribe((incident) => this.counters.record(incident));
+    this.broker.subscribe((incident) => {
+      this.counters.record(incident);
+      const tenant = incident.sensor?.tenant;
+      if (tenant === undefined) return;
+      let counters = this.tenantCounters.get(tenant);
+      if (counters === undefined) {
+        if (this.tenantCounters.size >= MAX_COUNTED_TENANTS) return;
+        counters = new IncidentCounters();
+        this.tenantCounters.set(tenant, counters);
+      }
+      counters.record(incident);
+    });
     this.keyRing = new KeyRing(options.apiKeys ?? [], options.keys ?? []);
     this.operatorLog = options.operatorLog;
     this.authRecorder = options.operatorLog ? new AuthFailureRecorder(options.operatorLog) : undefined;
@@ -177,6 +236,10 @@ export class ManagementServer {
     this.detectorFailures = options.detectorFailures;
     this.engineCounters = options.engineCounters;
     this.sensorSummary = options.sensor;
+    this.triage = options.triage;
+    this.policyChanges = options.policyChanges;
+    this.tracer = options.tracer;
+    this.honeytokens = options.honeytokens;
     this.privacy = options.privacy;
     this.revealAddress = options.revealAddress;
     this.outgoing = options.outgoing;
@@ -257,6 +320,14 @@ export class ManagementServer {
     return this.keyRing.expiringSoon(withinMs, now);
   }
 
+  /**
+   * Attaches the policy change controller after construction, for a caller (the standalone
+   * service) that builds it once the engine and this server both exist.
+   */
+  usePolicyChanges(changes: PolicyChanges | undefined): void {
+    this.policyChanges = changes;
+  }
+
   /** Requests refused so far, by reason. */
   get refusals(): Readonly<Record<ManagementRefusal, number>> {
     return { ...this.refused };
@@ -279,8 +350,10 @@ export class ManagementServer {
     req: http.IncomingMessage,
     path: string,
     access: RouteAccess,
-  ): { status: 401 | 403 | 429; error: string } | { status: 200; key: string | undefined } {
-    if (access === "public") return { status: 200, key: undefined };
+    tenancy: RouteTenancy = "refused",
+    search?: URLSearchParams,
+  ): { status: 400 | 401 | 403 | 429; error: string } | { status: 200; key: string | undefined; tenants: ReadonlySet<string> | undefined } {
+    if (access === "public") return { status: 200, key: undefined, tenants: undefined };
     // Rate-limit API-key brute force per peer IP. Keyed on the real socket address
     // (never a client header — this API is private and directly connected), so it
     // can't be evaded or weaponized against a victim via a forged header.
@@ -296,7 +369,7 @@ export class ManagementServer {
       this.authRecorder?.record({ actor: "anonymous", action: "auth.refused", target: path, peer: peerIp, detail: { reason: "certificate" } });
       return { status: 401, error: "unauthorized" };
     }
-    if (certificate === "sufficient") return { status: 200, key: "client-certificate" };
+    if (certificate === "sufficient") return this.scopeTenants(req, path, "client-certificate", undefined, tenancy, search);
     const check: KeyCheck = this.keyRing.authenticate(extractApiKey(req));
     if (!check.ok) {
       this.recordAuthFailure(peerIp);
@@ -315,7 +388,48 @@ export class ManagementServer {
       this.authRecorder?.record({ actor: check.key.name, action: "auth.forbidden", target: path, peer: peerIp, detail: { needs: access } });
       return { status: 403, error: `this key does not have the ${access} scope` };
     }
-    return { status: 200, key: check.key.name };
+    return this.scopeTenants(req, path, check.key.name, check.key.tenants, tenancy, search);
+  }
+
+  /**
+   * The tenant half of admitting a request, after the key is known: what the key is bound to,
+   * narrowed by `?tenant=`, checked against what the route can do. One place for every route
+   * and the live feed, so a route cannot forget it: a route that does not declare it filters
+   * by tenant refuses a bound key, and a request naming a tenant its key is not bound to is
+   * refused rather than quietly answered with the key's own tenants.
+   */
+  private scopeTenants(
+    req: http.IncomingMessage,
+    path: string,
+    key: string,
+    bound: ReadonlySet<string> | undefined,
+    tenancy: RouteTenancy,
+    search: URLSearchParams | undefined,
+  ): { status: 400 | 403; error: string } | { status: 200; key: string; tenants: ReadonlySet<string> | undefined } {
+    const peer = req.socket.remoteAddress ?? "unknown";
+    const raw = search?.get("tenant") ?? null;
+    let requested: string[] | undefined;
+    if (raw !== null) {
+      const parsed = parseTenantParam(raw);
+      if (typeof parsed === "string") return { status: 400, error: `tenant ${parsed}` };
+      requested = parsed;
+    }
+    if (tenancy === "refused") {
+      if (bound !== undefined) {
+        this.refused.forbidden += 1;
+        this.authRecorder?.record({ actor: key, action: "auth.forbidden", target: path, peer, detail: { needs: "a key not bound to tenants" } });
+        return { status: 403, error: "this key is bound to tenants, and this route cannot be limited to a tenant's data" };
+      }
+      if (requested !== undefined) return { status: 400, error: "this route cannot be limited to a tenant, so ?tenant= is not accepted here" };
+      return { status: 200, key, tenants: undefined };
+    }
+    const tenants = effectiveTenants(bound, requested);
+    if (tenants === "outside") {
+      this.refused.forbidden += 1;
+      this.authRecorder?.record({ actor: key, action: "auth.forbidden", target: path, peer, detail: { needs: "a tenant outside the key's binding" } });
+      return { status: 403, error: "this key is not bound to every tenant named in ?tenant=" };
+    }
+    return { status: 200, key, tenants };
   }
 
   /** Feed an incident into the live feed + webhooks. Wire the engine's onHit to this. */
@@ -324,7 +438,10 @@ export class ManagementServer {
   };
 
   async listen(): Promise<void> {
-    const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => void this.handleHttp(req, res);
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
+      if (this.tracer !== undefined) this.traceRequest(this.tracer, req, res);
+      void this.handleHttp(req, res);
+    };
     this.server = this.tls ? https.createServer(serverTlsOptions(this.tls), handler) : http.createServer(handler);
     hardenHttpServer(this.server);
 
@@ -473,13 +590,20 @@ export class ManagementServer {
 
       // 401 is "who are you", 403 is "not with this key": a client told 403 knows its key
       // works and needs a scope, rather than rotating a credential that was never the problem.
-      const admitted = this.admit(req, path, this.routes.accessFor(method, path));
+      const route = this.routes.lookup(method, path);
+      const admitted = this.admit(req, path, route.access, route.tenants, url.searchParams);
       if (admitted.status !== 200) {
         if (admitted.status === 429) res.setHeader("Retry-After", "60");
         if (admitted.status === 401) res.setHeader("WWW-Authenticate", "Bearer");
         this.sendJson(res, admitted.status, { error: admitted.error });
         return;
       }
+      // Every read below goes through `store`: the whole store for an unbound key, and for a
+      // tenant-bound one (or `?tenant=`) a view holding only those tenants' incidents, so each
+      // list and aggregate is computed from that tenant's records alone.
+      const tenants = admitted.tenants;
+      const store = tenantView(this.store, tenants);
+      if (admitted.key !== undefined && this.tracer !== undefined) this.admittedKeys.set(req, admitted.key);
 
       if (method === "GET" && path === "/oplog") {
         if (this.operatorLog?.query === undefined) {
@@ -501,13 +625,13 @@ export class ManagementServer {
       }
 
       if (method === "GET" && path === "/incidents") {
-        this.sendJson(res, 200, { incidents: await listIncidents(this.store, url.searchParams) });
+        this.sendJson(res, 200, { incidents: await listIncidents(store, url.searchParams) });
         return;
       }
       const idMatch = path.match(/^\/incidents\/([^/]+)$/);
       if (method === "GET" && idMatch) {
         const id = ManagementServer.decodeSegment(idMatch[1]!);
-        const incident = id !== undefined ? await getIncident(this.store, id) : undefined;
+        const incident = id !== undefined ? await getIncident(store, id) : undefined;
         if (!incident) {
           this.sendJson(res, 404, { error: "not found" });
           return;
@@ -518,15 +642,21 @@ export class ManagementServer {
       // Scope: `stats:read`. A summary of this sensor — identity, version, config hash, counters —
       // with nothing captured from attackers in it, so it sits with the other aggregate reads.
       if (method === "GET" && path === "/sensor") {
-        this.sendJson(res, 200, { sensor: await this.sensor() });
+        const sensor = await this.sensor();
+        // A bound key learns about a sensor only when that sensor is one of its tenants'.
+        if (tenants !== undefined && (sensor.tenant === undefined || !tenants.has(sensor.tenant))) {
+          this.sendJson(res, 404, { error: "this sensor does not belong to the tenants this request may read" });
+          return;
+        }
+        this.sendJson(res, 200, { sensor });
         return;
       }
       if (method === "GET" && path === "/stats") {
-        this.sendJson(res, 200, await computeStats(this.store));
+        this.sendJson(res, 200, await computeStats(store));
         return;
       }
       if (method === "GET" && path === "/metrics") {
-        const body = await this.metricsText();
+        const body = tenants === undefined ? await this.metricsText() : this.tenantMetricsText(tenants);
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
         res.end(body);
@@ -534,26 +664,26 @@ export class ManagementServer {
       }
       if (method === "GET" && path === "/ioc") {
         const minScore = Number(url.searchParams.get("min_score") ?? 0) || 0;
-        this.sendJson(res, 200, { indicators: this.revealIoc(await computeIoc(this.store, minScore), false) });
+        this.sendJson(res, 200, { indicators: this.revealIoc(await computeIoc(store, minScore), false) });
         return;
       }
       if (method === "GET" && path === "/ioc.txt") {
         // Plain newline-separated IPs for direct firewall / ipset consumption.
         const minScore = Number(url.searchParams.get("min_score") ?? 0) || 0;
-        const ips = this.revealIoc(await computeIoc(this.store, minScore), true).map((e) => e.ip);
+        const ips = this.revealIoc(await computeIoc(store, minScore), true).map((e) => e.ip);
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/plain; charset=utf-8");
         res.end(ips.length ? ips.join("\n") + "\n" : "");
         return;
       }
       if (method === "GET" && path === "/sessions") {
-        this.sendJson(res, 200, { sessions: await computeSessions(this.store) });
+        this.sendJson(res, 200, { sessions: await computeSessions(store) });
         return;
       }
       const sessionMatch = path.match(/^\/sessions\/([^/]+)$/);
       if (method === "GET" && sessionMatch) {
         const sip = ManagementServer.decodeSegment(sessionMatch[1]!);
-        const sessions = sip !== undefined ? await computeSessions(this.store, sip) : [];
+        const sessions = sip !== undefined ? await computeSessions(store, sip) : [];
         if (sessions.length === 0) {
           this.sendJson(res, 404, { error: "no session for that IP" });
           return;
@@ -562,13 +692,13 @@ export class ManagementServer {
         return;
       }
       if (method === "GET" && path === "/actors") {
-        this.sendJson(res, 200, { actors: await computeActors(this.store) });
+        this.sendJson(res, 200, { actors: await computeActors(store) });
         return;
       }
       const actorMatch = path.match(/^\/actors\/([^/]+)$/);
       if (method === "GET" && actorMatch) {
         const fp = ManagementServer.decodeSegment(actorMatch[1]!);
-        const actors = fp !== undefined ? await computeActors(this.store, fp) : [];
+        const actors = fp !== undefined ? await computeActors(store, fp) : [];
         if (actors.length === 0) {
           this.sendJson(res, 404, { error: "no actor with that fingerprint" });
           return;
@@ -581,15 +711,27 @@ export class ManagementServer {
       if (method === "GET" && path === "/misp/event.json") {
         const raw = url.searchParams.get("min_score");
         const minScore = raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : this.intelExport.minScore;
-        this.sendJson(res, 200, buildMispEvent(collectObservations(await this.store.list(), { minScore }), this.intelExport));
+        this.sendJson(res, 200, buildMispEvent(collectObservations(await store.list(), { minScore }), this.intelExport));
         return;
       }
       if (this.intelExport.taxii && (path === "/taxii2" || path.startsWith("/taxii2/"))) {
-        const answer = await handleTaxii({ method, path, search: url.searchParams, accept: req.headers.accept }, this.store, this.intelExport);
+        const answer = await handleTaxii({ method, path, search: url.searchParams, accept: req.headers.accept }, store, this.intelExport);
         if (answer) {
           res.statusCode = answer.status;
           for (const [name, value] of Object.entries(answer.headers)) res.setHeader(name, value);
           res.end(JSON.stringify(answer.body));
+          return;
+        }
+      }
+
+      if (await this.handleTriage(req, res, method, path, url, admitted.key ?? "management-api")) return;
+      // `honeytokens:read` to list, `admin` to plant or retire (the route table).
+      if (path === "/honeytokens" || path.startsWith("/honeytokens/")) {
+        const answer = await handleHoneytokenRoute(req, method, path, this.honeytokens, admitted.key ?? "management-api");
+        if (answer) {
+          // A create answer carries token material: it must not sit in any cache on the way.
+          res.setHeader("Cache-Control", "no-store");
+          this.sendJson(res, answer.status, answer.body);
           return;
         }
       }
@@ -611,11 +753,28 @@ export class ManagementServer {
         const actor = admitted.key ?? "management-api";
         const onBehalf = (url.searchParams.get("by") ?? "").slice(0, 128);
         const by = onBehalf ? `${actor} (for ${onBehalf})` : actor;
-        if (method === "GET") this.sendJson(res, 200, await this.privacy.export(address, { by }));
-        else {
-          const report = await this.privacy.erase(address, { by });
-          this.sendJson(res, report.errors.length > 0 ? 207 : 200, report);
+        const scoped = tenants === undefined ? { by } : { by, tenants: [...tenants] };
+        try {
+          if (method === "GET") this.sendJson(res, 200, await this.privacy.export(address, scoped));
+          else {
+            const report = await this.privacy.erase(address, scoped);
+            this.sendJson(res, report.errors.length > 0 ? 207 : 200, report);
+          }
+        } catch (err) {
+          // An erasure that would reach another tenant's records is refused, not partly done.
+          if (err instanceof Error && err.name === "SubjectScopeError") {
+            this.sendJson(res, 403, { error: err.message });
+            return;
+          }
+          throw err;
         }
+        return;
+      }
+
+      // Controlled policy changes, at policy:read / policy:write in the route table.
+      const policyAnswer = await handlePolicyRoute({ method, path, search: url.searchParams, key: admitted.key, body: () => readBody(req) }, this.policyChanges);
+      if (policyAnswer) {
+        this.sendJson(res, policyAnswer.status, policyAnswer.body);
         return;
       }
 
@@ -624,6 +783,110 @@ export class ManagementServer {
       this.onError?.(err as Error);
       this.sendJson(res, 500, { error: "internal error" });
     }
+  }
+
+  /**
+   * The triage routes. Answers false when the path is not one of them. Scopes are in the route
+   * table: reads `incidents:read`, status, owner and comments `triage:write`, suppression writes
+   * `admin`. Every write is attributed to the key that was admitted.
+   */
+  private async handleTriage(req: http.IncomingMessage, res: http.ServerResponse, method: string, path: string, url: URL, actor: string): Promise<boolean> {
+    const isTriagePath = path === "/triage" || path === "/triage/bulk" || path === "/suppressions" || path.startsWith("/suppressions/") || /^\/(incidents|cases)\/[^/]+\/(triage|comments)$/.test(path);
+    if (!isTriagePath) return false;
+    const triage = this.triage;
+    if (!triage) {
+      this.sendJson(res, 404, { error: "triage is off: set [triage] enabled = true to turn it on" });
+      return true;
+    }
+    const body = async (): Promise<unknown> => {
+      try {
+        return JSON.parse((await readBody(req)) ?? "") as unknown;
+      } catch {
+        throw new TriageError("this endpoint takes a JSON object");
+      }
+    };
+    try {
+      if (path === "/triage" && method === "GET") {
+        const query: TriageQuery = {};
+        const status = url.searchParams.get("status");
+        if (status !== null) {
+          if (!isTriageStatus(status)) throw new TriageError('status must be one of "new", "acknowledged", "false_positive", "resolved"');
+          query.status = status;
+        }
+        const owner = url.searchParams.get("owner");
+        if (owner !== null) query.owner = owner.slice(0, TRIAGE_LIMITS.maxFieldChars);
+        const kind = url.searchParams.get("kind");
+        if (kind === "incident" || kind === "case") query.kind = kind;
+        const limit = Number(url.searchParams.get("limit") ?? "");
+        query.limit = Number.isFinite(limit) && limit > 0 ? Math.min(limit, 1000) : 100;
+        this.sendJson(res, 200, { records: await triage.list(query) });
+        return true;
+      }
+      if (path === "/triage/bulk" && method === "POST") {
+        const payload = (await body()) as { ids?: unknown };
+        const patch = TriageService.parsePatch(payload);
+        if (!Array.isArray(payload?.ids) || payload.ids.some((id) => typeof id !== "string")) throw new TriageError("expected ids: an array of incident ids");
+        const ids = payload.ids as string[];
+        if (ids.length > TRIAGE_LIMITS.maxBulk) throw new TriageError(`at most ${TRIAGE_LIMITS.maxBulk} incidents in one change, got ${ids.length}`);
+        const subjects: TriageSubject[] = [];
+        for (const id of ids) {
+          const incident = await getIncident(this.store, id);
+          if (incident) subjects.push(incidentSubject(incident));
+        }
+        if (subjects.length === 0) throw new TriageError("none of those incidents exist", 404);
+        this.sendJson(res, 200, { ...(await triage.bulk(subjects, patch, actor)), missing: ids.length - subjects.length });
+        return true;
+      }
+      if (path === "/suppressions") {
+        if (method === "GET") {
+          this.sendJson(res, 200, { suppressions: await triage.suppressions() });
+          return true;
+        }
+        if (method === "POST") {
+          this.sendJson(res, 201, { suppression: await triage.suppress(triage.parseSuppression(await body()), actor) });
+          return true;
+        }
+      }
+      const ruleMatch = path.match(/^\/suppressions\/([^/]+)$/);
+      if (ruleMatch && method === "DELETE") {
+        const id = ManagementServer.decodeSegment(ruleMatch[1]!);
+        if (id === undefined || !(await triage.unsuppress(id, actor))) throw new TriageError("no suppression with that id", 404);
+        this.sendJson(res, 200, { removed: id });
+        return true;
+      }
+      const recordMatch = path.match(/^\/(incidents|cases)\/([^/]+)\/(triage|comments)$/);
+      if (recordMatch) {
+        const id = ManagementServer.decodeSegment(recordMatch[2]!);
+        let subject: TriageSubject | undefined;
+        if (id !== undefined && recordMatch[1] === "incidents") {
+          const incident = await getIncident(this.store, id);
+          subject = incident ? incidentSubject(incident) : undefined;
+          if (!subject) throw new TriageError("no incident with that id", 404);
+        } else if (id !== undefined) {
+          subject = caseSubject(id);
+          if (!subject) throw new TriageError('a case id is "ip:<address>" or "actor:<fingerprint>"');
+        }
+        if (!subject) throw new TriageError("not found", 404);
+        if (recordMatch[3] === "triage" && method === "GET") {
+          this.sendJson(res, 200, { triage: await triage.get(subject) });
+          return true;
+        }
+        if (recordMatch[3] === "triage" && method === "PATCH") {
+          this.sendJson(res, 200, { triage: await triage.update(subject, TriageService.parsePatch(await body()), actor) });
+          return true;
+        }
+        if (recordMatch[3] === "comments" && method === "POST") {
+          const payload = (await body()) as { text?: unknown } | null;
+          this.sendJson(res, 201, { triage: await triage.comment(subject, payload?.text, actor) });
+          return true;
+        }
+      }
+      this.sendJson(res, 405, { error: "that method is not served on this path" });
+    } catch (error) {
+      if (!(error instanceof TriageError)) throw error;
+      this.sendJson(res, error.status, { error: error.message });
+    }
+    return true;
   }
 
   /**
@@ -654,14 +917,17 @@ export class ManagementServer {
     // unmetered API-key brute-force oracle: an attacker who could reach the management
     // port simply guessed over `GET /stream?api_key=…` forever, and the 20-failures-per
     // -minute ceiling on /incidents never saw a single one of those attempts.
-    const admitted = this.admit(req, url.pathname, this.routes.accessFor("GET", url.pathname));
+    const route = this.routes.lookup("GET", url.pathname);
+    const admitted = this.admit(req, url.pathname, route.access, route.tenants, url.searchParams);
     if (admitted.status !== 200) {
-      const line = admitted.status === 429 ? "429 Too Many Requests\r\nRetry-After: 60" : admitted.status === 403 ? "403 Forbidden" : "401 Unauthorized";
+      const line =
+        admitted.status === 429 ? "429 Too Many Requests\r\nRetry-After: 60" : admitted.status === 403 ? "403 Forbidden" : admitted.status === 400 ? "400 Bad Request" : "401 Unauthorized";
       socket.write(`HTTP/1.1 ${line}\r\n\r\n`);
       socket.destroy();
       return;
     }
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.onWsConnection(ws));
+    const tenants = admitted.tenants;
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.onWsConnection(ws, tenants));
   }
 
   /** Live-feed incidents dropped because a viewer was not reading fast enough. */
@@ -669,7 +935,7 @@ export class ManagementServer {
     return this.streamDroppedTotal;
   }
 
-  private onWsConnection(ws: WebSocket): void {
+  private onWsConnection(ws: WebSocket, tenants?: ReadonlySet<string>): void {
     ws.send(JSON.stringify({ type: "connected", ts: new Date().toISOString() }));
     // `ws.send` never refuses. A viewer that stops reading (a frozen tab, a closed laptop,
     // a deliberately stalled client holding an API key) made every send queue in this
@@ -681,6 +947,9 @@ export class ManagementServer {
     let stalledSince: number | undefined;
     const unsubscribe = this.broker.subscribe((incident) => {
       if (ws.readyState !== ws.OPEN) return;
+      // A tenant-bound viewer hears only its tenants' incidents; the rest are not its to miss,
+      // so they are skipped before the lag accounting rather than counted as dropped.
+      if (!inTenantScope(incident, tenants)) return;
       if (ws.bufferedAmount > ManagementServer.WS_MAX_BUFFERED_BYTES) {
         dropped += 1;
         this.streamDroppedTotal += 1;
@@ -722,13 +991,55 @@ export class ManagementServer {
   }
 
   /**
+   * One span per request, ended when the response finishes. Whether it continues the caller's
+   * trace is decided at the end, once authentication has run: only an admitted request may.
+   */
+  private traceRequest(tracer: Tracer, req: http.IncomingMessage, res: http.ServerResponse): void {
+    const path = (req.url ?? "/").split("?")[0] ?? "/";
+    if (path === "/health" || path === "/ready") return;
+    const trace = tracer.begin("hackerpot.management", SpanKind.SERVER, { "http.request.method": req.method ?? "GET", "url.path": path });
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      const key = this.admittedKeys.get(req);
+      trace.incoming(req.headers["traceparent"], key !== undefined);
+      if (key !== undefined) trace.set("hackerpot.management.key", key);
+      trace.set("http.response.status_code", res.statusCode);
+      trace.finish(res.statusCode >= 500 ? { force: true, error: `answered ${res.statusCode}` } : {});
+    };
+    res.once("finish", finish);
+    res.once("close", finish);
+  }
+
+  /** Webhook deliveries this server's `[[management.webhooks]]` dropped at their in-flight cap. */
+  get webhookDropped(): number {
+    return this.webhooks?.droppedCount ?? 0;
+  }
+
+  /** Keys with an expiry, by name, for `hackerpot_management_key_expiry_seconds`. */
+  keyExpiries(): { name: string; expiresAt: number }[] {
+    return this.keyRing.expiries();
+  }
+
+  /**
    * The Prometheus exposition `GET /metrics` serves: counted as incidents are published, so it
    * never reads the store and its counters only rise. Public so an in-process dashboard shows
    * the same numbers the scrape does.
    */
   async metricsText(): Promise<string> {
     const extra = this.metricsProvider ? await this.metricsProvider() : undefined;
-    const text = this.counters.render(extra, { stream_dropped_total: this.streamDroppedTotal }, this.detectorFailures?.(), this.engineCounters?.());
+    const engine = this.engineCounters?.();
+    // Build identity and webhook drops are present from the first scrape even for a server
+    // embedded without the service around it: the sensor summary supplies the one, this
+    // server's own dispatcher the other.
+    const sensor = engine?.operational?.build === undefined ? await this.sensor() : undefined;
+    const operational = {
+      ...engine?.operational,
+      build: engine?.operational?.build ?? { version: sensor?.version ?? VERSION, configHash: sensor?.configHash ?? "", sensor: sensor?.id ?? defaultSensorId(), site: sensor?.site ?? "" },
+      webhookDropped: { ...engine?.operational?.webhookDropped, management: this.webhookDropped },
+    };
+    const text = this.counters.render(extra, { stream_dropped_total: this.streamDroppedTotal }, this.detectorFailures?.(), { ...engine, operational });
     // Labelled by reason, which the counter renderer above does not do. The reasons are a
     // fixed set of our own words, so nothing here needs escaping.
     const refused = [
@@ -736,7 +1047,21 @@ export class ManagementServer {
       "# TYPE hackerpot_management_refused_total counter",
       ...Object.entries(this.refused).map(([reason, count]) => `hackerpot_management_refused_total{reason="${reason}"} ${count}`),
     ].join("\n");
-    return `${text.endsWith("\n") ? text : `${text}\n`}${refused}\n`;
+    const triage = this.triage ? this.triage.metricsText() : "";
+    return `${text.endsWith("\n") ? text : `${text}\n`}${refused}\n${renderKeyExpiry(this.keyRing.expiries())}${renderReadinessMetrics(await this.readiness.report())}${triage}`;
+  }
+
+  /**
+   * The exposition a tenant-bound key's `/metrics` answers: only the incident counters of its
+   * own tenants, counted as their incidents were published. Nothing the process counts across
+   * every tenant (engine counters, refusals, extra gauges, the live feed's drops) is included,
+   * because each of those would carry other tenants' traffic. One tenant reads as a plain
+   * exposition; several are written once each with a `tenant` label.
+   */
+  tenantMetricsText(tenants: ReadonlySet<string>): string {
+    const parts = [...tenants].sort().map((tenant) => ({ name: tenant, text: (this.tenantCounters.get(tenant) ?? new IncidentCounters()).render(undefined, undefined, new Map()) }));
+    if (parts.length === 1) return parts[0]!.text;
+    return mergeExpositions(parts, "tenant");
   }
 
   address(): ReturnType<http.Server["address"]> {

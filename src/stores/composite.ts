@@ -1,5 +1,5 @@
 import { queryHits } from "./query.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 
 /**
  * Fans every hit out to several stores at once, reading back from the first
@@ -32,6 +32,11 @@ export class CompositeStore implements HitStore {
 
   scoreFor(ip: string): number | Promise<number> {
     return this.primary.scoreFor(ip);
+  }
+
+  /** Annotates every member that can be annotated; the rest are append-only and skipped. */
+  async annotate(id: string, patch: HitAnnotation): Promise<void> {
+    await Promise.all(this.stores.map((store) => store.annotate?.(id, patch)));
   }
 
   /** Ready when every member that can be pinged answers: a write fans out to all of them. */

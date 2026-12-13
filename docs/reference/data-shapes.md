@@ -52,8 +52,23 @@ WebSocket and webhooks push, and `onHit` receives.
   //                       The standalone service always stamps it (the id defaults to the
   //                       hostname); the library only when `sensor` is passed. `site` and `tags`
   //                       appear only when configured. See operations/fleet.md
+  //                       "tenant" is added when [sensor] tenant is set: the customer the sensor
+  //                       belongs to, which readers bound to tenants are filtered by. See
+  //                       operations/multi-tenancy.md
+  //   "suppressed"        the id of the triage suppression that covered every detection
+  //   "alert"             false with "suppressed": recorded and scored, kept out of alerts.
+  //                       See operations/triage.md
+  //   "honeytoken"        { "id", "kind", "location", "owner"?, "fingerprint" }: the registered
+  //                       token this request used; see detection/honeytoken-registry.md
+  //   "reputation"        { "verdict", "checkedAt", "sources": [...], "scoreBump"? }: what
+  //                       AbuseIPDB and GreyNoise said about the address; context, never proof.
+  //                       See operations/reputation.md
 }
 ```
+
+A request that used a registered honeytoken has the token's material replaced by
+`[honeytoken <fingerprint>]` in `path`, `rawPath`, `headers`, `body` and every detection summary
+before the incident is stored or sent anywhere.
 
 ### A detection
 
@@ -177,6 +192,86 @@ Newest first. Each entry is one line of the [operator log](../operations/operato
 every field is described. `actor`, `target` and `detail` can quote a client (a refused call
 records the route it asked for).
 
+### Triage: `GET /triage`, `GET /incidents/:id/triage`, `GET /suppressions`
+
+```jsonc
+// GET /incidents/:id/triage, PATCH …, POST …/comments → { "triage": record }
+{
+  "target": "incident:86610780-8cbe-449d-aa2d-f2602b5b2f53",  // or "case:ip:<address>", "case:actor:<fingerprint>"
+  "kind": "incident",                                           // or "case"
+  "status": "acknowledged",                                     // new | acknowledged | false_positive | resolved
+  "owner": "jo",                                                // when set
+  "detector": "decoy-path", "ip": "203.0.113.7",                // copied from the incident
+  "createdAt": "…", "updatedAt": "…", "updatedBy": "soc-key",
+  "comments": [{ "id": "…", "author": "soc-key", "at": "…", "text": "our scanner" }]
+}
+```
+
+`GET /triage` answers `{ "records": [...] }` with the same fields minus `comments`, plus
+`commentCount`. An incident with no record answers a fresh `new` one. `GET /suppressions` answers
+`{ "suppressions": [{ "id", "detector", "path"?, "address"?, "fingerprint"?, "reason", "author",
+"createdAt", "expiresAt" }] }`. Comments and reasons are free text typed by operators. An erasure
+report gains `{ "store": "triage", "removed": n, "scores": 0 }` and an export `"triage": [records]`.
+See [incident triage](../operations/triage.md).
+
+### `GET /policy/versions`, `GET /policy/versions/:id`, `GET /policy/diff`
+
+```jsonc
+{ "versions": [ { "id": "8", "seq": 8, "createdAt": "…", "author": "alice@example.com", "source": "dashboard",
+    "reason": "tarpit .env probes", "hash": "3b1f…", "rules": 4, "blockThreshold": 40, "tarpitThreshold": 15,
+    "proposal": "p-…", "approvedBy": ["bob@example.com"] } ],   // proposal, approvedBy, rollbackOf, preset: when set
+  "live": "8", "backend": "file" }
+```
+
+Newest first, each version without its rules; `GET /policy/versions/:id` answers `{ "version": … }`
+with `spec` in their place: `blockThreshold`, `tarpitThreshold`, `preset`, `rules` in the
+[`[[policy.rules]]`](configuration.md#policyrules) shape, patterns as text. `source` is `file`,
+`dashboard`, `api` or `rollback`.
+
+```json
+{ "diff": { "from": "7", "to": "8", "same": false,
+    "settings": [{ "field": "block_threshold", "before": 40, "after": 30 }],
+    "added": [{ "id": "env-probe", "respondWith": "tarpit", "pathPrefix": "/.env" }], "removed": [],
+    "changed": [{ "id": "wp", "fields": [{ "field": "respond_with", "before": "tarpit", "after": "block" }] }],
+    "reordered": { "before": ["a", "b"], "after": ["b", "a"] },
+    "text": ["~ block_threshold: 40 -> 30", "+ rule env-probe", "…"] } }
+```
+
+`reordered` is absent when the order did not change. `to` defaults to the live version.
+
+### `/policy/proposals`
+
+```jsonc
+{ "proposal": { "id": "p-…", "createdAt": "…", "expiresAt": "…", "author": "alice@example.com", "source": "api",
+    "reason": "…", "hash": "…", "spec": { "…": "as above" }, "base": "7",   // rollbackOf: when it restores a version
+    "status": "pending",                 // pending, approved, rejected, expired
+    "approvals": [{ "by": "bob@example.com", "at": "…" }], "approversMin": 1,
+    "decision": { "status": "approved", "by": "bob@example.com", "at": "…" },   // once decided
+    "version": "8",                      // the version an approval produced
+    "diff": { "…": "as above" }, "diffText": ["…"],
+    "shadow": { "…": "the shadow report" } } }   // when it ran in shadow on this process
+```
+
+`GET /policy/proposals` answers `{ "proposals": [...], "settings": {...} }`; a `POST` that applied at
+once answers `200` with `{ "version": … }` (and `"unchanged": true` when it matched the live policy).
+
+The shadow report:
+
+```jsonc
+{ "proposal": "p-…", "startedAt": "…", "endsAt": "…", "running": true, "sampleRate": 1, "blockRequiresProof": false,
+  "seen": 1200, "compared": 1180, "dropped": 0, "same": 1101, "differ": 79,
+  "live": { "tarpit": 900, "block": 280 }, "candidate": { "tarpit": 830, "block": 350 },
+  "transitions": { "tarpit -> block": 70, "block -> tarpit": 9 },
+  "unprovenBlocks": 12, "errors": 0,
+  "samples": [{ "id": "…", "timestamp": "…", "ip": "…", "path": "/.env", "was": "tarpit", "now": "block",
+    "rule": "env-probe", "reason": "…" }] }   // downgradedFrom: "block" when the proof guard would refuse it
+```
+
+At most 20 samples, each a hit the two policies answered differently, with `ip` as the hit
+recorded it. A proposal withdrawn by its proposer shows as `rejected` with the proposer in
+`decision.by`. See
+[shadow comparison](../responses/policy-changes.md#shadow-comparison-before-switching).
+
 ### `GET /health`, `GET /ready`
 
 ```json
@@ -202,8 +297,36 @@ listener serves both with the same shapes.
   "errors": [] }
 ```
 
-`subject` is the token with pseudonymisation on, otherwise the address. An erasure with a non-empty
+`subject` is the token with pseudonymisation on, otherwise the address. Through a key bound to tenants
+an export holds only those tenants' records, and an erasure reaching any other record is refused with
+`403`; see [privacy](../operations/privacy.md#tenants). An erasure with a non-empty
 `errors` answers `207`. See [privacy](../operations/privacy.md#access-and-erasure-requests).
+
+### Honeytokens
+
+`GET /honeytokens` answers `{ "honeytokens": [...] }`, `GET /honeytokens/:id` and
+`POST /honeytokens/:id/retire` answer `{ "honeytoken": {...} }`, each record without its material:
+
+```jsonc
+{
+  "id": "ht_q7xj2m4tb5nr",
+  "kind": "aws",                          // aws, database, bearer, url, hostname, document
+  "match": "substring",                   // path, substring or sha256: how it is watched
+  "fingerprint": "3f9a0c1d22b4",          // the only name the material ever has outside the registry
+  "location": "github.com/acme/billing/.env",
+  "owner": "platform",                    // owner, system, tags, expiresAt: when given
+  "createdAt": "2026-12-13T09:00:00.000Z",
+  "status": "triggered",                  // active, triggered or retired
+  "firstUsedAt": "2026-12-13T10:04:10.000Z",
+  "lastUsedAt": "2026-12-13T10:06:52.000Z",
+  "uses": 3,
+  "updatedAt": "2026-12-13T10:06:52.000Z"
+}
+```
+
+`POST /honeytokens` answers `201` with `{ "honeytoken", "material", "snippet" }`, plus
+`"file": { "name", "contentType", "base64" }` for a document token. That answer is the only time
+the material leaves the registry.
 
 ### `GET /sensor`
 
@@ -213,6 +336,7 @@ listener serves both with the same shapes.
     "id": "web-1",
     "site": "eu-west",                    // absent when not configured
     "tags": ["edge"],
+    "tenant": "acme",                     // absent when not configured; a key bound to other tenants gets 404
     "version": "0.4.1",                   // the package this sensor runs
     "node": "v22.11.0",
     "startedAt": "2026-09-15T08:00:00.000Z",
@@ -284,7 +408,9 @@ authentication names somebody, `viewer`:
 { "viewer": { "name": "akadmin", "role": "analyst", "signOut": "/auth/logout", "csrf": "…" } }
 ```
 
-`signOut` and `csrf` are present for a single sign-on session only.
+`signOut` and `csrf` are present for a single sign-on session only. `tenants` is present when the viewer
+is bound to tenants (see [multiple customers](../operations/multi-tenancy.md#dashboard-viewers)); every
+endpoint then answers from those tenants' incidents alone.
 
 ## Dashboard access events
 
@@ -371,7 +497,14 @@ One JSON object per line on stdout (with `[logging] format = "json"`). A hit:
 ```
 
 `sensor` and `site` are added after the request fields when the hit is stamped, which in the
-standalone service is always. `headers` and `body` are added with `include_headers` and `include_body`. Every other kind is listed in
+standalone service is always. `reputation` (a one-phrase summary such as
+`malicious: AbuseIPDB 100% (412 reports)`) and `honeytoken` (the token's id) are added when the
+incident has them; a registered token's use also writes its own line:
+
+```json
+{"ts":"…","kind":"honeytoken","ip":"203.0.113.9","token":"ht_q7xj2m4tb5nr","tokenKind":"aws","fingerprint":"3f9a0c1d22b4","location":"github.com/acme/billing/.env","owner":"platform","hit":"…","detail":"token planted in github.com/acme/billing/.env was used from 203.0.113.9"}
+```
+ `headers` and `body` are added with `include_headers` and `include_body`. Every other kind is listed in
 [operations](../operations/index.md#the-service-log). With `format = "ecs"` each line is an ECS
 document instead; see [field mappings](field-mappings.md#the-ecs-log-format). Two kinds carry data governance:
 
@@ -407,4 +540,5 @@ its own format and clipped per field.
 
 - [How it works](../concepts/how-it-works.md#what-a-hit-records) — what each incident field means
 - [Field mappings](field-mappings.md) — the same incident as CEF, LEEF, ECS and OCSF
+- [The honeytoken registry](../detection/honeytoken-registry.md) · [Reputation lookups](../operations/reputation.md)
 - [Management API](../operations/management-api.md) · [Webhooks](../operations/webhooks.md)

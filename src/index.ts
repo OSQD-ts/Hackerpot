@@ -42,6 +42,45 @@ export * from "./dashboard/index.js";
 export * from "./stores/index.js";
 // Pseudonymisation and data-subject requests. See docs/operations/privacy.md.
 export * from "./privacy/index.js";
+// Incident triage: statuses, owners, comments and suppressions, with the stores they live in.
+// Public so a deployment wiring its own server can share one service between the management
+// API and the dashboard, and so the caps are importable for a config that wants to check one.
+// See docs/operations/triage.md.
+export {
+  FileTriageStore,
+  MemoryTriageStore,
+  OPEN_TRIAGE_STATUSES,
+  RedisTriageStore,
+  SuppressionSet,
+  TRIAGE_LIMITS,
+  TRIAGE_STATUSES,
+  TriageError,
+  TriageService,
+  caseSubject,
+  globMatch,
+  incidentSubject,
+  isTriageStatus,
+  withSuppressions,
+} from "./triage/index.js";
+export type {
+  FileTriageStoreOptions,
+  MemoryTriageStoreOptions,
+  RedisTriageStoreOptions,
+  Suppression,
+  SuppressionInput,
+  SuppressionMarker,
+  TriageComment,
+  TriagePatch,
+  TriageQuery,
+  TriageRecord,
+  TriageRedisClient,
+  TriageServiceOptions,
+  TriageStatus,
+  TriageStore,
+  TriageSubject,
+  TriageSummary,
+} from "./triage/index.js";
+export * from "./secrets/index.js";
 // The caps are public so a threshold above one can be refused rather than silently ignored.
 export { ActivityRegistry, DEFAULT_MAX_EVENTS, FingerprintRegistry, IpTracker, MAX_IPS_PER_FINGERPRINT, MAX_PATH_CHARS } from "./state.js";
 export type { RequestEvent } from "./state.js";
@@ -74,6 +113,26 @@ export { OtlpExporter } from "./notify/otel.js";
 export type { OtlpExporterOptions } from "./notify/otel.js";
 export type { SinkStats } from "./notify/batch.js";
 export type { SinkCounters } from "./management/metrics.js";
+// Paging and ticketing: each a NotifySink that folds incidents into groups, so a burst opens one
+// alert, with its own hourly cap and a bounded request queue. `PagingSink` takes any adapter.
+export { PagingSink, adfDocument, alertSuppressed, dashboardLink, groupKey, jiraWikiText, pagingContent, pagingLevel, serviceNowText } from "./notify/paging.js";
+export type { PagingAdapter, PagingContent, PagingGroupBy, PagingGroupRef, PagingLevel, PagingResolution, PagingSinkOptions, PagingSinkStats } from "./notify/paging.js";
+export { PAGERDUTY_EVENTS_URL, PagerDutyAdapter, PagerDutySink } from "./notify/pagerduty.js";
+export type { PagerDutySeverity, PagerDutySinkOptions } from "./notify/pagerduty.js";
+export { OPSGENIE_URLS, OpsgenieAdapter, OpsgenieSink, parseOpsgenieResponder } from "./notify/opsgenie.js";
+export type { OpsgeniePriority, OpsgenieRegion, OpsgenieResponder, OpsgenieSinkOptions } from "./notify/opsgenie.js";
+export { ServiceNowAdapter, ServiceNowSink, serviceNowBaseUrl } from "./notify/servicenow.js";
+export type { ServiceNowLevel, ServiceNowSinkOptions } from "./notify/servicenow.js";
+export { JiraAdapter, JiraSink } from "./notify/jira.js";
+export type { JiraDeployment, JiraSinkOptions } from "./notify/jira.js";
+// Traces without the SDK: the recorder the engine, the management API, the protocol listeners and
+// the sinks share, and the `traceparent` reader, public so an embedding can build one tracer and
+// hand it to each (`OtlpExporter.exportSpans` is where kept spans go). The cap is public so a
+// caller can see how many spans one trace keeps rather than learn it from a dropped span.
+export { MAX_SPANS_PER_TRACE, SpanKind, Tracer, formatTraceparent, parseTraceparent } from "./notify/trace.js";
+export type { FinishedSpan, SpanAttributeValue, SpanKindValue, TraceContext, TraceRecording, TracerOptions, TracerStats } from "./notify/trace.js";
+export type { DeliveryAttempt, DeliveryObserver } from "./notify/batch.js";
+export type { BuildInfo, KeyExpiry, OperationalCounters } from "./management/metrics.js";
 // The scripted shell the interactive SSH and Telnet honeypots present. Nothing here
 // executes anything — see the module for why it is shared between the two.
 export { FAKE_MOTD, fakeShellOutput } from "./protocols/shell.js";
@@ -108,11 +167,52 @@ export {
   sensorTagsProblem,
 } from "./sensor.js";
 export type { SensorListener, SensorReload, SensorStamp, SensorStatusOptions, SensorSummary } from "./sensor.js";
+// Several customers on one installation: the tenant stamp and the filter that keeps them apart.
+export {
+  MAX_COUNTED_TENANTS,
+  MAX_TENANTS_PER_BINDING,
+  TenantStoreView,
+  effectiveTenants,
+  expandTenantTemplate,
+  inTenantScope,
+  parseTenantParam,
+  tenantListProblem,
+  tenantNameProblem,
+  tenantOf,
+  tenantView,
+} from "./tenancy.js";
+export { splunkIndexFor } from "./notify/splunk.js";
 export { computeFingerprint, headerOrder, uaClass } from "./fingerprint.js";
 export { defaultIpEnricher } from "./enrichment.js";
 export type { IpEnricher, IpEnrichment } from "./enrichment.js";
 export type { HitQuery, HitStore, HoneypotConfig, HoneypotHit, ProxyConfig, ShadowEvent } from "./types.js";
 export type { SubjectErasure, SubjectExport } from "./types.js";
+export type { HitAnnotation, ReputationLookup } from "./types.js";
+// Honeytokens the operator plants in their own systems: the registry, the generators and the
+// matcher the detector runs. Material never leaves the registry beyond a fingerprint.
+export * from "./honeytokens/index.js";
+// Read-only reputation lookups, off the request path: a verdict attached to later incidents.
+export {
+  MAX_REPUTATION_CACHE,
+  MAX_REPUTATION_SCORE_BUMP,
+  ReputationQuotaError,
+  ReputationService,
+  abuseIpdbProvider,
+  describeReputation,
+  greyNoiseProvider,
+} from "./reputation/index.js";
+export type {
+  AbuseIpdbOptions,
+  GreyNoiseOptions,
+  ProviderLimits,
+  ReputationClass,
+  ReputationProvider,
+  ReputationProviderId,
+  ReputationServiceOptions,
+  ReputationSource,
+  ReputationStats,
+  ReputationVerdict,
+} from "./reputation/index.js";
 
 export * from "./detectors/index.js";
 export * from "./actions/index.js";
@@ -123,3 +223,31 @@ export * from "./protocols/ssh/index.js";
 export * from "./protocols/ftp/index.js";
 export * from "./protocols/telnet/index.js";
 export * from "./config/index.js";
+// FIPS mode and the compliance evidence pack, both experimental until they have run in a
+// regulated deployment. See docs/operations/fips.md and docs/operations/compliance.md.
+export {
+  FIPS_ECDH_CURVES,
+  FIPS_ID_TOKEN_ALGORITHMS,
+  FIPS_MIN_TLS_VERSION,
+  FIPS_SSH_ALGORITHMS,
+  FIPS_TLS13_CIPHERSUITES,
+  FIPS_TLS_CIPHERS,
+  FipsUnavailableError,
+  enableFipsMode,
+  fipsMode,
+} from "./internal/fips.js";
+export type { EnableFipsOptions } from "./internal/fips.js";
+export { COMPLIANCE_NOTICE, buildComplianceReport, renderComplianceHtml, renderComplianceMarkdown } from "./compliance.js";
+export type {
+  AtRestEvidence,
+  ChannelEvidence,
+  ComplianceControl,
+  ComplianceReport,
+  ComplianceReportOptions,
+  ControlReference,
+  KeyEvidence,
+  LiveEvidence,
+  PrivacyRequestEvidence,
+  RetentionEvidence,
+  SweepEvidence,
+} from "./compliance.js";

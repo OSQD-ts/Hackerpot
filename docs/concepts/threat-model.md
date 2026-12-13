@@ -142,6 +142,19 @@ listener, refuses to bind beyond loopback without authentication, checks the `Ho
 against DNS rebinding, and runs under a strict CSP. See the
 [management API](../operations/management-api.md).
 
+### One customer reading another's incidents
+
+On an installation serving several customers, a reader bound to tenants (a management key with
+`tenants`, a dashboard person mapped to tenants) reaches only incidents their tenants' sensors
+stamped. The tenant comes from the sensor's configuration, never from a request, so an attacker
+cannot file an incident under another customer. The binding is checked once, beside the key's
+scope: a route not marked as filtering tenants refuses a bound key, so a handler added later fails
+closed instead of answering every tenant. The operator log, the engine's controls and the shared
+saved filters are refused to bound readers, and an erasure is refused when it would reach another
+tenant's records. Scores and blocks inside one process are shared across its tenants; run a process
+per tenant where they must not meet. See
+[multiple customers on one installation](../operations/multi-tenancy.md).
+
 ### A poisoned threat-intel feed
 
 Feeds must use HTTPS, are size- and entry-capped, never override the allowlist, expire, and
@@ -196,3 +209,4 @@ public issue for anything exploitable. See [SECURITY.md](../../SECURITY.md).
 - [The proof guard](the-guard.md) · [Design decisions](../design/decisions.md)
 - [The client IP](../integration/client-ip.md) — the highest-consequence setting
 - [Privacy and data governance](../operations/privacy.md) — what is kept, for how long, and how to remove it
+- [Multiple customers on one installation](../operations/multi-tenancy.md) — tenant isolation

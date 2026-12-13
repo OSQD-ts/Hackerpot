@@ -1,6 +1,6 @@
 import type { IpSortKey } from "./analysis.js";
 import type { Failure, IncidentFilter } from "./query.js";
-import type { ActorGroup, AttackSession, FleetReport, Incident, IocEntry, StatsSummary, TabName } from "./types.js";
+import type { ActorGroup, AttackSession, FleetReport, HoneytokenView, Incident, IocEntry, StatsSummary, Suppression, TabName, TriageSummary } from "./types.js";
 
 /**
  * Everything the page holds, in one place.
@@ -69,6 +69,8 @@ export interface State {
   ioc: IocEntry[];
   /** Every sensor behind the source, when it has a fleet. Undefined until fetched. */
   fleet: FleetReport | undefined;
+  /** Every registered honeytoken, by fingerprint. Undefined until fetched. */
+  honeytokens: HoneytokenView[] | undefined;
   metrics: Record<string, number>;
   metricsRaw: string;
   /** Statistics window, milliseconds back from the newest incident. `0` is everything loaded. */
@@ -93,6 +95,11 @@ export interface State {
   /** The latest failure per endpoint. */
   failures: Map<string, Failure>;
   loadedAt: number;
+  /** Triage records by target (`incident:<id>`, `case:ip:<address>`). Empty without triage. */
+  triage: Map<string, TriageSummary>;
+  suppressions: Suppression[];
+  /** The Incidents screen's triage filter. `status` may also be `open`; `owner` is `me`, `none` or empty. */
+  triageFilter: { status: string; owner: string; showSuppressed: boolean };
 }
 
 export const state: State = {
@@ -107,6 +114,7 @@ export const state: State = {
   actors: [],
   ioc: [],
   fleet: undefined,
+  honeytokens: undefined,
   metrics: {},
   metricsRaw: "",
   range: 0,
@@ -126,4 +134,7 @@ export const state: State = {
   openSessions: new Set(),
   failures: new Map(),
   loadedAt: 0,
+  triage: new Map(),
+  suppressions: [],
+  triageFilter: { status: "", owner: "", showSuppressed: false },
 };

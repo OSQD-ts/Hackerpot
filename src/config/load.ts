@@ -4,6 +4,8 @@ import { parse as parseToml } from "smol-toml";
 import { applyEnvOverrides } from "./env.js";
 import { ConfigError } from "./reader.js";
 import { parseConfig, type HackerpotConfig } from "./schema.js";
+import { findSecretSites } from "./secret-sites.js";
+import { isSecretReference, referencesOf } from "../secrets/refs.js";
 
 /**
  * Locating, reading, and parsing the TOML config file.
@@ -68,7 +70,10 @@ export function loadConfig(options: LoadConfigOptions = {}): HackerpotConfig {
   const explicit = options.path ?? (env[CONFIG_PATH_ENV]?.trim() || undefined);
   const config = explicit !== undefined ? loadConfigFile(explicit, cwd) : fromDiscovery(cwd);
 
-  return (options.applyEnv ?? true) ? applyEnvOverrides(config, env) : config;
+  const loaded = (options.applyEnv ?? true) ? applyEnvOverrides(config, env) : config;
+  // A malformed secret reference fails here, naming the key, rather than when it is first read.
+  findSecretSites(loaded, loaded.source);
+  return loaded;
 }
 
 function fromDiscovery(cwd: string): HackerpotConfig {
@@ -83,7 +88,7 @@ const REDACTED = "«redacted»";
  * Config keys whose values are credentials. Matched on the key name alone, so a key
  * added later to any section is covered without anyone remembering to update a path.
  */
-const SECRET_KEYS = new Set(["apikey", "apikeys", "password", "secret", "token", "headers", "key", "keysha256", "clientsecret", "oldkeys"]);
+const SECRET_KEYS = new Set(["apikey", "apikeys", "password", "secret", "token", "headers", "key", "keysha256", "clientsecret", "oldkeys", "routingkey", "apitoken", "pat"]);
 
 /**
  * Replaces the userinfo in a connection URL, keeping scheme, host, port and path so the
@@ -113,19 +118,49 @@ function redactUrlCredentials(value: string): string {
  * operator is actually checking.
  */
 export function describeConfig(config: HackerpotConfig): string {
+  const references = referencesOf(config);
+  if (references !== undefined && references.size > 0) {
+    // A resolved config: show each secret's reference where its value now is, by putting the
+    // references back on a copy. The values themselves would be redacted anyway; the reference
+    // says more.
+    const written = findReferencedCopy(config, references);
+    return describeConfig(written);
+  }
   return JSON.stringify(
     config,
     (key, value: unknown) => {
       if (value instanceof RegExp) return `/${value.source}/${value.flags}`;
       const name = key.toLowerCase();
-      if (name === "url" && typeof value === "string") return redactUrlCredentials(value);
-      if (!SECRET_KEYS.has(name)) return value;
-      if (typeof value === "string") return value === "" ? value : REDACTED;
+      // A reference says where a secret lives, not what it is, and is what an operator reviews.
+      if (name === "url" && typeof value === "string") return isSecretReference(value) ? value : redactUrlCredentials(value);
+      if (!isSecretKey(name)) return value;
+      if (typeof value === "string") return value === "" || isSecretReference(value) ? value : REDACTED;
       // Keep the shape so the count/keys stay reviewable; replace only the values.
-      if (Array.isArray(value)) return value.map(() => REDACTED);
-      if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).map((k) => [k, REDACTED]));
+      if (Array.isArray(value)) return value.map((entry: unknown) => (isSecretReference(entry) ? entry : REDACTED));
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, entry]) => [k, isSecretReference(entry) ? entry : REDACTED]));
       return value;
     },
     2,
   );
+}
+
+/**
+ * Whether a key name carries a credential: one of `SECRET_KEYS`, or a name ending in `apikey`,
+ * `secret`, `password` or `token` (`management_api_key`, `client_secret`), so a credential
+ * added later under a compound name is redacted without being listed.
+ */
+function isSecretKey(name: string): boolean {
+  return SECRET_KEYS.has(name) || /(?:apikey|secret|password|token)$/.test(name);
+}
+
+/** A copy of a resolved config with the references it was resolved from put back. */
+function findReferencedCopy(config: HackerpotConfig, references: ReadonlyMap<string, string>): HackerpotConfig {
+  const walk = (node: unknown, key: string): unknown => {
+    const reference = references.get(key);
+    if (reference !== undefined && typeof node === "string") return reference;
+    if (Array.isArray(node)) return node.map((entry, index) => walk(entry, `${key}[${index}]`));
+    if (node === null || typeof node !== "object" || node instanceof RegExp || node instanceof Date) return node;
+    return Object.fromEntries(Object.entries(node).map(([name, value]) => [name, walk(value, `${key === "" ? "" : `${key}.`}${name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`)]));
+  };
+  return walk(config, "") as HackerpotConfig;
 }

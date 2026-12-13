@@ -37,6 +37,7 @@ import {
   safeHref,
   streamNotice,
   tabFromHash,
+  incidentFromHash,
   withToken,
 } from "../src/dashboard/client/query.js";
 import type { ActorGroup as ClientActor, AttackSession as ClientSession, Boot, Incident, IocEntry as ClientIoc, StatsSummary as ClientStats } from "../src/dashboard/client/types.js";
@@ -320,6 +321,15 @@ describe("query", () => {
     expect(tabFromHash("#stats", available)).toBe("statistics");
     expect(tabFromHash("#incidents", available)).toBe("overview");
     expect(tabFromHash("", [])).toBeUndefined();
+  });
+
+  it("reads the incident a paging alert's link names", () => {
+    expect(incidentFromHash("#incidents?id=86610780-8cbe")).toBe("86610780-8cbe");
+    expect(incidentFromHash("#incidents?id=a%2Fb")).toBe("a/b");
+    expect(tabFromHash("#incidents?id=x", ["incidents", "overview"])).toBe("incidents");
+    expect(incidentFromHash("#incidents")).toBeUndefined();
+    expect(incidentFromHash("#incidents?id=")).toBeUndefined();
+    expect(incidentFromHash(`#incidents?id=${"x".repeat(201)}`)).toBeUndefined();
   });
 
   it("builds incident queries and matches live incidents the same way", () => {

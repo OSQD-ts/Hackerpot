@@ -59,6 +59,81 @@ export interface Incident {
   downgradedFrom?: string | undefined;
   /** Which sensor recorded it. A merged dashboard stamps rows from older sensors with the source's name. */
   sensor?: { readonly id: string; readonly site?: string | undefined; readonly tags?: readonly string[] | undefined } | undefined;
+  /** The registered honeytoken this request used, by fingerprint. Never the material. */
+  honeytoken?: { readonly id: string; readonly kind: string; readonly location: string; readonly owner?: string | undefined; readonly fingerprint: string } | undefined;
+  /** The reputation verdict looked up after the fact. Only the verdict, never the provider's raw answer. */
+  reputation?: ReputationVerdict | undefined;
+  /** The suppression that covered it: recorded and scored, not alerted. */
+  suppressed?: string | undefined;
+  alert?: false | undefined;
+}
+
+export type TriageStatus = "new" | "acknowledged" | "false_positive" | "resolved";
+
+/** One note on a triage thread. `TriageComment` on the server. Analyst-written: render as text. */
+export interface TriageComment {
+  id: string;
+  author: string;
+  at: string;
+  text: string;
+}
+
+/** `TriageRecord` on the server. */
+export interface TriageRecord {
+  target: string;
+  kind: "incident" | "case";
+  status: TriageStatus;
+  owner?: string | undefined;
+  ip?: string | undefined;
+  detector?: string | undefined;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+  comments: readonly TriageComment[];
+}
+
+/** `TriageSummary` on the server: a record without its thread. */
+export type TriageSummary = Omit<TriageRecord, "comments"> & { commentCount: number };
+
+/** `Suppression` on the server. */
+export interface Suppression {
+  id: string;
+  detector: string;
+  path?: string | undefined;
+  address?: string | undefined;
+  fingerprint?: string | undefined;
+  reason: string;
+  author: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/** `ReputationVerdict` on the server. */
+export interface ReputationVerdict {
+  verdict: "malicious" | "suspicious" | "benign" | "unknown";
+  checkedAt: string;
+  sources: ReadonlyArray<{ provider: string; verdict: string; score?: number | undefined; classification?: string | undefined; name?: string | undefined; reports?: number | undefined; lastSeen?: string | undefined }>;
+  scoreBump?: number | undefined;
+}
+
+/** One registered honeytoken, as `/api/honeytokens` lists it. `HoneytokenView` on the server. */
+export interface HoneytokenView {
+  id: string;
+  kind: string;
+  match: string;
+  fingerprint: string;
+  location: string;
+  owner?: string | undefined;
+  system?: string | undefined;
+  tags?: readonly string[] | undefined;
+  createdAt: string;
+  expiresAt?: string | undefined;
+  status: "active" | "triggered" | "retired";
+  retiredAt?: string | undefined;
+  firstUsedAt?: string | undefined;
+  lastUsedAt?: string | undefined;
+  uses: number;
+  updatedAt: string;
 }
 
 export interface StatsSummary {
@@ -161,6 +236,8 @@ export interface Sections {
   intel: boolean;
   /** Absent from a server older than the Fleet screen, which means no fleet to show. */
   fleet?: boolean;
+  /** Absent from a server older than the Honeytokens screen, which means no registry to show. */
+  honeytokens?: boolean;
 }
 
 export type SectionName = keyof Sections;
@@ -177,7 +254,7 @@ export type SectionName = keyof Sections;
  * is there when the deployment granted a policy control, which is a question about what a viewer
  * may *do* rather than what they may see.
  */
-export type TabName = SectionName | "policy" | "reference";
+export type TabName = SectionName | "policy" | "suppressions" | "reference";
 
 /** Where the page opens when embedded, since an element has no URL of its own to read. */
 export interface BootView {
@@ -197,7 +274,9 @@ export interface Boot {
   source: string;
   redaction: { credentials: boolean; maskIp: boolean };
   /** What this viewer may do. Absent from a server older than the controls, which means none. */
-  controls?: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean } | undefined;
+  controls?: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean; triage?: boolean; suppress?: boolean; retireHoneytokens?: boolean } | undefined;
+  /** True when the server has triage configured. Absent from older servers, which means none. */
+  triage?: boolean | undefined;
   view?: BootView | undefined;
   /** Who is signed in, when the server's authentication names them. Absent from older servers. */
   viewer?: { name: string; role: "viewer" | "analyst" | "admin"; signOut?: string; csrf?: string } | undefined;

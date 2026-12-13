@@ -7,19 +7,22 @@ import { repaintVisible } from "./charts.js";
 import { $, all, byId, clear, el, eventTarget, isEmbedded, maybe, rootNode, setRoot, setText, setThemeHost, themeElement } from "./dom.js";
 import { drawFleetNotice, renderFleet } from "./fleet.js";
 import { fmtClock, fmtCompact } from "./format.js";
-import { clearQuery, incidentTotal, initIncidents, loadIncidents, prependIncident, setDetectorOptions, showAddress } from "./incidents.js";
+import { clearQuery, incidentTotal, initIncidents, loadIncidents, prependIncident, renderIncidentRows, setDetectorOptions, showAddress } from "./incidents.js";
+import { loadSuppressions, loadTriage, renderNoisy, renderSuppressions, triageOn } from "./triage.js";
+import { renderHoneytokens } from "./honeytokens.js";
 import { initIntel, renderActors, renderIoc, renderMetrics, renderNotices, renderSessions } from "./lists.js";
 import { renderOverview } from "./overview.js";
 import { canPreviewPolicy, initPolicy, renderPolicyChanges } from "./policy.js";
+import { initChanges } from "./changes.js";
 import { initReference, renderReference, setInstalledDetectors } from "./reference.js";
-import { availableTabs, explainFailure, type Failure, isIncident, isTabName, mergeIncident, parseMetrics, safeHref, streamNotice, TAB_ORDER, tabFromHash, upgradeIncident } from "./query.js";
+import { availableTabs, explainFailure, type Failure, isIncident, isTabName, mergeIncident, parseMetrics, safeHref, streamNotice, TAB_ORDER, incidentFromHash, tabFromHash, upgradeIncident } from "./query.js";
 import { initStatistics, onStatisticsChange, renderStats } from "./statistics.js";
 import { state } from "./store.js";
 import { connectStream, streamAvailable, suspendStream } from "./stream.js";
 import { initTester } from "./tester.js";
 import { renderTiles, TILE_TABS } from "./tiles.js";
 import { initTooltip } from "./tooltip.js";
-import type { ActorGroup, AttackSession, Boot, FleetReport, IocEntry, StatsSummary, TabName } from "./types.js";
+import type { ActorGroup, AttackSession, Boot, FleetReport, HoneytokenView, IocEntry, StatsSummary, TabName } from "./types.js";
 
 /**
  * The dashboard's browser code: wiring, loading and rendering.
@@ -96,18 +99,26 @@ function renderTab(tab: TabName): void {
     renderReference();
     return;
   }
+  if (tab === "suppressions") {
+    renderSuppressions();
+    return;
+  }
   if (!dirty.has(tab) || tab === "policy" || !SECTIONS[tab]) return;
   dirty.delete(tab);
   if (tab === "overview") {
     renderOverview(analysisAll());
     renderNotices();
-  } else if (tab === "statistics") renderStats(analysisScoped());
+  } else if (tab === "statistics") {
+    renderStats(analysisScoped());
+    renderNoisy(scopeIncidents(state.all, state.range, state.proto));
+  }
   else if (tab === "sessions") renderSessions();
   else if (tab === "actors") renderActors();
   else if (tab === "intel") {
     renderIoc();
     renderMetrics();
   } else if (tab === "fleet") renderFleet();
+  else if (tab === "honeytokens") renderHoneytokens();
 }
 
 function renderAll(): void {
@@ -209,6 +220,8 @@ async function loadEverything(): Promise<void> {
     );
   }
   if (SECTIONS.incidents) jobs.push(loadIncidents());
+  // Statuses before the rows are drawn below, so a row never shows `new` for a moment and then flips.
+  if (triageOn()) jobs.push(loadTriage(), loadSuppressions());
   if (SECTIONS.intel) {
     jobs.push(
       attempt("/api/metrics", getText, (text) => {
@@ -221,9 +234,12 @@ async function loadEverything(): Promise<void> {
     );
   }
   if (SECTIONS.fleet === true) jobs.push(loadFleet());
+  if (SECTIONS.honeytokens === true) jobs.push(loadHoneytokens());
   if (SECTIONS.sessions) jobs.push(attempt("/api/sessions", getJson<{ sessions?: AttackSession[] }>, (data) => void (state.sessions = Array.isArray(data.sessions) ? data.sessions : [])));
   if (SECTIONS.actors) jobs.push(attempt("/api/actors", getJson<{ actors?: ActorGroup[] }>, (data) => void (state.actors = Array.isArray(data.actors) ? data.actors : [])));
   await Promise.all(jobs);
+  // The rows were drawn when the incidents arrived, possibly before their statuses did.
+  if (triageOn() && SECTIONS.incidents) renderIncidentRows();
   sideStale = false;
   state.loadedAt = Date.now();
   setText("last-refresh", fmtClock(state.loadedAt));
@@ -284,12 +300,24 @@ async function loadFleet(): Promise<void> {
   if (state.tab === "fleet") renderTab("fleet");
 }
 
+/** The registry, by fingerprint. Fetched with everything else, and again when its screen is opened or a token is used. */
+async function loadHoneytokens(): Promise<void> {
+  await attempt("/api/honeytokens", getJson<{ honeytokens?: HoneytokenView[] }>, (data) => {
+    state.honeytokens = Array.isArray(data.honeytokens) ? data.honeytokens : [];
+  });
+  dirty.add("honeytokens");
+  drawPills();
+  if (state.tab === "honeytokens") renderTab("honeytokens");
+}
+
 function ingest(incident: Parameters<typeof app.ingest>[0]): void {
   state.all = mergeIncident(state.all, incident, CORPUS_LIMIT);
   state.version++;
   if (state.stats !== undefined) state.liveSinceStats++;
   if (SECTIONS.incidents) prependIncident(incident);
   markSideStale();
+  // A used token changes its row; the registry is small, so it is simply read again.
+  if (SECTIONS.honeytokens === true && incident.honeytoken !== undefined) void loadHoneytokens();
   scheduleRender();
 }
 
@@ -361,6 +389,7 @@ function drawPills(): void {
   set("tc-actors", state.actors.length);
   set("tc-ioc", state.ioc.length);
   if (maybe("tc-fleet") !== null) set("tc-fleet", state.fleet?.members.length ?? 0);
+  if (maybe("tc-honeytokens") !== null) set("tc-honeytokens", state.honeytokens?.filter((t) => t.status === "triggered").length ?? 0);
 }
 
 // ---- header -----------------------------------------------------------------------
@@ -498,10 +527,11 @@ function showTab(name: TabName, options: { focus?: boolean; push?: boolean } = {
   repaintVisible();
   if (isSideTab(target) && sideStale) void loadSide(target);
   if (target === "fleet" && options.push === true) void loadFleet();
+  if (target === "honeytokens" && options.push === true) void loadHoneytokens();
 }
 
 function initTabs(): void {
-  available = availableTabs(SECTIONS, canPreviewPolicy());
+  available = availableTabs(SECTIONS, canPreviewPolicy(), triageOn());
   available.forEach((tab, index) => {
     const button = $(`tab-${tab}`);
     button.addEventListener("click", () => showTab(tab, { push: true }));
@@ -519,6 +549,11 @@ function initTabs(): void {
   if (!isEmbedded()) {
     const follow = (): void => {
       const tab = tabFromHash(location.hash, available);
+      const linked = incidentFromHash(location.hash);
+      if (linked !== undefined && !state.openIncidents.has(linked)) {
+        state.openIncidents.add(linked);
+        app.renderIncidents();
+      }
       if (tab !== undefined && tab !== state.tab) showTab(tab);
     };
     addEventListener("hashchange", follow);
@@ -532,13 +567,13 @@ function initTabs(): void {
  */
 function applySections(): void {
   for (const tab of TAB_ORDER) {
-    if (tab === "policy" ? canPreviewPolicy() : tab === "reference" || SECTIONS[tab]) continue;
+    if (tab === "policy" ? canPreviewPolicy() : tab === "suppressions" ? triageOn() : tab === "reference" || SECTIONS[tab]) continue;
     maybe(`tab-${tab}`)?.remove();
     maybe(`pane-${tab}`)?.remove();
   }
   for (const node of all("[data-needs]")) {
     const needs = node.dataset["needs"];
-    if (isTabName(needs) && needs !== "policy" && needs !== "reference" && !SECTIONS[needs]) node.remove();
+    if (isTabName(needs) && needs !== "policy" && needs !== "reference" && needs !== "suppressions" && !SECTIONS[needs]) node.remove();
   }
   if (availableTabs(SECTIONS).length === 0) {
     const main = $("hp-main");
@@ -673,6 +708,9 @@ function start(): void {
   app.drawStatus = drawStatus;
   app.drawNotice = drawNotice;
   app.incidentsFor = incidentsFor;
+  app.renderIncidents = () => {
+    if (SECTIONS.incidents) renderIncidentRows();
+  };
 
   if (isEmbedded() && BOOT.view !== undefined) {
     if (typeof BOOT.view.ip === "string") state.filter.ip = BOOT.view.ip;
@@ -689,7 +727,10 @@ function start(): void {
     initIncidents();
     initTester();
   }
-  if (canPreviewPolicy()) initPolicy();
+  if (canPreviewPolicy()) {
+    initPolicy();
+    initChanges();
+  }
   initReference();
   if (SECTIONS.statistics) {
     initStatistics();
@@ -700,6 +741,9 @@ function start(): void {
   }
   if (SECTIONS.intel) initIntel();
 
+  // A paging or ticketing alert links to `#incidents?id=<id>`: that incident opens expanded.
+  const linked = isEmbedded() ? undefined : incidentFromHash(location.hash);
+  if (linked !== undefined) state.openIncidents.add(linked);
   const first = initialTab();
   if (first !== undefined) showTab(first);
   drawStatus();

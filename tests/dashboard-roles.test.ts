@@ -38,10 +38,10 @@ describe("forward auth from authentik's proxy outpost", () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as { viewer: { name: string; role: string; signOut?: string }; controls: unknown };
     expect(body.viewer).toEqual({ name: "akadmin", role: "admin" });
-    expect(body.controls).toEqual(ALL_CONTROLS);
+    expect(body.controls).toEqual({ ...ALL_CONTROLS, triage: false, suppress: false, retireHoneytokens: false });
 
     const analyst = (await (await boot(server, AUTHENTIK("hp-analysts"))).json()) as { controls: unknown };
-    expect(analyst.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false });
+    expect(analyst.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false });
   });
 
   it("refuses the same headers from a peer that is not a trusted proxy, rather than admitting anonymously", async () => {
@@ -101,7 +101,7 @@ describe("roles in the older modes", () => {
   it("leave a token or password with every granted control, as before", async () => {
     const { server } = await started({ auth: { token: TOKEN } });
     const body = (await (await boot(server, { authorization: `Bearer ${TOKEN}` })).json()) as { controls: unknown; viewer?: unknown };
-    expect(body.controls).toEqual(ALL_CONTROLS);
+    expect(body.controls).toEqual({ ...ALL_CONTROLS, triage: false, suppress: false, retireHoneytokens: false });
     // A mode that names nobody and holds every power adds nothing to the bootstrap.
     expect(body.viewer).toBeUndefined();
   });
@@ -126,7 +126,7 @@ describe("roles in the older modes", () => {
     });
     const body = (await (await boot(server, { "x-who": "ana" })).json()) as { viewer: unknown; controls: unknown };
     expect(body.viewer).toEqual({ name: "ana", role: "analyst" });
-    expect(body.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false });
+    expect(body.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false });
     expect((await boot(server, { "x-who": "bad" })).status).toBe(401);
     expect(errors).toHaveLength(1);
   });
@@ -167,9 +167,10 @@ describe("mapping groups to roles", () => {
   });
 
   it("narrows the deployment's controls and never widens them", () => {
-    expect(controlsFor("admin", { testRequest: false, previewPolicy: true, editPolicy: false })).toEqual({ testRequest: false, previewPolicy: true, editPolicy: false });
-    expect(controlsFor("analyst", ALL_CONTROLS)).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false });
-    expect(controlsFor("viewer", ALL_CONTROLS)).toEqual({ testRequest: false, previewPolicy: false, editPolicy: false });
+    expect(controlsFor("admin", { testRequest: false, previewPolicy: true, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false })).toEqual({ testRequest: false, previewPolicy: true, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false });
+    expect(controlsFor("analyst", { ...ALL_CONTROLS, triage: true, suppress: true, retireHoneytokens: true })).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false, triage: true, suppress: false, retireHoneytokens: false });
+    expect(controlsFor("viewer", { ...ALL_CONTROLS, triage: true, suppress: true, retireHoneytokens: true })).toEqual({ testRequest: false, previewPolicy: false, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false });
+    expect(controlsFor("admin", { ...ALL_CONTROLS, triage: false, suppress: false, retireHoneytokens: true }).retireHoneytokens).toBe(true);
   });
 
   it("flattens an access event into one log line", () => {

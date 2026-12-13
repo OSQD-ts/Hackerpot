@@ -251,6 +251,7 @@ export class FileOperatorLog implements OperatorLog {
   private head = GENESIS_HASH;
   private seq = 0;
   private size = 0;
+  private failedWrites = 0;
   /** The most recent entries, for `query`. Bounded by `MAX_OPLOG_QUERY`. */
   private readonly tail: OperatorLogEntry[] = [];
 
@@ -267,6 +268,15 @@ export class FileOperatorLog implements OperatorLog {
   /** Hash of the newest entry: the value worth keeping a copy of somewhere else. */
   get chainHead(): string {
     return this.head;
+  }
+
+  /**
+   * Entries that could not be written (a full disk, a revoked permission), for
+   * `hackerpot_oplog_write_errors_total`. A failing forwarder is not counted here: the entry
+   * was written.
+   */
+  get writeErrors(): number {
+    return this.failedWrites;
   }
 
   record(action: OperatorAction): void {
@@ -287,6 +297,7 @@ export class FileOperatorLog implements OperatorLog {
         this.onError?.(error as Error);
       }
     } catch (error) {
+      this.failedWrites += 1;
       this.onError?.(error as Error);
     }
   }

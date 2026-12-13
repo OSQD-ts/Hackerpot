@@ -19,6 +19,7 @@ exactly as a bad key in the file would be.
 | Variable | Overrides | Notes |
 | --- | --- | --- |
 | `HACKERPOT_CONFIG` | — | path to the TOML file; an explicitly named missing file is an error |
+| `HACKERPOT_FIPS` | `[security] fips` | [FIPS mode](../operations/fips.md); prefixed because it changes which algorithms run at all |
 | `PORT` | `[server] port` | 0–65535 |
 | `HOST` | `[server] host` | |
 | `TRUST_PROXY` | `[server] trust_proxy` | read [the client IP](../integration/client-ip.md) first |
@@ -29,6 +30,7 @@ exactly as a bad key in the file would be.
 | `SENSOR_ID` | `[sensor] id` | this sensor's name; see [running many sensors](../operations/fleet.md) |
 | `SENSOR_SITE` | `[sensor] site` | |
 | `SENSOR_TAGS` | `[sensor] tags` | comma-separated; **replaces** the list |
+| `SENSOR_TENANT` | `[sensor] tenant` | the customer this sensor belongs to |
 
 ## Stores and detection
 
@@ -39,6 +41,7 @@ exactly as a bad key in the file would be.
 | `REDIS_SCORE_TTL` | `[store.redis] score_ttl_seconds` | seconds; scores decay |
 | `REDIS_MAX_HITS` | `[store.redis] max_hits` | Redis's memory ceiling in practice; see [stores](../operations/stores.md#redisstore) |
 | `HONEYTOKENS` | `[detectors.honeytoken] tokens` | comma-separated; **replaces** the list, labelled `env-honeytoken`; enables the detector when non-empty |
+| `HONEYTOKEN_PUBLIC_URL` | `[honeytokens] public_url` | this honeypot's base URL for URL and document tokens; see [the registry](../detection/honeytoken-registry.md) |
 | `SCAN_PORTS` | `[port-scan] ports` | comma-separated; enables the sentinel when non-empty |
 | `SCAN_BANNER` | `[port-scan] banner` | |
 
@@ -51,8 +54,21 @@ Keys belong here rather than in a file baked into an image. See
 | --- | --- | --- |
 | `PRIVACY_PSEUDONYMIZE` | `[privacy] pseudonymize` | `true` needs a key |
 | `PRIVACY_KEY` | `[privacy] key` | at least 16 characters; the same on every replica sharing data |
+| `PRIVACY_PREVIOUS_KEYS` | `[privacy] previous_keys` | comma-separated keys used before `PRIVACY_KEY`, newest first; looked up during a [rotation](../operations/privacy.md#rotating-the-key), never written with |
 | `HIT_LOG_KEY` | `[store.file] key` | 32 bytes, 64 hex characters or base64; replaces `key_file` |
 | `HIT_LOG_OLD_KEYS` | `[store.file] old_keys` | comma-separated retired keys, used only to read |
+
+## Reputation lookups
+
+See [reputation lookups](../operations/reputation.md).
+
+| Variable | Overrides | Notes |
+| --- | --- | --- |
+| `ABUSEIPDB_API_KEY` | `[reputation.abuseipdb] api_key` | required when AbuseIPDB is enabled, from either source |
+| `GREYNOISE_API_KEY` | `[reputation.greynoise] api_key` | optional for the community edition, required for enterprise |
+
+The checks run after the environment is applied: `[reputation]` enabled with no provider enabled,
+AbuseIPDB without a key, or GreyNoise enterprise without one is a startup error naming the variable.
 
 ## Management API
 
@@ -66,6 +82,13 @@ Keys belong here rather than in a file baked into an image. See
 | `MANAGEMENT_TLS_KEY` | `[management] tls_key` | PEM path |
 | `MANAGEMENT_TLS_CA` | `[management] tls_ca` | PEM path client certificates are verified against |
 | `MANAGEMENT_CLIENT_AUTH` | `[management] client_auth` | `none`, `optional` or `require`; see [TLS](../operations/management-api.md#tls-and-client-certificates) |
+
+`hackerpot policy history|show|rollback` reads two more, which configure nothing in the service:
+
+| Variable | Means | |
+| --- | --- | --- |
+| `MANAGEMENT_URL` | the management API to ask | also `--management-url`; default: this config's `[management]` listener |
+| `MANAGEMENT_API_KEY` | the key to ask with | also `--api-key`; one with `policy:read`, or `policy:write` to roll back. See [the CLI](../testing/cli.md#policy) |
 
 The management API enabled with no keys, from either source, is a startup error, unless
 `client_cert_auth_only` lets a certificate replace them. The TLS pairing rules the file gets are
@@ -91,6 +114,21 @@ anything on: an upgrade must not start sending data somewhere because a variable
 sidecar happened to be set. `[otel] enabled = true` with no endpoint from either source is a
 startup error.
 
+## Paging and ticketing
+
+Each fills its key and never turns a sink on by itself: a container may carry a token for some other
+process, and an upgrade must not start opening tickets because of it. See
+[paging and ticketing](../operations/paging.md).
+
+| Variable | Overrides | Notes |
+| --- | --- | --- |
+| `PAGERDUTY_ROUTING_KEY` | `[pagerduty] routing_key` | required when the PagerDuty sink is enabled, from here or the file |
+| `OPSGENIE_API_KEY` | `[opsgenie] api_key` | required when the Opsgenie sink is enabled |
+| `SERVICENOW_PASSWORD` | `[servicenow] password` | required for basic auth |
+| `SERVICENOW_CLIENT_SECRET` | `[servicenow] client_secret` | required with `client_id` |
+| `JIRA_API_TOKEN` | `[jira] api_token` | with `email`, unless `pat` is set |
+| `JIRA_PAT` | `[jira] pat` | a Data Center personal access token |
+
 ## Dashboard
 
 Dashboard credentials belong in the environment rather than in a file baked into an image, and
@@ -113,6 +151,37 @@ Dashboard credentials belong in the environment rather than in a file baked into
 | `DASHBOARD_MANAGEMENT_CERT` | `[dashboard] management_cert` | PEM path, client certificate; also `--management-cert` |
 | `DASHBOARD_MANAGEMENT_CERT_KEY` | `[dashboard] management_key` | PEM path, its private key; also `--management-cert-key`. Not `_KEY`, which would read as the API key |
 | `DASHBOARD_SOURCE_<NAME>_API_KEY` | `[[dashboard.sources]] api_key` | the key of the source called `<name>`, upper-cased with `-` as `_`; also for `--source <name>=<url>` |
+
+`[triage]` and the `triage` and `suppress` dashboard controls have no variables: they hold no
+secrets, and the file store's encryption key is the one `[store.file]` already takes from here. See
+[incident triage](../operations/triage.md).
+
+## Secret references and providers
+
+Every secret-bearing variable above (a key, token, secret, password, headers or URL) may hold a
+[secret reference](../operations/secrets.md) instead of the value:
+`DASHBOARD_PASSWORD=file:/run/secrets/dashboard-password`,
+`PRIVACY_KEY=vault:secret/hackerpot#privacy_key`. It is read like the same reference in the file,
+and its length or format is checked once it is read.
+
+The providers read their platforms' standard variables:
+
+| Variable | Used by | Notes |
+| --- | --- | --- |
+| `VAULT_ADDR` | `[secrets.vault] address` | **fallback**: fills an empty value |
+| `VAULT_TOKEN` | `[secrets.vault] token` | **fallback**; with `auth = "token"` |
+| `VAULT_NAMESPACE` | `[secrets.vault] namespace` | **fallback** |
+| `VAULT_CACERT` | `[secrets.vault] ca_file` | **fallback** |
+| `AWS_REGION`, `AWS_DEFAULT_REGION` | `[secrets.aws] region` | read when the region is empty and the reference is not an ARN |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | AWS credentials | first with `credentials = "auto"`, only with `"env"` |
+| `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN` | AWS credentials | web identity, as EKS sets them for IRSA |
+| `GOOGLE_APPLICATION_CREDENTIALS` | `[secrets.gcp] credentials_file` | a service-account JSON key; without either, the metadata server |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | `[secrets.azure]` | fallbacks for `tenant_id`, `client_id`, `client_secret` |
+| `AZURE_FEDERATED_TOKEN_FILE` | `[secrets.azure] federated_token_file` | workload identity, as AKS sets it |
+| `IDENTITY_ENDPOINT`, `IDENTITY_HEADER` | Azure managed identity | App Service's identity endpoint, used in place of the instance metadata service |
+
+The cloud variables are read each time a provider logs in rather than once at startup, because
+some of them change under a running process (a web-identity token file is rewritten hourly).
 
 ## Compose-level variables
 
@@ -140,3 +209,4 @@ They are read by compose, not by hackerpot:
 
 - [Configuration](configuration.md) — the file these override
 - [Docker](../integration/docker.md) — the variables the compose file sets
+- [Secrets and key rotation](../operations/secrets.md) — references in the environment and the file

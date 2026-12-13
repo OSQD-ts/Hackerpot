@@ -17,6 +17,10 @@ export function matchesQuery(hit: HoneypotHit, query: HitQuery): boolean {
   if (query.detector !== undefined && !hit.detections.some((d) => d.detector === query.detector)) return false;
   if (query.sensor !== undefined && hit.sensor?.id !== query.sensor) return false;
   if (query.site !== undefined && hit.sensor?.site !== query.site) return false;
+  if (query.tenants !== undefined) {
+    const tenant = hit.sensor?.tenant;
+    if (tenant === undefined || !query.tenants.includes(tenant)) return false;
+  }
   if (query.sinceMs !== undefined) {
     const at = Date.parse(hit.timestamp);
     // An unparseable timestamp cannot be shown to satisfy "at or after T", and a
@@ -28,7 +32,7 @@ export function matchesQuery(hit: HoneypotHit, query: HitQuery): boolean {
 
 /** True when `query` narrows by anything but `limit`, so a store must look at each hit rather than take the newest N. */
 export function isFiltered(query: HitQuery): boolean {
-  return query.ip !== undefined || query.detector !== undefined || query.fingerprint !== undefined || query.sinceMs !== undefined || query.sensor !== undefined || query.site !== undefined;
+  return query.ip !== undefined || query.detector !== undefined || query.fingerprint !== undefined || query.sinceMs !== undefined || query.sensor !== undefined || query.site !== undefined || query.tenants !== undefined;
 }
 
 /**

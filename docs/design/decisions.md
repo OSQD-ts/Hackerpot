@@ -380,6 +380,74 @@ sensor that misses the deadline is left out of that answer, and some figures are
 merged `uniqueIps` counts an address seen by two sensors twice, and the top offenders are merged from
 each sensor's own top ten. The indicator list is where addresses are deduplicated.
 
+## Paging sinks keep groups, not a feed
+
+**The decision.** PagerDuty, Opsgenie, ServiceNow and Jira never receive incidents one by one. They
+receive groups keyed by a stable hash (source and detector family by default), opened once, updated at
+most `max_updates` times per window, capped at `max_per_hour` with one summary after, and resolved
+after `resolve_after` of silence. Only proof opens an alert by default.
+
+**Why.** A honeypot's incident rate is an attacker's choice, and an on-call rotation paged at that
+rate mutes the integration. The key is stable across restarts so the service on the other side
+deduplicates too, and so a restart here adds to an open ticket instead of filing another.
+
+**The cost.** Groups live in memory: a restart forgets which groups were due to resolve, so an alert
+open at shutdown is resolved by hand or by its next quiet spell after new incidents. Tickets are never
+closed without `auto_close`, so a Jira or ServiceNow queue keeps quiet attacks open until somebody
+reads them.
+
+See [paging and ticketing](../operations/paging.md).
+
+## Tenants are stamped by sensors and filtered at one gate
+
+**The decision.** One installation may serve several customers. A *tenant* is the customer a sensor
+belongs to: `[sensor] tenant` stamps it on every incident, beside the sensor id, from the process and
+never from a request. A tenant's traffic is caught by sensors that are that tenant's (one process per
+tenant, or several), and the provider's analysts and each customer's staff read through one shared
+management and dashboard layer. A reader is either *unbound* (every tenant, which is what every
+existing key, account and session is) or *bound* to a list of tenants: a `[[management.keys]]` entry
+with `tenants`, a dashboard account with `tenants`, or a single sign-on or forward-auth person whose
+groups map to tenants. A bound reader sees only incidents stamped with one of its tenants.
+
+What is isolated, for a bound reader: incidents, sessions, actors, statistics and top offenders, the
+indicator feeds (`/ioc`, `/ioc.txt`, MISP, TAXII), `/metrics` (per-tenant counters only), the live
+WebSocket and SSE feeds and the dashboard's counts, the sensor summary and Fleet screen (only its
+tenants' sensors), and data-subject exports and erasures. What is shared, and so refused to a bound
+reader: the operator log, the engine's own powers on the dashboard (a dry run, a policy change, the
+engine's notices), saved filters, and any management route that does not declare it filters by
+tenant. What stays shared underneath, and is the operator's to separate: a process's per-address
+scores and blocklist when several tenants share one process or one Redis (`tenant_namespacing`
+separates the scores and hit log; the blocklist has its own `key_prefix`), and the stores themselves
+unless a tenant gets its own file, prefix or index.
+
+Enforcement is in one place on each side. The management API decides a request's tenant scope in
+`admit()`, after the key: a route table entry says `tenants: "filtered"` when its handler reads only
+through the request's scoped view, and every other route, including any route registered later
+without saying so, refuses a bound key with `403`. Handlers read through a read-only tenant view of the
+store, so every list and aggregate is computed from that tenant's records alone and nothing has to
+remember to filter. The dashboard reads, for a bound viewer, the source's `forTenants()` copy, and
+refuses the viewer when the source has none. A remote management API is narrowed with `?tenant=`, and
+one that predates tenants (and would ignore it) is detected and refused rather than read.
+
+**Why.** The threat is one customer's staff reading another customer's incidents, addresses, actors,
+indicators, metrics, operator log, triage or honeytokens, through any route, any aggregate or the
+live feed. Every way that has gone wrong elsewhere is a filter one route forgot, so the filter is not
+a per-route duty: it is the store the route is handed, and the route table fails closed. Tenancy rides
+on the sensor stamp because that is already the one field an attacker cannot write, and because the
+shape it describes (each customer's own sensors, the provider reading all of them) is how a managed
+service is actually run; a deployment without tenants has no stamp and behaves exactly as before.
+
+**The cost.** An incident with no tenant is visible to unbound readers only, so a sensor must be given
+its tenant before its data is useful to that tenant's staff. A bound reader's `/metrics` holds only
+incident counters counted since the process started, none of the process-wide gauges. Several tenants
+in one process share per-address scores and blocks (one tenant's attacker is suspicious at the
+other's listeners too, which is useful and is also a side channel on response behaviour, never on
+data). An erasure by a bound key is refused when the address also has records outside its tenants,
+because stores cannot erase one tenant's share; the provider makes that one. Every read by a bound
+reader is filtered after the backend answers, which costs a pass over the records it returned.
+
+See [multi-tenancy](../operations/multi-tenancy.md).
+
 ## Related
 
 - [The proof guard](../concepts/the-guard.md) · [Threat model](../concepts/threat-model.md)

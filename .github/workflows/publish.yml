@@ -9,6 +9,14 @@ name: Publish
 #                  release commit and its tag are pushed back to main.
 #   push v1.2.3    Publishes exactly the tagged version from the tagged commit. Nothing
 #                  is committed back; the automatic path builds on the newest tag.
+#   push to        A maintenance branch for a long-term-support major. Patches only,
+#   release/1.x    derived from the newest v1.* tag; a breaking change or a minor bump
+#                  stops the release. Published under the dist-tag v1-lts, so `latest`
+#                  never moves; the release commit and tag are pushed back to that branch.
+#
+# The dist-tag: `latest` for a stable version at or above the current latest, `next` for a
+# prerelease, `v<major>-lts` for a maintenance branch or for a tagged version below the
+# current latest (scripts/next-version.mjs distTagFor). The image gets `latest` only with it.
 #
 # Run it by hand (workflow_dispatch) for a dry run: it works out the version and packs the
 # tarball, and publishes nothing.
@@ -16,7 +24,7 @@ name: Publish
 # Needs an NPM_TOKEN repository secret with publish rights on the @osqd scope.
 on:
   push:
-    branches: [main]
+    branches: [main, "release/*.x"]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -71,6 +79,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       published: ${{ steps.published.outputs.published }}
+      dist-tag: ${{ steps.published.outputs.dist-tag }}
     steps:
       # Full history: the automatic version is derived from the commits since the last tag.
       - uses: actions/checkout@v5
@@ -95,7 +104,7 @@ jobs:
             echo "Releasing $version from tag $GITHUB_REF_NAME." >> "$GITHUB_STEP_SUMMARY"
             { echo "mode=tag"; echo "release=yes"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
           else
-            next=$(node scripts/next-version.mjs --explain)
+            next=$(node scripts/next-version.mjs --explain --branch "$GITHUB_REF_NAME")
             if [ -z "$next" ]; then
               echo "No commit since the last release changes what the package does. Nothing is published." >> "$GITHUB_STEP_SUMMARY"
               { echo "mode=auto"; echo "release=no"; } >> "$GITHUB_OUTPUT"
@@ -154,16 +163,22 @@ jobs:
         if: steps.version.outputs.release == 'yes' && (github.event_name != 'workflow_dispatch' || !inputs.dry-run)
         run: |
           version="${{ steps.version.outputs.version }}"
-          # A prerelease goes to `next`, so a plain install keeps resolving the last stable version.
-          dist_tag=latest
-          case "$version" in *-*) dist_tag=next ;; esac
+          # A prerelease goes to `next` and a maintenance release to `v<major>-lts`, so a plain
+          # install keeps resolving the newest stable version of the newest line.
+          name=$(node -p "require('./package.json').name")
+          latest=$(npm view "$name" dist-tags.latest 2>/dev/null || true)
+          branch=""
+          if [ "$GITHUB_REF_TYPE" = "branch" ]; then branch="$GITHUB_REF_NAME"; fi
+          dist_tag=$(node scripts/next-version.mjs --dist-tag "$version" --branch "$branch" --latest "$latest")
+          echo "Publishing $version under the dist-tag $dist_tag." >> "$GITHUB_STEP_SUMMARY"
           npm publish --provenance --access public --tag "$dist_tag"
-          echo "published=yes" >> "$GITHUB_OUTPUT"
+          { echo "published=yes"; echo "dist-tag=$dist_tag"; } >> "$GITHUB_OUTPUT"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       # Automatic releases only. The branch goes first and the tag only once it has landed,
-      # so the tag can only name a commit that is on main. A push that arrived meanwhile is
+      # so the tag can only name a commit that is on the branch it was released from (main, or
+      # a release/<major>.x maintenance branch). A push that arrived meanwhile is
       # handled by replaying the release commit on top of it. A push made with GITHUB_TOKEN
       # starts no workflow, so this tag does not trigger a second, tag-based release.
       - name: Commit, tag and push the release
@@ -175,10 +190,11 @@ jobs:
           git add package.json package-lock.json src/version.ts CHANGELOG.md deploy/helm/hackerpot/Chart.yaml deploy/kubernetes/hackerpot.yaml
           git commit -m "Release $version [skip ci]"
           landed=no
+          branch="$GITHUB_REF_NAME"
           for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:main; then landed=yes; break; fi
-            echo "::warning::push $attempt was refused; replaying the release commit on top of main"
-            if ! git pull --rebase origin main; then
+            if git push origin "HEAD:$branch"; then landed=yes; break; fi
+            echo "::warning::push $attempt was refused; replaying the release commit on top of $branch"
+            if ! git pull --rebase origin "$branch"; then
               git rebase --abort 2>/dev/null || true
             fi
           done
@@ -203,6 +219,8 @@ jobs:
           node -e "const s=require('./$sbom'); if (s.bomFormat !== 'CycloneDX' || !Array.isArray(s.components)) process.exit(1)"
           prerelease=""
           case "$version" in *-*) prerelease="--prerelease" ;; esac
+          # Only the release npm calls latest is GitHub's latest release too.
+          if [ "${{ steps.published.outputs.dist-tag }}" != "latest" ]; then prerelease="$prerelease --latest=false"; fi
           if gh release view "v$version" >/dev/null 2>&1; then
             gh release upload "v$version" "$sbom" --clobber
           else
@@ -257,7 +275,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=v${{ needs.publish.outputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.publish.outputs.version }}
-            type=raw,value=latest,enable=${{ !contains(needs.publish.outputs.version, '-') }}
+            type=raw,value=latest,enable=${{ needs.publish.outputs.dist-tag == 'latest' }}
+            type=raw,value=${{ needs.publish.outputs.dist-tag }},enable=${{ endsWith(needs.publish.outputs.dist-tag, '-lts') }}
       - name: Build and push (linux/amd64, linux/arm64)
         id: push
         uses: docker/build-push-action@v6

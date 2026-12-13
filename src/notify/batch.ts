@@ -43,7 +43,28 @@ export interface BatchQueueOptions<T> {
   send: (batch: T[]) => Promise<void>;
   /** Where losses and recoveries are reported. */
   onError?: (error: Error) => void;
+  /** Told about every batch attempt once it settles, for delivery spans. Must not throw; a throw is swallowed. */
+  onDelivery?: DeliveryObserver;
 }
+
+/** One batch attempt, as `BatchQueueOptions.onDelivery` hears of it. */
+export interface DeliveryAttempt {
+  /** The queue's name: "splunk", "kafka", "otel logs". */
+  sink: string;
+  /** Events in the batch. */
+  size: number;
+  /** 1 for the first try. */
+  attempt: number;
+  /** `sent`, `retry` (will be tried again) or `dropped` (gave up after the last retry). */
+  outcome: "sent" | "retry" | "dropped";
+  /** Epoch ms, fractional. */
+  startMs: number;
+  endMs: number;
+  /** Why it failed, for `retry` and `dropped`. */
+  error?: string;
+}
+
+export type DeliveryObserver = (attempt: DeliveryAttempt) => void;
 
 /** What a sink has done so far. Counters only rise. */
 export interface SinkStats {
@@ -144,12 +165,14 @@ export class BatchQueue<T> {
     const job = this.retry ?? (this.queue.length > 0 ? { batch: this.queue.splice(0, this.opts.batchSize), attempts: 0 } : undefined);
     if (job === undefined) return;
     this.retry = undefined;
+    const startMs = this.opts.onDelivery !== undefined ? performance.timeOrigin + performance.now() : 0;
     // Through a resolved promise, so a `send` that throws synchronously is a failed batch
     // rather than an exception on the timer that called this.
     this.inFlight = Promise.resolve()
       .then(() => this.opts.send(job.batch))
       .then(
         () => {
+          this.observe(job.batch.length, job.attempts + 1, "sent", startMs);
           this.stats.sent += job.batch.length;
           this.backoffUntil = 0;
           if (this.outage) {
@@ -163,6 +186,7 @@ export class BatchQueue<T> {
           const delay = Math.min(this.backoffMs * 2 ** (attempts - 1), this.maxBackoffMs);
           this.backoffUntil = Date.now() + delay;
           const reason = error instanceof Error ? error.message : String(error);
+          this.observe(job.batch.length, attempts, attempts >= this.maxRetries ? "dropped" : "retry", startMs, reason);
           if (attempts >= this.maxRetries) {
             this.stats.failed += job.batch.length;
             this.lose(job.batch.length, `${this.opts.name}: a batch of ${job.batch.length} failed ${attempts} time(s) and was dropped (${reason})`);
@@ -177,6 +201,15 @@ export class BatchQueue<T> {
         if (this.retry !== undefined || this.queue.length >= this.opts.batchSize) this.kick(0);
         else if (this.queue.length > 0) this.kick(this.opts.flushMs);
       });
+  }
+
+  private observe(size: number, attempt: number, outcome: DeliveryAttempt["outcome"], startMs: number, error?: string): void {
+    if (this.opts.onDelivery === undefined) return;
+    try {
+      this.opts.onDelivery({ sink: this.opts.name, size, attempt, outcome, startMs, endMs: performance.timeOrigin + performance.now(), ...(error !== undefined ? { error } : {}) });
+    } catch {
+      // An observer is instrumentation; it never changes what the queue does.
+    }
   }
 
   /** Counts a loss and reports the first one of an outage. */
@@ -262,6 +295,8 @@ export interface OutgoingOptions {
   redact?: boolean;
   /** Send the source address as its network (`/24`, `/48`). Default false. */
   maskIp?: boolean;
+  /** Told about each batch delivery attempt, for delivery spans. See `BatchQueueOptions.onDelivery`. */
+  onDelivery?: DeliveryObserver;
 }
 
 /**

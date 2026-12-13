@@ -8,6 +8,25 @@ export { compileMatch, ladderPolicy, rulePolicy } from "./rules.js";
 export type { MatchSpec, Rule, RulePolicyOptions } from "./rules.js";
 export { PRESET_NAMES, PRESET_THRESHOLDS, PRESETS, observe, protectApp, standalone } from "./presets.js";
 export type { PresetName, PresetThresholds } from "./presets.js";
+// Controlled changes: every applied policy as a version, four-eyes approval, and the shadow
+// comparison of a proposal against live traffic. See changes.ts.
+export { DEFAULT_PROPOSAL_TTL_MS, PolicyChangeError, PolicyChanges } from "./changes.js";
+export type { PolicyActor, PolicyChangeSettings, PolicyChangesOptions, ProposalStatus, ProposalView, SubmitResult } from "./changes.js";
+export {
+  DEFAULT_MAX_VERSIONS,
+  FilePolicyHistory,
+  MAX_APPROVERS,
+  MAX_KEPT_PROPOSALS,
+  MAX_PENDING_PROPOSALS,
+  MAX_POLICY_VERSIONS,
+  MemoryPolicyHistory,
+  RedisPolicyHistory,
+} from "./history.js";
+export type { PolicyHistoryBackend, PolicyHistoryRedis, PolicyProposal, PolicySource, PolicyVersion, ProposalApproval, ProposalDecision, ProposalOutcome, StoredProposal } from "./history.js";
+export { MAX_SHADOW_QUEUE, MAX_SHADOW_SAMPLES, MAX_SHADOW_SECONDS, PolicyShadow } from "./shadow.js";
+export type { HitSource, PolicyShadowOptions, ShadowReport, ShadowSample } from "./shadow.js";
+export { DRAFT_DEFAULTS, diffPolicies, draftRules, draftSpec, formatPolicyDiff, normalizeSpec, policyHash } from "./spec.js";
+export type { PolicyDiff, PolicyFieldChange, PolicySpec } from "./spec.js";
 
 /**
  * Default escalation policy. A confirmed persistent attacker (cumulative score

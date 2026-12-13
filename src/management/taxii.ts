@@ -25,27 +25,42 @@ import type { HitStore } from "../types.js";
 /**
  * The scope every TAXII and MISP export route requires once per-key scopes exist. Until then
  * these routes take any configured management key, exactly like `/ioc`.
+ *
+ * @experimental
  */
 export const INTEL_EXPORT_SCOPE = "ioc:read";
 
+/** @experimental */
 export const TAXII_MEDIA_TYPE = "application/taxii+json;version=2.1";
+/** @experimental */
 export const STIX_MEDIA_TYPE = "application/stix+json;version=2.1";
 
-/** The collection's alias; its id is a UUID derived from this. */
+/**
+ * The collection's alias; its id is a UUID derived from this.
+ *
+ * @experimental
+ */
 export const TAXII_COLLECTION_ALIAS = "hackerpot-indicators";
 
-/** Objects per page when the client does not say, and the most it may ask for. */
+/**
+ * Objects per page when the client does not say, and the most it may ask for.
+ *
+ * @experimental
+ */
 export const TAXII_DEFAULT_LIMIT = 100;
+/** @experimental */
 export const TAXII_MAX_LIMIT = 1000;
 
 const API_ROOT = "/taxii2/api/";
 
+/** @experimental */
 export interface TaxiiResponse {
   status: number;
   headers: Record<string, string>;
   body: unknown;
 }
 
+/** @experimental */
 export interface TaxiiRequest {
   method: string;
   /** The request pathname. */
@@ -55,7 +70,11 @@ export interface TaxiiRequest {
   accept: string | undefined;
 }
 
-/** The collection's id: stable, so a client configured with it keeps working across restarts. */
+/**
+ * The collection's id: stable, so a client configured with it keeps working across restarts.
+ *
+ * @experimental
+ */
 export function taxiiCollectionId(): string {
   return uuidv5(`taxii-collection:${TAXII_COLLECTION_ALIAS}`);
 }
@@ -74,6 +93,8 @@ function ok(body: unknown, headers: Record<string, string> = {}): TaxiiResponse 
  * Whether an `Accept` header admits the TAXII 2.1 media type. Absent, `*\/*`, `application/*`
  * and `application/taxii+json` with no version or version 2.1 all do; anything else (TAXII 2.0's
  * `application/vnd.oasis.taxii+json`, a version 2.0 parameter, `text/html`) is a 406.
+ *
+ * @experimental
  */
 export function acceptsTaxii(accept: string | undefined): boolean {
   if (accept === undefined || accept.trim() === "") return true;
@@ -197,6 +218,8 @@ function collectionResource(options: ResolvedIntelExportOptions): Record<string,
 /**
  * Answers a request under `/taxii2/`, or returns undefined when the path is not one of this
  * server's, so the caller falls through to its own 404. The caller has already authenticated it.
+ *
+ * @experimental
  */
 export async function handleTaxii(request: TaxiiRequest, store: HitStore, exportOptions: IntelExportOptions = {}): Promise<TaxiiResponse | undefined> {
   const path = request.path.endsWith("/") ? request.path : `${request.path}/`;

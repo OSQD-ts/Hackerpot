@@ -2,7 +2,8 @@ import { withDeadline } from "../internal/async.js";
 import type { ActorGroup, AttackSession, IocEntry, StatsSummary } from "../management/rest.js";
 import type { Incident } from "../management/types.js";
 import type { SensorSummary } from "../sensor.js";
-import type { DashboardSource } from "./source.js";
+import { emptySource, type DashboardSource } from "./source.js";
+import { inTenantScope } from "../tenancy.js";
 
 /**
  * Several sensors read as one.
@@ -35,15 +36,27 @@ import type { DashboardSource } from "./source.js";
  * eleventh everywhere can be missing from it.
  */
 
-/** One sensor behind a merged source. */
+/**
+ * One sensor behind a merged source.
+ *
+ * @experimental
+ */
 export interface MergedSourceMember {
   /** Shown on rows that carry no stamp of their own, and on the Fleet screen. */
   name: string;
   source: DashboardSource;
   /** Where it is, for the Fleet screen: a host and port, never a URL with a path or credentials in it. */
   endpoint?: string;
+  /**
+   * The tenants this sensor's data belongs to, as the operator configured them. For a viewer
+   * bound to tenants, a member listing none of theirs is not asked at all (and is not on their
+   * Fleet screen); one listing only theirs is read as it is; anything else, and a member that
+   * lists nothing, is read through its source's `forTenants`, and left out when it has none.
+   */
+  tenants?: readonly string[];
 }
 
+/** @experimental */
 export interface MergedSourceOptions {
   sources: readonly MergedSourceMember[];
   /** Deadline for one source to answer one read. Default 5000 ms. */
@@ -54,27 +67,49 @@ export interface MergedSourceOptions {
   onError?: (error: unknown) => void;
   /** Default the system clock. */
   now?: () => number;
+  /**
+   * The tenants the viewer reading this source is bound to. Set by `forTenants`, which also
+   * narrows each member; here it is the last check, on every row the lists and the live feed
+   * return. Unset: every row.
+   */
+  viewerTenants?: readonly string[];
 }
 
 /**
  * Most rows any merged list returns. Sessions, actors and indicators are each a whole store's
  * aggregate; across the 32 sources a dashboard may read that could otherwise be hundreds of
  * thousands of objects for one page load. The page draws far fewer than this.
+ *
+ * @experimental
  */
 export const MAX_MERGED_ROWS = 10_000;
-/** Most timeline steps one merged session keeps: the most recent ones. */
+/**
+ * Most timeline steps one merged session keeps: the most recent ones.
+ *
+ * @experimental
+ */
 export const MAX_MERGED_TIMELINE = 1_000;
 /**
  * How long without a successful read before a sensor counts as down rather than degraded. Long
  * enough that one slow answer during a page load is a blip, short enough that a sensor which has
  * stopped answering is called what it is within a few refreshes.
+ *
+ * @experimental
  */
 export const DOWN_AFTER_MS = 5 * 60_000;
 
-/** Up: its last read succeeded. Degraded: its last read failed but one succeeded recently. Down: nothing recently. */
+/**
+ * Up: its last read succeeded. Degraded: its last read failed but one succeeded recently. Down: nothing recently.
+ *
+ * @experimental
+ */
 export type SensorHealth = "up" | "degraded" | "down";
 
-/** One sensor's row on the Fleet screen. */
+/**
+ * One sensor's row on the Fleet screen.
+ *
+ * @experimental
+ */
 export interface FleetMember {
   name: string;
   endpoint?: string;
@@ -91,7 +126,11 @@ export interface FleetMember {
   versionSkew: boolean;
 }
 
-/** One site or tag whose sensors do not all run the same configuration. */
+/**
+ * One site or tag whose sensors do not all run the same configuration.
+ *
+ * @experimental
+ */
 export interface DriftFinding {
   /** `site eu-west` or `tag edge`. */
   group: string;
@@ -99,7 +138,11 @@ export interface DriftFinding {
   hashes: Array<{ hash: string; sensors: string[] }>;
 }
 
-/** What `/api/fleet` answers. */
+/**
+ * What `/api/fleet` answers.
+ *
+ * @experimental
+ */
 export interface FleetReport {
   generatedAt: string;
   members: FleetMember[];
@@ -113,6 +156,16 @@ interface Health {
   lastFailure?: number;
   lastError?: string;
   lastOk: boolean;
+}
+
+/**
+ * A source shared with the merged source it came from, as a narrowed copy holds it: closing the
+ * copy must not close a connection the full source still uses.
+ */
+function borrowed(source: DashboardSource): DashboardSource {
+  const view = Object.create(source) as DashboardSource;
+  Object.defineProperty(view, "close", { value: undefined, enumerable: true });
+  return view;
 }
 
 /** Runs `work` over `items`, at most `limit` at a time, keeping the input order in the result. */
@@ -133,9 +186,15 @@ async function settleLimited<T, R>(items: readonly T[], limit: number, work: (it
   return results;
 }
 
-/** A row from a sensor that does not stamp itself, stamped with the name it was configured under. */
-function tagged(incident: Incident, name: string): Incident {
-  return incident.sensor !== undefined ? incident : { ...incident, sensor: { id: name } };
+/**
+ * A row from a sensor that does not stamp itself, stamped with the name it was configured under,
+ * and with the member's tenant when the operator gave it exactly one and the row has none.
+ */
+function tagged(incident: Incident, member: MergedSourceMember): Incident {
+  const tenant = member.tenants?.length === 1 ? member.tenants[0] : undefined;
+  if (incident.sensor === undefined) return { ...incident, sensor: tenant !== undefined ? { id: member.name, tenant } : { id: member.name } };
+  if (incident.sensor.tenant === undefined && tenant !== undefined) return { ...incident, sensor: { ...incident.sensor, tenant } };
+  return incident;
 }
 
 function message(error: unknown): string {
@@ -149,7 +208,11 @@ function maxIso(a: string, b: string): string {
   return a > b ? a : b;
 }
 
-/** Stats from several sensors as one summary. See the module comment for what each field means merged. */
+/**
+ * Stats from several sensors as one summary. See the module comment for what each field means merged.
+ *
+ * @experimental
+ */
 export function mergeStats(parts: readonly StatsSummary[]): StatsSummary {
   const byDetector: Record<string, number> = {};
   const byResponse: Record<string, number> = {};
@@ -189,7 +252,11 @@ export function mergeStats(parts: readonly StatsSummary[]): StatsSummary {
   return summary;
 }
 
-/** Indicators keyed by address: incidents summed, the highest score, detectors unioned, the widest time span. */
+/**
+ * Indicators keyed by address: incidents summed, the highest score, detectors unioned, the widest time span.
+ *
+ * @experimental
+ */
 export function mergeIoc(parts: ReadonlyArray<readonly IocEntry[]>): IocEntry[] {
   const byIp = new Map<string, { score: number; incidents: number; detectors: Set<string>; firstSeen: string; lastSeen: string }>();
   for (const part of parts) {
@@ -212,7 +279,11 @@ export function mergeIoc(parts: ReadonlyArray<readonly IocEntry[]>): IocEntry[] 
     .slice(0, MAX_MERGED_ROWS);
 }
 
-/** Sessions keyed by address: one timeline in time order, its most recent steps kept. */
+/**
+ * Sessions keyed by address: one timeline in time order, its most recent steps kept.
+ *
+ * @experimental
+ */
 export function mergeSessions(parts: ReadonlyArray<readonly AttackSession[]>): AttackSession[] {
   const byIp = new Map<string, AttackSession & { detectorSet: Set<string>; responseSet: Set<string> }>();
   for (const part of parts) {
@@ -244,7 +315,11 @@ export function mergeSessions(parts: ReadonlyArray<readonly AttackSession[]>): A
   return merged.sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, MAX_MERGED_ROWS);
 }
 
-/** Actors keyed by fingerprint: addresses and detectors unioned, incidents summed, the highest score. */
+/**
+ * Actors keyed by fingerprint: addresses and detectors unioned, incidents summed, the highest score.
+ *
+ * @experimental
+ */
 export function mergeActors(parts: ReadonlyArray<readonly ActorGroup[]>): ActorGroup[] {
   const byFingerprint = new Map<string, { ips: Set<string>; score: number; incidents: number; detectors: Set<string>; firstSeen: string; lastSeen: string }>();
   for (const part of parts) {
@@ -280,8 +355,14 @@ function labelValue(value: string): string {
  * scraper rejects and the page would add up wrong. So each metric family is written once, its
  * metadata from the first sensor that had it, followed by every sensor's samples told apart by
  * the label. A sample that already carries a `sensor` label keeps its own.
+ *
+ * `label` names the label added (`sensor` unless told otherwise; the management API's
+ * per-tenant `/metrics` uses `tenant`).
+ * @experimental
  */
-export function mergeExpositions(parts: ReadonlyArray<{ name: string; text: string }>): string {
+export function mergeExpositions(parts: ReadonlyArray<{ name: string; text: string }>, label = "sensor"): string {
+  const labelName = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(label) ? label : "sensor";
+  const hasLabel = new RegExp(`(^|,)\\s*${labelName}=`);
   const families = new Map<string, { meta: string[]; samples: string[] }>();
   const order: string[] = [];
   const family = (name: string): { meta: string[]; samples: string[] } => {
@@ -294,7 +375,7 @@ export function mergeExpositions(parts: ReadonlyArray<{ name: string; text: stri
     return entry;
   };
   for (const part of parts) {
-    const label = `sensor="${labelValue(part.name)}"`;
+    const label = `${labelName}="${labelValue(part.name)}"`;
     let current = "";
     const metaSeen = new Set<string>();
     for (const raw of part.text.split("\n")) {
@@ -316,7 +397,7 @@ export function mergeExpositions(parts: ReadonlyArray<{ name: string; text: stri
       // A histogram's `_bucket`, `_sum` and `_count` samples belong to the family declared above them.
       const owner = current !== "" && name.startsWith(current) ? current : name;
       const inner = labels === undefined ? "" : labels.slice(1, -1);
-      const withSensor = /(^|,)\s*sensor=/.test(inner) ? inner : inner === "" ? label : `${label},${inner}`;
+      const withSensor = hasLabel.test(inner) ? inner : inner === "" ? label : `${label},${inner}`;
       family(owner).samples.push(`${name}{${withSensor}} ${value}`);
     }
   }
@@ -349,6 +430,8 @@ function compareVersions(a: string, b: string): number {
  * flagged; on a tie every member is flagged, because there is no majority to call correct.
  * Sensors that did not report a summary are left out — a sensor that is down is a status, not
  * a drift.
+ *
+ * @experimental
  */
 export function detectDrift(members: ReadonlyArray<{ name: string; sensor?: SensorSummary | undefined }>): {
   drift: DriftFinding[];
@@ -398,6 +481,8 @@ export function detectDrift(members: ReadonlyArray<{ name: string; sensor?: Sens
  * The result has no `evaluate`, `applyPolicy` or `notices`: those belong to one engine, and
  * there is no single engine behind a fleet to ask. It adds `fleet()`, the per-sensor status the
  * Fleet screen draws.
+ *
+ * @experimental
  */
 export function mergedSource(options: MergedSourceOptions): DashboardSource & { fleet(): Promise<FleetReport> } {
   if (options.sources.length === 0) throw new Error("a merged source needs at least one source");
@@ -411,6 +496,9 @@ export function mergedSource(options: MergedSourceOptions): DashboardSource & { 
   const concurrency = Math.max(1, options.maxConcurrency ?? 4);
   const now = options.now ?? Date.now;
   const health = new Map<string, Health>(members.map((member) => [member.name, { lastOk: false }]));
+  const viewer = options.viewerTenants === undefined ? undefined : new Set(options.viewerTenants);
+  /** The last check on a row: a viewer bound to tenants sees only rows stamped with one of them. */
+  const visible = (row: Incident): boolean => inTenantScope(row, viewer);
 
   function note(name: string, error?: unknown): void {
     const entry = health.get(name) as Health;
@@ -471,7 +559,8 @@ export function mergedSource(options: MergedSourceOptions): DashboardSource & { 
       const rows: Incident[] = [];
       for (const { member, value } of answered) {
         for (const incident of value) {
-          const row = tagged(incident, member.name);
+          const row = tagged(incident, member);
+          if (!visible(row)) continue;
           if (wantedSensor !== undefined && member.name !== wantedSensor && row.sensor?.id !== wantedSensor) continue;
           rows.push(row);
         }
@@ -481,7 +570,11 @@ export function mergedSource(options: MergedSourceOptions): DashboardSource & { 
 
     async getIncident(id) {
       const answered = await fanOut("the incident lookup", (member) => member.source.getIncident(id));
-      for (const { member, value } of answered) if (value !== undefined) return tagged(value, member.name);
+      for (const { member, value } of answered) {
+        if (value === undefined) continue;
+        const row = tagged(value, member);
+        if (visible(row)) return row;
+      }
       return undefined;
     },
 
@@ -506,7 +599,12 @@ export function mergedSource(options: MergedSourceOptions): DashboardSource & { 
     },
 
     subscribe(listener) {
-      const stops = members.map((member) => member.source.subscribe((incident) => listener(tagged(incident, member.name))));
+      const stops = members.map((member) =>
+        member.source.subscribe((incident) => {
+          const row = tagged(incident, member);
+          if (visible(row)) listener(row);
+        }),
+      );
       return () => {
         for (const stop of stops) stop();
       };
@@ -541,6 +639,31 @@ export function mergedSource(options: MergedSourceOptions): DashboardSource & { 
         drift,
         versions,
       };
+    },
+
+    forTenants(tenants) {
+      const wanted = new Set(viewer === undefined ? tenants : tenants.filter((tenant) => viewer.has(tenant)));
+      const scoped: MergedSourceMember[] = [];
+      for (const member of members) {
+        if (member.tenants !== undefined && member.tenants.length > 0) {
+          const shared = member.tenants.filter((tenant) => wanted.has(tenant));
+          // None of the viewer's tenants is here: not asked, not on their Fleet screen.
+          if (shared.length === 0) continue;
+          // Everything here is the viewer's, by the operator's word: read as it is, so a sensor
+          // that predates tenants can still serve the one customer it belongs to.
+          if (shared.length === member.tenants.length) {
+            scoped.push({ ...member, source: borrowed(member.source) });
+            continue;
+          }
+          if (member.source.forTenants !== undefined) scoped.push({ ...member, tenants: shared, source: member.source.forTenants(shared) });
+          continue;
+        }
+        // Nothing said: only a source that can narrow itself is read, and only narrowed.
+        if (member.source.forTenants !== undefined) scoped.push({ ...member, source: member.source.forTenants([...wanted]) });
+      }
+      if (scoped.length === 0 || wanted.size === 0) return emptySource(`0 sources for ${[...wanted].join(", ") || "no tenant"}`);
+      const narrowed: MergedSourceOptions = { ...options, sources: scoped, viewerTenants: [...wanted] };
+      return mergedSource(narrowed);
     },
 
     async close() {

@@ -12,7 +12,7 @@ import type { Incident, Sections, TabName } from "./types.js";
  */
 
 /** The screens in tab-strip order. */
-export const TAB_ORDER: readonly TabName[] = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet", "policy", "reference"];
+export const TAB_ORDER: readonly TabName[] = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet", "suppressions", "honeytokens", "policy", "reference"];
 
 export const TAB_LABELS: Readonly<Record<TabName, string>> = {
   overview: "Overview",
@@ -22,17 +22,20 @@ export const TAB_LABELS: Readonly<Record<TabName, string>> = {
   actors: "Actors",
   intel: "Threat intel",
   fleet: "Fleet",
+  suppressions: "Suppressions",
+  honeytokens: "Honeytokens",
   policy: "Policy",
   reference: "Reference",
 };
 
 /**
  * The screens this dashboard has. Most exist because their section is on; `policy` because a
- * control was granted; `reference` always, because it explains the library rather than this
+ * control was granted; `suppressions` because triage is configured (it belongs to the
+ * Incidents section); `reference` always, because it explains the library rather than this
  * deployment and needs nothing from the server.
  */
-export function availableTabs(sections: Sections, policy = false): TabName[] {
-  return TAB_ORDER.filter((tab) => (tab === "policy" ? policy : tab === "reference" ? true : sections[tab] === true));
+export function availableTabs(sections: Sections, policy = false, suppressions = false): TabName[] {
+  return TAB_ORDER.filter((tab) => (tab === "policy" ? policy : tab === "suppressions" ? suppressions && sections.incidents : tab === "reference" ? true : sections[tab] === true));
 }
 
 export function isTabName(value: unknown): value is TabName {
@@ -50,6 +53,17 @@ export function tabFromHash(hash: string, available: readonly TabName[]): TabNam
   const name = raw === "stats" ? "statistics" : raw;
   if (isTabName(name) && available.includes(name)) return name;
   return available[0];
+}
+
+/**
+ * The incident a `#incidents?id=<id>` link names, or undefined. Paging and ticketing alerts link
+ * there, so the incident they were raised for opens expanded.
+ */
+export function incidentFromHash(hash: string): string | undefined {
+  const query = hash.replace(/^#/, "").split("?")[1];
+  if (query === undefined) return undefined;
+  const id = new URLSearchParams(query).get("id");
+  return id !== null && id !== "" && id.length <= 200 ? id : undefined;
 }
 
 export interface IncidentFilter {

@@ -1,6 +1,7 @@
 import https from "node:https";
 import WebSocket from "ws";
 import { MIN_TLS_VERSION } from "../internal/tls.js";
+import { fipsTlsOptions } from "../internal/fips.js";
 import type { HoneypotEngine } from "../core.js";
 import type { IncidentBroker } from "../management/broker.js";
 import { renderMetrics } from "../management/metrics.js";
@@ -15,6 +16,8 @@ import type { ResponsePolicy } from "../policy/index.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import type { SensorSummary } from "../sensor.js";
 import type { FleetReport } from "./merged.js";
+import { inTenantScope, tenantView } from "../tenancy.js";
+import type { HoneytokenView } from "../honeytokens/types.js";
 
 /**
  * Where a dashboard reads from.
@@ -67,6 +70,22 @@ export interface DashboardSource {
   sensor?(): Promise<SensorSummary | undefined>;
   /** Every sensor behind a merged source, with its status and any drift. See `mergedSource`. */
   fleet?(): Promise<FleetReport>;
+  /**
+   * The same source as a viewer bound to `tenants` sees it: every read, every aggregate and the
+   * live feed hold only incidents stamped with one of those tenants, and nothing that belongs to
+   * the whole process (`evaluate`, `applyPolicy`, `notices`) is offered. A dashboard asks for
+   * this for every tenant-bound viewer, and refuses such a viewer outright when the source has
+   * no way to narrow, rather than show them everything.
+   */
+  forTenants?(tenants: readonly string[]): DashboardSource;
+  /**
+   * The planted-token inventory, without material. Present for an engine in this process with a
+   * registry and for a management API source; the latter resolves `undefined` when the API has
+   * no registry or the key lacks `honeytokens:read`.
+   */
+  honeytokens?(): Promise<HoneytokenView[] | undefined>;
+  /** Retires one token. Present only for an engine in this process with a registry. */
+  retireHoneytoken?(id: string, by: string): Promise<HoneytokenView | undefined>;
   /** Releases connections the source opened. */
   close?(): Promise<void>;
 }
@@ -83,6 +102,13 @@ function storeReads(store: HitStore): Pick<DashboardSource, "listIncidents" | "g
   };
 }
 
+/** A live feed that passes on only incidents stamped with one of `tenants`. */
+function scopedSubscribe(subscribe: DashboardSource["subscribe"], tenants: ReadonlySet<string>): DashboardSource["subscribe"] {
+  return (listener) => subscribe((incident) => {
+    if (inTenantScope(incident, tenants)) listener(incident);
+  });
+}
+
 export interface StoreSourceOptions {
   store: HitStore;
   /** How new incidents are heard: a broker, an engine, or any `subscribe` function. */
@@ -92,6 +118,11 @@ export interface StoreSourceOptions {
    * dashboard started count too. A dashboard reads it on demand, not on a scrape interval.
    */
   metrics?: () => Promise<string> | string;
+  /**
+   * Prometheus text for a viewer bound to `tenants`. Default: derived from the tenant view of
+   * the store, so it holds only those tenants' incidents.
+   */
+  tenantMetrics?: (tenants: ReadonlySet<string>) => Promise<string> | string;
   description?: string;
 }
 
@@ -102,6 +133,19 @@ export function storeSource(options: StoreSourceOptions): DashboardSource {
     ...storeReads(options.store),
     metrics: async () => (options.metrics !== undefined ? options.metrics() : renderMetrics(options.store)),
     subscribe: options.subscribe,
+    forTenants: (tenants) => narrowedStoreSource(options, tenants),
+  };
+}
+
+/** `storeSource` as a viewer bound to `tenants` sees it: the store through a tenant view, the feed filtered. */
+function narrowedStoreSource(options: StoreSourceOptions, list: readonly string[]): DashboardSource {
+  const tenants = new Set(list);
+  const store = tenantView(options.store, tenants);
+  return {
+    description: options.description ?? "this process",
+    ...storeReads(store),
+    metrics: async () => (options.tenantMetrics !== undefined ? options.tenantMetrics(tenants) : renderMetrics(store)),
+    subscribe: scopedSubscribe(options.subscribe, tenants),
   };
 }
 
@@ -119,18 +163,26 @@ export function engineSource(engine: HoneypotEngine): DashboardSource {
   });
   return {
     ...source,
+    // The narrowed source is the store's, without the engine's own powers: a dry run, a policy
+    // change and the engine's notices belong to the whole process, not to one tenant.
     // A dry run: every detector runs and the decision is real, including the proof guard,
     // but nothing is recorded, no score moves and no response is served. Reproducing a
     // complaint against the live honeypot would change the thing being investigated.
     evaluate: (facts) => engine.evaluate(facts, { recordHit: false, trackActivity: false, audit: false, blockRequiresProof: true }),
     applyPolicy: (policy, by) => void engine.reconfigure({ policy }, { by }),
     notices: () => engine.notices(),
+    ...(engine.honeytokens !== undefined
+      ? {
+          honeytokens: async () => engine.honeytokens?.list(),
+          retireHoneytoken: async (id: string) => engine.honeytokens?.retire(id),
+        }
+      : {}),
   };
 }
 
 /** A management server in this process: its store, its broker, and its `/metrics` counters. */
 export function managementServerSource(server: ManagementServer, store: HitStore): DashboardSource {
-  return storeSource({ store, subscribe: (listener) => server.broker.subscribe(listener), metrics: () => server.metricsText() });
+  return storeSource({ store, subscribe: (listener) => server.broker.subscribe(listener), metrics: () => server.metricsText(), tenantMetrics: (tenants) => server.tenantMetricsText(tenants) });
 }
 
 /** A broker and the store it describes. */
@@ -153,6 +205,38 @@ export interface ManagementApiSourceOptions {
    * Unset: Node's bundled roots and no client certificate, through the global `fetch`.
    */
   tls?: { ca?: string | Buffer; cert?: string | Buffer; key?: string | Buffer };
+  /**
+   * Ask for only these tenants' data: every request carries `?tenant=` and the management API
+   * filters it there (and refuses a tenant the key is not bound to). What `forTenants` sets.
+   */
+  tenants?: readonly string[];
+  /**
+   * Read the management API's honeytoken registry for the Honeytokens screen. Off by default,
+   * so a dashboard does not grow a screen for a registry the API does not have; the key needs
+   * the `honeytokens:read` scope.
+   */
+  honeytokens?: boolean;
+}
+
+/**
+ * A source with nothing in it: what a viewer bound to tenants sees of a source holding none of
+ * theirs. Every list is empty and the feed is silent.
+ */
+export function emptySource(description: string): DashboardSource {
+  const empty: StatsSummary = { totalIncidents: 0, uniqueIps: 0, byDetector: {}, byResponse: {}, topOffenders: [] };
+  return {
+    description,
+    listIncidents: async () => [],
+    getIncident: async () => undefined,
+    stats: async () => ({ ...empty, byDetector: {}, byResponse: {}, topOffenders: [] }),
+    sessions: async () => [],
+    actors: async () => [],
+    ioc: async () => [],
+    metrics: async () => "",
+    subscribe: () => () => undefined,
+    sensor: async () => undefined,
+    forTenants: () => emptySource(description),
+  };
 }
 
 /**
@@ -221,11 +305,14 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
   // client_cert_auth_only mode; with neither there is nothing to authenticate with.
   if (options.apiKey === "" && options.tls?.cert === undefined) throw new Error("management API source needs an API key or a client certificate");
   if (options.tls !== undefined && base.protocol !== "https:") throw new Error(`management API TLS options need an https URL: ${options.url}`);
-  const tlsOptions = options.tls ? { ...options.tls, minVersion: MIN_TLS_VERSION } : undefined;
+  const tlsOptions = options.tls ? { ...options.tls, minVersion: MIN_TLS_VERSION, ...fipsTlsOptions() } : undefined;
   // One agent for every REST request, so connections are reused rather than re-handshaken.
   const agent = tlsOptions ? new https.Agent({ ...tlsOptions, keepAlive: true }) : undefined;
   const authHeaders: Record<string, string> = options.apiKey !== "" ? { authorization: `Bearer ${options.apiKey}` } : {};
   const root = base.href.replace(/\/+$/, "");
+  // Sent on every request, REST and the live feed alike, so no read can go out without it.
+  const tenantParam = options.tenants !== undefined ? `tenant=${options.tenants.map(encodeURIComponent).join(",")}` : "";
+  const scoped = (path: string): string => (tenantParam === "" ? path : `${path}${path.includes("?") ? "&" : "?"}${tenantParam}`);
   const timeoutMs = options.timeoutMs ?? 10_000;
   const listeners = new Set<(incident: Incident) => void>();
   let socket: WebSocket | undefined;
@@ -233,13 +320,42 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
   let attempts = 0;
   let closed = false;
 
-  async function get(path: string, accept = "application/json"): Promise<Response> {
+  async function rawGet(path: string, accept: string): Promise<Response> {
     if (agent) return tlsGet(`${root}${path}`, agent, { ...authHeaders, accept }, timeoutMs);
     const response = await fetch(`${root}${path}`, {
       headers: { ...authHeaders, accept },
       signal: AbortSignal.timeout(timeoutMs),
     });
     return response;
+  }
+
+  /**
+   * Whether the management API filters by `?tenant=`. One that predates tenants ignores the
+   * parameter and would answer every tenant's data, which the incident lists could be filtered
+   * for here but the aggregates (stats, indicators, sessions, metrics) could not. So a narrowed
+   * source asks once, with a tenant id no sensor can have: a management API that knows tenants
+   * refuses it (400), an older one answers it (200), and that source is then refused rather
+   * than read. A failed probe is forgotten, so it is asked again on the next read.
+   */
+  let tenantProbe: Promise<void> | undefined;
+  function tenantSupport(): Promise<void> {
+    if (tenantParam === "") return Promise.resolve();
+    tenantProbe ??= (async () => {
+      const response = await rawGet("/incidents?limit=1&tenant=-", "application/json");
+      await response.body?.cancel();
+      if (response.status === 400) return;
+      if (response.status === 401 || response.status === 403 || response.status >= 500) throw new Error(`management API answered ${response.status} when asked whether it filters by tenant`);
+      throw new Error(`the management API at ${base.host} does not filter by tenant (it predates tenants), so it cannot be read for a tenant-bound viewer; upgrade it, or list its tenants in [[dashboard.sources]] tenants`);
+    })().catch((error: unknown) => {
+      tenantProbe = undefined;
+      throw error;
+    });
+    return tenantProbe;
+  }
+
+  async function get(unscoped: string, accept = "application/json"): Promise<Response> {
+    await tenantSupport();
+    return rawGet(scoped(unscoped), accept);
   }
 
   async function json<T>(path: string, notFoundAs?: T): Promise<T> {
@@ -257,7 +373,21 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
 
   function connect(): void {
     if (closed || socket !== undefined || listeners.size === 0) return;
-    const wsUrl = `${root.replace(/^http/, "ws")}/stream`;
+    if (tenantParam !== "") {
+      // The feed is opened only once the management API has shown it filters by tenant; until
+      // then (or if it never does) this viewer hears nothing rather than every tenant.
+      tenantSupport().then(open, (error: unknown) => {
+        options.onError?.(error);
+        scheduleReconnect();
+      });
+      return;
+    }
+    open();
+  }
+
+  function open(): void {
+    if (closed || socket !== undefined || listeners.size === 0) return;
+    const wsUrl = `${root.replace(/^http/, "ws")}${scoped("/stream")}`;
     const ws = new WebSocket(wsUrl, { headers: authHeaders, handshakeTimeout: timeoutMs, ...(tlsOptions ?? {}) });
     socket = ws;
     ws.on("open", () => {
@@ -283,15 +413,19 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
     ws.on("error", (err) => options.onError?.(err));
     ws.on("close", () => {
       socket = undefined;
-      if (closed || listeners.size === 0) return;
-      attempts += 1;
-      const delay = Math.min(MAX_RECONNECT_MS, 500 * 2 ** Math.min(attempts, 10));
-      retry = setTimeout(() => {
-        retry = undefined;
-        connect();
-      }, delay);
-      retry.unref();
+      scheduleReconnect();
     });
+  }
+
+  function scheduleReconnect(): void {
+    if (closed || listeners.size === 0 || retry !== undefined) return;
+    attempts += 1;
+    const delay = Math.min(MAX_RECONNECT_MS, 500 * 2 ** Math.min(attempts, 10));
+    retry = setTimeout(() => {
+      retry = undefined;
+      connect();
+    }, delay);
+    retry.unref();
   }
 
   function disconnect(): void {
@@ -320,6 +454,19 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
     ioc: async (minScore) => (await json<{ indicators: IocEntry[] }>(`/ioc?min_score=${minScore}`)).indicators,
     // 404 is a sensor older than the route, which is a fact about its version, not a failure.
     sensor: async () => (await json<{ sensor?: SensorSummary }>("/sensor", {})).sensor,
+    // 404 (no registry there) and 403 (the key lacks honeytokens:read) both mean "none to show".
+    ...(options.honeytokens === true ? { honeytokens: async (): Promise<HoneytokenView[] | undefined> => {
+      const response = await get("/honeytokens");
+      if (response.status === 404 || response.status === 403) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`management API answered ${response.status} for /honeytokens`);
+      }
+      return ((await response.json()) as { honeytokens?: HoneytokenView[] }).honeytokens ?? [];
+    } } : {}),
     metrics: async () => {
       const response = await get("/metrics", "text/plain");
       if (!response.ok) {
@@ -335,6 +482,13 @@ export function managementApiSource(options: ManagementApiSourceOptions): Dashbo
         listeners.delete(listener);
         if (listeners.size === 0) disconnect();
       };
+    },
+    // A narrowed copy holding only `tenants`. Never wider than this source already is: a source
+    // narrowed once and asked again keeps only the tenants both lists name.
+    forTenants(tenants) {
+      const narrowed = options.tenants === undefined ? [...tenants] : tenants.filter((tenant) => options.tenants?.includes(tenant));
+      if (narrowed.length === 0) return emptySource(`management API at ${base.host}`);
+      return managementApiSource({ ...options, tenants: narrowed });
     },
     async close() {
       closed = true;

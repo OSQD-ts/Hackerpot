@@ -1,3 +1,4 @@
+import type { Tracer } from "../../notify/trace.js";
 import type { HitStore, HoneypotHit } from "../../types.js";
 import type { SensorStamp } from "../../sensor.js";
 
@@ -63,6 +64,8 @@ export interface FtpHoneypotOptions {
   onIncident?: (incident: FtpIncident) => void | Promise<void>;
   /** Surfaces an error from recording an incident (a failing store/onHit) — reporting never throws regardless. */
   onError?: (error: unknown) => void;
+  /** Records one span per session for OTLP traces. See `traceSession`. */
+  tracer?: Tracer;
   /** Refuse and drop connections from IPs whose cumulative score is at least this (needs `store`). */
   dropAboveScore?: number;
   /** Cap on simultaneous open connections, so a flood can't exhaust our sockets. Default 256. */

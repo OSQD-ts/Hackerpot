@@ -227,7 +227,7 @@ function bodyFor(event: NotifyEvent, channel: string): Record<string, unknown> {
       totalScore: incident.totalScore,
       respondedWith: incident.respondedWith,
       proof: proven,
-      ...(incident.sensor !== undefined ? { sensor: incident.sensor.id, ...(incident.sensor.site !== undefined ? { site: incident.sensor.site } : {}) } : {}),
+      ...(incident.sensor !== undefined ? { sensor: incident.sensor.id, ...(incident.sensor.site !== undefined ? { site: incident.sensor.site } : {}), ...(incident.sensor.tenant !== undefined ? { tenant: incident.sensor.tenant } : {}) } : {}),
     },
   };
 }

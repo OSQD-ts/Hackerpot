@@ -78,50 +78,16 @@ export function candidatePolicy(rules: readonly Rule[]): ResponsePolicy {
  * pretence — see the note above.
  */
 export function previewPolicy(incidents: readonly Incident[], policy: ResponsePolicy, options: PreviewOptions = {}): PreviewResult {
-  const requireProof = options.blockRequiresProof !== false;
-  const fallback = options.unprovenBlockFallback ?? "tarpit";
   const result: PreviewResult = { total: 0, changed: [], unchanged: 0, skipped: 0 };
 
   for (const incident of incidents) {
-    const detections = incident.detections;
-    if (detections.length === 0 || detections[0] === undefined) {
+    const replayed = replayDecision(incident, policy, options);
+    if (replayed === "skipped") {
       result.skipped += 1;
       continue;
     }
     result.total += 1;
-
-    const context: PolicyContext = {
-      detection: detections[0],
-      detections,
-      ip: incident.ip,
-      path: incident.path,
-      method: incident.method,
-      score: incident.score,
-      totalScore: incident.totalScore,
-      ...(incident.confidence !== undefined ? { confidence: incident.confidence } : {}),
-      // Empty, and only ever read: a preview must not manufacture history that did not happen.
-      tracker: new IpTracker(incident.ip, 60_000),
-    };
-
-    let decision: ResponseDecision;
-    try {
-      const decided = policy(context);
-      decision = typeof decided === "string" ? { actionId: decided, rule: "default", reason: "" } : decided;
-    } catch {
-      // A predicate of somebody's own that throws is a rule that did not match, here as well
-      // as on the request path.
-      result.unchanged += 1;
-      continue;
-    }
-
-    let actionId = decision.actionId;
-    let downgradedFrom: string | undefined;
-    if (actionId === "block" && requireProof && !detections.some((detection) => detection.certain === true)) {
-      downgradedFrom = actionId;
-      actionId = fallback;
-    }
-
-    if (actionId === incident.respondedWith) {
+    if (replayed === "threw" || replayed.actionId === incident.respondedWith) {
       result.unchanged += 1;
       continue;
     }
@@ -130,13 +96,57 @@ export function previewPolicy(incidents: readonly Incident[], policy: ResponsePo
       ip: incident.ip,
       path: incident.path,
       was: incident.respondedWith,
-      now: actionId,
-      rule: decision.rule,
-      reason: decision.reason,
-      ...(downgradedFrom !== undefined ? { downgradedFrom } : {}),
+      now: replayed.actionId,
+      rule: replayed.rule,
+      reason: replayed.reason,
+      ...(replayed.downgradedFrom !== undefined ? { downgradedFrom: replayed.downgradedFrom } : {}),
     });
   }
   return result;
+}
+
+/** What a policy decides for one recorded incident, after the proof guard. */
+export interface ReplayedDecision extends ResponseDecision {
+  /** Set when the proof guard refused the block the policy asked for. */
+  downgradedFrom?: string;
+}
+
+/**
+ * One incident replayed against a policy: `"skipped"` when nothing fired on it (the policy is
+ * never consulted for such a request), `"threw"` when a predicate of somebody's own threw,
+ * else the decision with the proof guard applied. Shared by the preview and by the shadow
+ * comparison of a proposed policy, so the two can never disagree about what a policy decides.
+ */
+export function replayDecision(incident: Incident, policy: ResponsePolicy, options: PreviewOptions = {}): ReplayedDecision | "skipped" | "threw" {
+  const detections = incident.detections;
+  if (detections.length === 0 || detections[0] === undefined) return "skipped";
+  const context: PolicyContext = {
+    detection: detections[0],
+    detections,
+    ip: incident.ip,
+    path: incident.path,
+    method: incident.method,
+    score: incident.score,
+    totalScore: incident.totalScore,
+    ...(incident.confidence !== undefined ? { confidence: incident.confidence } : {}),
+    // Empty, and only ever read: a preview must not manufacture history that did not happen.
+    tracker: new IpTracker(incident.ip, 60_000),
+  };
+
+  let decision: ResponseDecision;
+  try {
+    const decided = policy(context);
+    decision = typeof decided === "string" ? { actionId: decided, rule: "default", reason: "" } : decided;
+  } catch {
+    // A predicate of somebody's own that throws is a rule that did not match, here as well
+    // as on the request path.
+    return "threw";
+  }
+
+  if (decision.actionId === "block" && options.blockRequiresProof !== false && !detections.some((detection) => detection.certain === true)) {
+    return { ...decision, actionId: options.unprovenBlockFallback ?? "tarpit", downgradedFrom: "block" };
+  }
+  return decision;
 }
 
 /** Most rules a posted draft may carry. A list longer than this is a paste, not a policy. */

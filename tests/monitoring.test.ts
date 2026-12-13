@@ -1,0 +1,328 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { IncidentBroker } from "../src/management/broker.js";
+import { MetricsListener } from "../src/management/metrics-listener.js";
+import { type EngineCounters, renderKeyExpiry, renderReadinessMetrics } from "../src/management/metrics.js";
+import { Readiness } from "../src/management/readiness.js";
+import { ManagementServer } from "../src/management/server.js";
+import { FileOperatorLog } from "../src/oplog.js";
+import { isRetentionSweepFailure, startSweeper } from "../src/stores/retention.js";
+import { MemoryStore } from "../src/stores/index.js";
+import { VERSION } from "../src/version.js";
+
+/**
+ * The monitoring pack: the series the alert rules and dashboards read exist from the first scrape,
+ * every rule and panel names only series that exist, the generated files are current, and (when
+ * the binaries are available, via PROMTOOL and HELM) the rules pass promtool and the chart renders.
+ */
+
+const servers: Array<{ close: () => Promise<void> | void }> = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) await server.close();
+});
+
+const OPERATIONAL: EngineCounters = {
+  sinks: { splunk: { sent: 3, dropped: 0, failed: 0, queued: 1 } },
+  operational: {
+    build: { version: VERSION, configHash: "abc123", sensor: "sensor-1", site: "eu" },
+    storeErrors: 0,
+    retentionSweepFailures: 0,
+    oplogWriteErrors: 0,
+    webhookDropped: { webhooks: 0 },
+  },
+};
+
+async function managementMetrics(engine?: EngineCounters): Promise<string> {
+  const server = new ManagementServer({
+    store: new MemoryStore(),
+    host: "127.0.0.1",
+    port: 0,
+    keys: [
+      { name: "ci", key: "ci-secret-key-0001", scopes: ["stats:read"], expires: new Date(Date.now() + 3 * 86_400_000).toISOString() },
+      { name: "forever", key: "forever-secret-01", scopes: ["admin"] },
+    ],
+    ...(engine !== undefined ? { engineCounters: () => engine } : {}),
+  });
+  return server.metricsText();
+}
+
+/** Every sample name in an exposition. */
+function seriesNames(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const line of text.split("\n")) {
+    const match = /^([a-zA-Z_:][a-zA-Z0-9_:]*)[{ ]/.exec(line);
+    if (match !== null && !line.startsWith("#")) names.add(match[1]!);
+  }
+  return names;
+}
+
+describe("the series alerts watch, from the first scrape", () => {
+  it("are present on the management API at zero before anything has happened", async () => {
+    const text = await managementMetrics(OPERATIONAL);
+    expect(text).toContain(`hackerpot_build_info{version="${VERSION}",config_hash="abc123",sensor="sensor-1",site="eu"} 1`);
+    for (const line of [
+      "hackerpot_store_errors_total 0",
+      "hackerpot_retention_sweep_failures_total 0",
+      "hackerpot_oplog_write_errors_total 0",
+      'hackerpot_webhook_dropped_total{source="webhooks"} 0',
+      'hackerpot_webhook_dropped_total{source="management"} 0',
+      'hackerpot_management_refused_total{reason="throttled"} 0',
+      "hackerpot_stream_dropped_total 0",
+      "hackerpot_downgrades_total 0",
+      'hackerpot_readiness_check{check="shutdown"} 1',
+      'hackerpot_sink_dropped_total{sink="splunk",reason="queue_full"} 0',
+    ]) {
+      expect(text).toContain(line);
+    }
+    expect(text).toMatch(/^hackerpot_ready [01]$/m);
+    expect(text).toMatch(/^# TYPE hackerpot_store_errors_total counter$/m);
+    expect(text).toMatch(/^# TYPE hackerpot_build_info gauge$/m);
+  });
+
+  it("gives build_info from the sensor summary when no service supplies it", async () => {
+    const text = await managementMetrics();
+    expect(text).toMatch(new RegExp(`^hackerpot_build_info\\{version="${VERSION.replace(/\./g, "\\.")}",config_hash="",sensor="[^"]+",site=""\\} 1$`, "m"));
+    expect(text).toContain('hackerpot_webhook_dropped_total{source="management"} 0');
+  });
+
+  it("reports seconds to expiry per key by name, never the secret, and nothing for a key that never expires", async () => {
+    const text = await managementMetrics();
+    const match = /^hackerpot_management_key_expiry_seconds\{key="ci"\} (-?\d+)$/m.exec(text);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeGreaterThan(3 * 86_400 - 60);
+    expect(Number(match![1])).toBeLessThanOrEqual(3 * 86_400);
+    expect(text).not.toContain('key="forever"');
+    expect(text).not.toContain("ci-secret-key-0001");
+    expect(renderKeyExpiry([{ name: "old", expiresAt: 1_000 }], 61_000)).toContain('hackerpot_management_key_expiry_seconds{key="old"} -60');
+  });
+
+  it("renders readiness as gauges, and escapes check names", () => {
+    const text = renderReadinessMetrics({ status: "unready", checks: [{ name: "store", ok: false }, { name: 'odd"name', ok: true }] });
+    expect(text).toContain("hackerpot_ready 0");
+    expect(text).toContain('hackerpot_readiness_check{check="store"} 0');
+    expect(text).toContain('hackerpot_readiness_check{check="odd\\"name"} 1');
+  });
+
+  it("are served by the metrics listener too, readiness included", async () => {
+    const readiness = new Readiness().add({ name: "store", check: () => false });
+    const listener = new MetricsListener({ port: 0, broker: new IncidentBroker(), readiness, engineCounters: () => OPERATIONAL });
+    const text = await listener.text();
+    expect(text).toContain("hackerpot_ready 0");
+    expect(text).toContain('hackerpot_readiness_check{check="store"} 0');
+    expect(text).toContain("hackerpot_store_errors_total 0");
+    expect(text).toContain('hackerpot_build_info{version="');
+  });
+});
+
+describe("the counters behind them", () => {
+  it("counts an operator-log entry that could not be written, and not a forwarder that threw", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hackerpot-oplog-errors-"));
+    const errors: Error[] = [];
+    const log = new FileOperatorLog({
+      path: join(dir, "oplog.jsonl"),
+      onError: (error) => errors.push(error),
+      onEntry: () => {
+        throw new Error("forwarder down");
+      },
+    });
+    log.record({ actor: "t", action: "a.b", target: "x" });
+    expect(log.writeErrors).toBe(0);
+    expect(errors).toHaveLength(1);
+    // A directory where the file should be: every append fails.
+    const broken = new FileOperatorLog({ path: dir, onError: (error) => errors.push(error) });
+    broken.record({ actor: "t", action: "a.b", target: "x" });
+    expect(broken.writeErrors).toBe(1);
+  });
+
+  it("marks a failed retention sweep so it can be counted apart from other store errors", async () => {
+    const seen: Error[] = [];
+    const stop = startSweeper(1000, () => Promise.reject(new Error("redis gone")), (error) => seen.push(error));
+    try {
+      for (let i = 0; i < 40 && seen.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      stop();
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(isRetentionSweepFailure(seen[0])).toBe(true);
+    expect(isRetentionSweepFailure(new Error("redis gone"))).toBe(false);
+  });
+});
+
+/** Names a PromQL expression reads: identifiers that look like series, minus functions and keywords. */
+function seriesIn(expr: string): string[] {
+  const withoutStrings = expr.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/\{[^}]*\}/g, "{}").replace(/\[[^\]]*\]/g, "[]");
+  const found = new Set<string>();
+  for (const match of withoutStrings.matchAll(/\b(hackerpot_[a-z0-9_]+|up)\b/g)) found.add(match[1]!);
+  return [...found];
+}
+
+function ruleExprs(): Array<{ alert: string; expr: string; runbook: string }> {
+  const text = readFileSync("deploy/monitoring/prometheus/hackerpot.rules.yml", "utf8");
+  const out: Array<{ alert: string; expr: string; runbook: string }> = [];
+  for (const block of text.split(/\n\s+- alert: /).slice(1)) {
+    const alert = block.split("\n")[0]!.trim();
+    const expr = JSON.parse(/\n\s+expr: (".*")/.exec(block)![1]!) as string;
+    const runbook = JSON.parse(/\n\s+runbook_url: (".*")/.exec(block)![1]!) as string;
+    out.push({ alert, expr, runbook });
+  }
+  return out;
+}
+
+function dashboardExprs(): Array<{ file: string; title: string; expr: string }> {
+  const out: Array<{ file: string; title: string; expr: string }> = [];
+  for (const file of readdirSync("deploy/monitoring/grafana").filter((name) => name.endsWith(".json"))) {
+    const dashboard = JSON.parse(readFileSync(join("deploy/monitoring/grafana", file), "utf8")) as { panels: Array<{ title: string; targets?: Array<{ expr: string }> }> };
+    for (const panel of dashboard.panels) for (const target of panel.targets ?? []) out.push({ file, title: panel.title, expr: target.expr });
+  }
+  return out;
+}
+
+describe("the monitoring pack", () => {
+  it("is current with its generator", () => {
+    execFileSync(process.execPath, ["scripts/monitoring.mjs", "--check"], { encoding: "utf8" });
+  });
+
+  it("names only series HackerPot exposes", async () => {
+    const exposed = seriesNames(await managementMetrics(OPERATIONAL));
+    // Histograms are exposed as their parts.
+    for (const name of [...exposed]) {
+      const base = name.replace(/_(bucket|sum|count)$/, "");
+      if (base !== name) exposed.add(base);
+    }
+    // Present only once an incident or a sink exists, so absent from an idle scrape.
+    for (const later of ["hackerpot_incidents_by_detector", "hackerpot_incidents_by_response", "hackerpot_score_bucket", "hackerpot_evaluation_duration_ms_bucket", "hackerpot_bypassed_total", "hackerpot_refused_blocked_total", "hackerpot_active_blocks", "hackerpot_detector_failures_total"]) exposed.add(later);
+    exposed.add("up");
+    const unknown: string[] = [];
+    for (const rule of ruleExprs()) for (const name of seriesIn(rule.expr)) if (!exposed.has(name)) unknown.push(`${rule.alert}: ${name}`);
+    for (const target of dashboardExprs()) for (const name of seriesIn(target.expr)) if (!exposed.has(name)) unknown.push(`${target.file} "${target.title}": ${name}`);
+    expect(unknown).toEqual([]);
+  });
+
+  it("links every rule to a runbook section that exists", () => {
+    const alerts = readFileSync("docs/operations/alerts.md", "utf8");
+    const headings = new Set([...alerts.matchAll(/^#{2,3} (.+)$/gm)].map((match) => match[1]!.trim().toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-")));
+    const rules = ruleExprs();
+    expect(rules.length).toBeGreaterThanOrEqual(15);
+    for (const rule of rules) {
+      expect(rule.runbook).toMatch(/docs\/operations\/alerts\.md#/);
+      expect(headings, `no runbook section for ${rule.alert}`).toContain(rule.runbook.split("#")[1]);
+    }
+  });
+
+  it("uses a datasource variable everywhere, with no hard-coded UID", () => {
+    for (const file of readdirSync("deploy/monitoring/grafana").filter((name) => name.endsWith(".json"))) {
+      const text = readFileSync(join("deploy/monitoring/grafana", file), "utf8");
+      const dashboard = JSON.parse(text) as { uid: string; templating: { list: Array<{ name: string; type: string }> }; panels: Array<{ id: number; gridPos: { x: number; w: number } }> };
+      expect(dashboard.templating.list.find((v) => v.name === "datasource")?.type).toBe("datasource");
+      const uids = [...text.matchAll(/"uid": "([^"]*)"/g)].map((match) => match[1]);
+      expect(uids.filter((uid) => uid !== "${datasource}" && uid !== dashboard.uid)).toEqual([]);
+      const ids = dashboard.panels.map((panel) => panel.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const panel of dashboard.panels) expect(panel.gridPos.x + panel.gridPos.w).toBeLessThanOrEqual(24);
+      // The chart packages the same files.
+      expect(readFileSync(join("deploy/helm/hackerpot/dashboards", file), "utf8")).toBe(text);
+    }
+  });
+
+  const promtool = process.env["PROMTOOL"];
+  it.skipIf(promtool === undefined || !existsSync(promtool))("passes promtool check and its unit tests", () => {
+    execFileSync(promtool!, ["check", "rules", "deploy/monitoring/prometheus/hackerpot.rules.yml"], { encoding: "utf8" });
+    execFileSync(promtool!, ["test", "rules", "deploy/monitoring/prometheus/hackerpot.rules.test.yml"], { encoding: "utf8" });
+  });
+
+  const helm = process.env["HELM"];
+  it.skipIf(helm === undefined || !existsSync(helm))("renders the PrometheusRule and dashboards ConfigMap from the chart", () => {
+    const off = execFileSync(helm!, ["template", "t", "deploy/helm/hackerpot"], { encoding: "utf8" });
+    expect(off).not.toContain("kind: PrometheusRule");
+    const on = execFileSync(helm!, ["template", "t", "deploy/helm/hackerpot", "--set", "prometheusRule.enabled=true", "--set", "grafanaDashboards.enabled=true", "--set", "prometheusRule.jobSelector=my-job"], { encoding: "utf8" });
+    expect(on).toContain("kind: PrometheusRule");
+    expect(on).toContain('up{job=~\\"my-job\\"} == 0');
+    // Prometheus templating survives Helm's.
+    expect(on).toContain("{{ $labels.instance }}");
+    expect(on).toContain("hackerpot-overview.json: |-");
+    expect(on).toContain('grafana_dashboard: "1"');
+  });
+});
+
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as AddressInfo).port;
+      server.close(() => resolve(port));
+    });
+  });
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("the service", () => {
+  it("serves the new series on its first scrape and exports request spans over OTLP", async () => {
+    const received: Array<{ url: string; body: string }> = [];
+    const collector = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received.push({ url: req.url ?? "", body: Buffer.concat(chunks).toString("utf8") });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", () => resolve()));
+    servers.push({ close: () => new Promise<void>((resolve) => collector.close(() => resolve())) });
+    const dir = mkdtempSync(join(tmpdir(), "hackerpot-monitoring-service-"));
+    const configPath = join(dir, "hackerpot.toml");
+    const [port, metricsPort] = [await freePort(), await freePort()];
+    writeFileSync(
+      configPath,
+      [
+        `[server]\nhost = "127.0.0.1"\nport = ${port}`,
+        `[logging]\nstartup = false`,
+        `[sensor]\nid = "probe-7"\nsite = "lab"`,
+        `[oplog]\npath = ${JSON.stringify(join(dir, "oplog.jsonl"))}`,
+        `[metrics]\nenabled = true\nport = ${metricsPort}`,
+        `[otel]\nendpoint = "http://127.0.0.1:${(collector.address() as AddressInfo).port}"\nlogs = false\nmetrics = false\ntraces = true\ntrace_sample_ratio = 1\nflush_ms = 50`,
+      ].join("\n\n"),
+    );
+    const child = spawn(process.execPath, ["--import", "tsx", "src/standalone.ts", "-c", configPath], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+    const scrape = async (): Promise<string> => {
+      try {
+        return await (await fetch(`http://127.0.0.1:${metricsPort}/metrics`)).text();
+      } catch {
+        return "";
+      }
+    };
+    try {
+      let text = "";
+      for (let i = 0; i < 150 && text === ""; i += 1) {
+        text = await scrape();
+        if (text === "") await sleep(100);
+      }
+      expect(text, out).toMatch(/^hackerpot_build_info\{version="[^"]+",config_hash="[0-9a-f]{64}",sensor="probe-7",site="lab"\} 1$/m);
+      expect(text).toContain("hackerpot_store_errors_total 0");
+      expect(text).toContain("hackerpot_retention_sweep_failures_total 0");
+      expect(text).toContain("hackerpot_oplog_write_errors_total 0");
+      expect(text).toContain("hackerpot_ready 1");
+      expect(text).toContain('hackerpot_readiness_check{check="store"} 1');
+      expect(text).toContain('hackerpot_sink_sent_total{sink="otel_traces"} 0');
+      await fetch(`http://127.0.0.1:${port}/.env`, { headers: { "user-agent": "curl/8.0", traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" } }).then((r) => r.text()).catch(() => "");
+      for (let i = 0; i < 50 && !received.some((r) => r.url === "/v1/traces"); i += 1) await sleep(100);
+      const traces = received.filter((r) => r.url === "/v1/traces").map((r) => JSON.parse(r.body) as { resourceSpans: Array<{ scopeSpans: Array<{ spans: Array<{ name: string; traceId: string; attributes: Array<{ key: string }> }> }> }> });
+      const spans = traces.flatMap((t) => t.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((s) => s.spans)));
+      const root = spans.find((span) => span.name === "hackerpot.request");
+      expect(root, out).toBeDefined();
+      expect(root!.traceId).not.toBe("4bf92f3577b34da6a3ce929d0e0e4736");
+      expect(root!.attributes.map((a) => a.key)).toContain("hackerpot.trace.incoming");
+    } finally {
+      child.kill("SIGTERM");
+      await exited;
+    }
+  }, 90_000);
+});

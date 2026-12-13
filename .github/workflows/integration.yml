@@ -1,0 +1,185 @@
+name: Integration
+
+# What the unit suite cannot answer: whether the stores, sinks and sign-in work against the
+# real servers they were written for, whether the Helm chart installs and keeps its promises in
+# a cluster, and whether the image's supply-chain steps run at all before a release depends on
+# them. Every job here uses the same scripts a contributor runs locally
+# (docs/testing/integration.md), so a red job reproduces on a laptop.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Nightly, for what changes without a commit: a backend image patch, a runner image update.
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      keyless:
+        description: "Supply-chain job: also sign keylessly through Sigstore (records the throwaway digest in the public Rekor log)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Redis, Elasticsearch (security on, scoped API keys), Kafka (KRaft, plain and SASL), Keycloak,
+  # an OpenTelemetry Collector with OTLP and Splunk HEC receivers, and syslog-ng over TLS, from
+  # docker-compose.integration.yml. Not GitHub `services:`: those start before the checkout, so
+  # they cannot mount the realm, the collector config or the certificates from it.
+  backends:
+    runs-on: ubuntu-latest
+    name: backends
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Start the backends
+        run: |
+          bash scripts/integration-up.sh
+          sed 's/^export //' .integration/env >> "$GITHUB_ENV"
+      # HP_IT_REQUIRE: a suite whose variable is missing fails instead of skipping, so this job
+      # cannot go green having tested nothing.
+      - name: Test against the real backends
+        run: npm run test:integration
+        env:
+          HP_IT_REQUIRE: "1"
+      - name: Backend logs
+        if: failure()
+        run: docker compose -f docker-compose.integration.yml logs --tail=200
+      - name: Stop the backends
+        if: always()
+        run: bash scripts/integration-up.sh down
+
+  # The chart in a kind cluster with Calico, so the NetworkPolicy is enforced and its check
+  # means something: install with management, metrics and Redis, wait for readiness, read
+  # /ready through a port-forward, and confirm the operator ports are reachable from the
+  # monitoring namespace and from nowhere else.
+  helm:
+    runs-on: ubuntu-latest
+    name: helm (kind + Calico)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      # The runner image carries its own kind, helm and kubectl, at whatever versions it was
+      # built with; the script's pinned, checksum-verified ones are used instead.
+      - name: Install the chart into kind and check it
+        run: bash scripts/helm-it.sh
+        env:
+          HP_IT_PINNED_TOOLS: "1"
+
+  # The browser suite already runs per engine on every push in ci.yml. Nightly and on demand it
+  # runs here too, all three engines in one job, beside the other checks against real software.
+  browsers:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    name: browsers (chromium, firefox, webkit)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Install every engine
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Test the dashboard in each engine
+        run: |
+          status=0
+          for engine in chromium firefox webkit; do
+            echo "::group::$engine"
+            BROWSER_ENGINE=$engine npm run test:browser || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+  # docker.yml signs and attests only on a push to main, so its supply-chain steps first run
+  # for real on the commit that needs them. This runs the same steps — the multi-platform build
+  # with BuildKit's SBOM and provenance, the CycloneDX SBOM, cosign sign and attest — against a
+  # registry inside the job, with a throwaway key, and then verifies all of it. Nothing leaves
+  # the runner unless `keyless` is chosen.
+  supply-chain:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    name: supply chain (local registry)
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # Only used when the keyless input is set.
+      id-token: write
+    services:
+      registry:
+        image: registry:2.8.3
+        ports:
+          - 5000:5000
+    env:
+      IMAGE: localhost:5000/hackerpot
+      # syft and cosign talk plain HTTP to the job's registry.
+      SYFT_REGISTRY_INSECURE_USE_HTTP: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+        with:
+          # The builder runs in a container; host networking lets it push to localhost:5000.
+          driver-opts: network=host
+      - name: Build and push (linux/amd64, linux/arm64) with SBOM and provenance
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ env.IMAGE }}:dispatch-${{ github.run_id }}
+      - name: The index carries BuildKit's SBOM and provenance
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect "$REF" --format '{{ json .SBOM }}' > buildkit-sbom.json
+          docker buildx imagetools inspect "$REF" --format '{{ json .Provenance }}' > provenance.json
+          node -e "const s=require('./buildkit-sbom.json'); if (!JSON.stringify(s).includes('SPDX')) process.exit(1)"
+          node -e "const p=require('./provenance.json'); if (!JSON.stringify(p).includes('buildType')) process.exit(1)"
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+      - name: CycloneDX SBOM of the pushed image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign and attest with a throwaway key, then verify both
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          COSIGN_PASSWORD: ""
+        run: |
+          node -e "const s=require('./image.cdx.json'); if (s.bomFormat !== 'CycloneDX' || !Array.isArray(s.components) || s.components.length === 0) process.exit(1)"
+          cosign generate-key-pair
+          cosign sign --yes --key cosign.key --tlog-upload=false --allow-insecure-registry "$REF"
+          cosign attest --yes --key cosign.key --tlog-upload=false --allow-insecure-registry --type cyclonedx --predicate image.cdx.json "$REF"
+          cosign verify --key cosign.pub --insecure-ignore-tlog=true --allow-insecure-registry "$REF" > /dev/null
+          cosign verify-attestation --key cosign.pub --insecure-ignore-tlog=true --allow-insecure-registry --type cyclonedx "$REF" > /dev/null
+          echo "Signed, attested and verified $REF" >> "$GITHUB_STEP_SUMMARY"
+      # The path docker.yml takes: the workflow's OIDC token for a Fulcio certificate, recorded
+      # in Rekor. Opt-in, because the record is public.
+      - name: Sign keylessly and verify the identity
+        if: inputs.keyless
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes --allow-insecure-registry "$REF"
+          cosign verify --allow-insecure-registry \
+            --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$REF" > /dev/null

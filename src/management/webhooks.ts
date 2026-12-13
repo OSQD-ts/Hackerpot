@@ -89,7 +89,8 @@ interface HookState {
  * not open to replay. Failed deliveries retry with exponential backoff, except refusals.
  */
 export class WebhookDispatcher {
-  private readonly webhooks: WebhookConfig[];
+  /** Replaced, never mutated, by `rotateCredentials`: the array may be the caller's config. */
+  private webhooks: WebhookConfig[];
   private readonly onError: ((url: string, error: Error) => void) | undefined;
   private readonly state: HookState[];
   private readonly globalMaxPerMinute: number | undefined;
@@ -117,6 +118,26 @@ export class WebhookDispatcher {
       suppressed: 0,
       summaryTimer: undefined,
     }));
+  }
+
+  /**
+   * Swaps each hook's credentials (its url, secret and headers) for a rotation, keeping the
+   * dedupe windows, throttles and in-flight counts. Applies only when `next` lists the same hooks
+   * in the same order with nothing but credentials changed, because that state is held by
+   * position; returns whether it applied, so a caller can say "restart required" otherwise.
+   */
+  rotateCredentials(next: readonly WebhookConfig[]): boolean {
+    const rest = ({ url: _url, secret: _secret, headers: _headers, ...others }: WebhookConfig): string => JSON.stringify(others);
+    if (next.length !== this.webhooks.length || next.some((hook, i) => rest(hook) !== rest(this.webhooks[i]!))) return false;
+    this.webhooks = this.webhooks.map((hook, i) => {
+      const { secret: _secret, headers: _headers, ...others } = hook;
+      const incoming = next[i]!;
+      const rotated: WebhookConfig = { ...others, url: incoming.url };
+      if (incoming.secret !== undefined) rotated.secret = incoming.secret;
+      if (incoming.headers !== undefined) rotated.headers = incoming.headers;
+      return rotated;
+    });
+    return true;
   }
 
   /** Deliveries dropped because a hook's `maxInFlight` was reached, every hook together. */
@@ -154,11 +175,17 @@ export class WebhookDispatcher {
   }
 
   private async dispatch(incident: Incident): Promise<void> {
+    // Covered by a triage suppression: recorded and scored, deliberately not alerted. Here as
+    // well as in the hub because `[[management.webhooks]]` attach to the broker directly.
+    if (incident.alert === false) return;
     const now = this.clock.now();
     const pending: Array<Promise<void>> = [];
     for (let i = 0; i < this.webhooks.length; i++) {
       const hook = this.webhooks[i]!;
       if (incident.totalScore < (hook.minScore ?? 0)) continue;
+      // A tenant's channel hears that tenant's incidents and nothing else; an incident with no
+      // tenant belongs to none of them.
+      if (hook.tenants !== undefined && (incident.sensor?.tenant === undefined || !hook.tenants.includes(incident.sensor.tenant))) continue;
       const state = this.state[i]!;
       const maxInFlight = hook.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT;
       if (state.inFlight >= maxInFlight) {
@@ -207,7 +234,7 @@ export class WebhookDispatcher {
     const now = this.clock.now();
     for (let i = 0; i < this.webhooks.length; i++) {
       const hook = this.webhooks[i]!;
-      if (hook.anomalies === false) continue;
+      if (hook.anomalies === false || hook.tenants !== undefined) continue;
       const state = this.state[i]!;
       if (state.inFlight >= (hook.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT) || !this.allowGlobal(now)) {
         this.suppress(hook, state);
@@ -229,7 +256,7 @@ export class WebhookDispatcher {
     const now = this.clock.now();
     for (let i = 0; i < this.webhooks.length; i++) {
       const hook = this.webhooks[i]!;
-      if (hook.oplog !== true) continue;
+      if (hook.oplog !== true || hook.tenants !== undefined) continue;
       const state = this.state[i]!;
       if (state.inFlight >= (hook.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT) || !this.allowGlobal(now)) {
         this.suppress(hook, state);

@@ -1,9 +1,11 @@
 import { ConfigError } from "./reader.js";
-import type { HackerpotConfig } from "./schema.js";
+import { tenantSettingsProblem, type HackerpotConfig } from "./schema.js";
 import { parseOtlpHeaders } from "../notify/otel.js";
 import { parseFileKey } from "../stores/cipher.js";
 import { MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
 import { MAX_SENSOR_ID_CHARS, sensorNameProblem, sensorTagsProblem } from "../sensor.js";
+import { tenantNameProblem } from "../tenancy.js";
+import { isIndirectSecret } from "../secrets/refs.js";
 
 /**
  * Environment-variable overrides, applied on top of a loaded config file.
@@ -49,6 +51,11 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
 
   const host = read(env, "HOST");
   if (host !== undefined) config.server.host = host;
+
+  // Prefixed, unlike the deployment facts around it: a bare FIPS would collide with whatever
+  // else in a container reads that name, and this one changes which algorithms run at all.
+  const fips = read(env, "HACKERPOT_FIPS");
+  if (fips !== undefined) config.security.fips = asBoolean("HACKERPOT_FIPS", fips);
 
   const trustProxy = read(env, "TRUST_PROXY");
   if (trustProxy !== undefined) config.server.trustProxy = asBoolean("TRUST_PROXY", trustProxy);
@@ -114,7 +121,8 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   const hitLogOldKeys = read(env, "HIT_LOG_OLD_KEYS");
   if (hitLogOldKeys !== undefined) config.store.file.oldKeys = asList(hitLogOldKeys);
   for (const [name, value] of [["HIT_LOG_KEY", hitLogKey], ...(hitLogOldKeys !== undefined ? config.store.file.oldKeys.map((key) => ["HIT_LOG_OLD_KEYS", key]) : [])] as Array<[string, string | undefined]>) {
-    if (value === undefined) continue;
+    // A reference (HIT_LOG_KEY=file:/run/secrets/hit-log-key) is checked once it is resolved.
+    if (value === undefined || isIndirectSecret(value)) continue;
     try {
       parseFileKey(value);
     } catch (err) {
@@ -127,9 +135,18 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
 
   const privacyKey = read(env, "PRIVACY_KEY");
   if (privacyKey !== undefined) {
-    if (privacyKey.length < MIN_PSEUDONYM_KEY_LENGTH) throw new ConfigError(`PRIVACY_KEY: must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+    if (!isIndirectSecret(privacyKey) && privacyKey.length < MIN_PSEUDONYM_KEY_LENGTH) throw new ConfigError(`PRIVACY_KEY: must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
     config.privacy.key = privacyKey;
   }
+  // The keys used before PRIVACY_KEY, newest first, for the migration window after a rotation.
+  const privacyPreviousKeys = read(env, "PRIVACY_PREVIOUS_KEYS");
+  if (privacyPreviousKeys !== undefined) {
+    config.privacy.previousKeys = asList(privacyPreviousKeys);
+    for (const previous of config.privacy.previousKeys) {
+      if (!isIndirectSecret(previous) && previous.length < MIN_PSEUDONYM_KEY_LENGTH) throw new ConfigError(`PRIVACY_PREVIOUS_KEYS: every key must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+    }
+  }
+  if (config.privacy.key !== "" && config.privacy.previousKeys.includes(config.privacy.key)) throw new ConfigError("PRIVACY_PREVIOUS_KEYS: lists the current key; a previous key is one used before it, never the key itself");
   const pseudonymize = read(env, "PRIVACY_PSEUDONYMIZE");
   if (pseudonymize !== undefined) config.privacy.pseudonymize = asBoolean("PRIVACY_PSEUDONYMIZE", pseudonymize);
   if (config.privacy.pseudonymize && config.privacy.key === "") throw new ConfigError("[privacy] pseudonymize is on but no key is set: set PRIVACY_KEY or [privacy] key");
@@ -217,7 +234,7 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   const dashboardUser = read(env, "DASHBOARD_USERNAME");
   const dashboardPassword = read(env, "DASHBOARD_PASSWORD");
   if (dashboardToken !== undefined) {
-    if (dashboardToken.length < 16) throw new ConfigError("DASHBOARD_TOKEN: must be at least 16 characters from a random source");
+    if (!isIndirectSecret(dashboardToken) && dashboardToken.length < 16) throw new ConfigError("DASHBOARD_TOKEN: must be at least 16 characters from a random source");
     config.dashboard.auth = { kind: "token", token: dashboardToken };
   } else if (dashboardUser !== undefined || dashboardPassword !== undefined) {
     const username = dashboardUser ?? (config.dashboard.auth.kind === "basic" ? config.dashboard.auth.username : "");
@@ -286,6 +303,16 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
     if (problem !== undefined) throw new ConfigError(`SENSOR_TAGS: ${problem}`);
     config.sensor.tags = tags;
   }
+  const sensorTenant = read(env, "SENSOR_TENANT");
+  if (sensorTenant !== undefined) {
+    const problem = tenantNameProblem(sensorTenant);
+    if (problem !== undefined) throw new ConfigError(`SENSOR_TENANT: ${problem}`);
+    config.sensor.tenant = sensorTenant;
+  }
+  // Checked once the tenant can no longer change, so a prefix or path meant for one tenant is
+  // refused here rather than written to as everybody's.
+  const tenantProblem = tenantSettingsProblem(config);
+  if (tenantProblem !== undefined) throw new ConfigError(tenantProblem);
 
   // The same checks `[dashboard]` gets when the file is parsed, again, because the environment
   // can change the answer: DASHBOARD_HOST=0.0.0.0 with no auth would otherwise pass here and
@@ -299,8 +326,61 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   }
 
   applySiemSinkEnv(config, env);
+  applyPagingEnv(config, env);
+  applySecretsEnv(config, env);
+  applyHoneytokenReputationEnv(config, env);
 
   return config;
+}
+
+/**
+ * The Vault client's own variables, honoured as fallbacks for an empty `[secrets.vault]` key, the
+ * way every Vault client reads them. The cloud providers read their standard variables
+ * (`AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_*`) when they log in, because those can
+ * change under a running process (a rotated web-identity token) and are not settings.
+ */
+function applySecretsEnv(config: HackerpotConfig, env: NodeJS.ProcessEnv): void {
+  const vault = config.secrets.vault;
+  const address = read(env, "VAULT_ADDR");
+  if (vault.address === "" && address !== undefined) {
+    if (!/^https?:\/\//i.test(address)) throw new ConfigError(`VAULT_ADDR: must be an http(s) URL, got "${address}"`);
+    vault.address = address;
+  }
+  const namespace = read(env, "VAULT_NAMESPACE");
+  if (vault.namespace === "" && namespace !== undefined) vault.namespace = namespace;
+  const ca = read(env, "VAULT_CACERT");
+  if (vault.caFile === "" && ca !== undefined) vault.caFile = ca;
+  const token = read(env, "VAULT_TOKEN");
+  if (vault.token === "" && token !== undefined) vault.token = token;
+}
+
+/**
+ * The reputation API keys, and the honeytoken registry's public URL.
+ *
+ * The keys are secrets and belong in the environment. The cross-checks run here, after it is
+ * applied, because a key supplied only through the environment is a valid configuration.
+ */
+function applyHoneytokenReputationEnv(config: HackerpotConfig, env: NodeJS.ProcessEnv): void {
+  const publicUrl = read(env, "HONEYTOKEN_PUBLIC_URL");
+  if (publicUrl !== undefined) {
+    if (!/^https?:\/\/[^/\s]+/i.test(publicUrl)) throw new ConfigError(`HONEYTOKEN_PUBLIC_URL: must be an http(s) URL, got "${publicUrl}"`);
+    config.honeytokens.publicUrl = publicUrl;
+  }
+  const abuseKey = read(env, "ABUSEIPDB_API_KEY");
+  if (abuseKey !== undefined) config.reputation.abuseipdb.apiKey = abuseKey;
+  const greyKey = read(env, "GREYNOISE_API_KEY");
+  if (greyKey !== undefined) config.reputation.greynoise.apiKey = greyKey;
+  const r = config.reputation;
+  if (!r.enabled) return;
+  if (!r.abuseipdb.enabled && !r.greynoise.enabled) {
+    throw new ConfigError("[reputation] is enabled but turns on no provider: enable [reputation.abuseipdb] or [reputation.greynoise]");
+  }
+  if (r.abuseipdb.enabled && r.abuseipdb.apiKey === "") {
+    throw new ConfigError("[reputation.abuseipdb] api_key: is required; set it in the file or, better, in ABUSEIPDB_API_KEY");
+  }
+  if (r.greynoise.enabled && r.greynoise.edition === "enterprise" && r.greynoise.apiKey === "") {
+    throw new ConfigError('[reputation.greynoise] api_key: is required with edition = "enterprise"; set it in the file or, better, in GREYNOISE_API_KEY');
+  }
 }
 
 /**
@@ -350,6 +430,49 @@ function applySiemSinkEnv(config: HackerpotConfig, env: NodeJS.ProcessEnv): void
   }
   if (config.otel.enabled && config.otel.endpoint === "") {
     throw new ConfigError("[otel] endpoint: is required when the OpenTelemetry exporter is enabled; set it in the file or in OTEL_EXPORTER_OTLP_ENDPOINT");
+  }
+}
+
+/**
+ * The paging and ticketing sinks' credentials, and the checks that need them.
+ *
+ * A secret here fills the file's value and never switches a sink on by itself: a container may
+ * carry a Jira token for some other process, and an upgrade must not start opening tickets
+ * because of it. Each sink is turned on by the setting that says where it sends (a routing or
+ * API key written in the file, an instance, a base URL) or by `enabled = true`.
+ */
+function applyPagingEnv(config: HackerpotConfig, env: NodeJS.ProcessEnv): void {
+  const routingKey = read(env, "PAGERDUTY_ROUTING_KEY");
+  if (routingKey !== undefined) config.pagerduty.routingKey = routingKey;
+  if (config.pagerduty.enabled && config.pagerduty.routingKey === "") {
+    throw new ConfigError("[pagerduty] routing_key: is required when the PagerDuty sink is enabled; set it in the file or, better, in PAGERDUTY_ROUTING_KEY");
+  }
+
+  const opsgenieKey = read(env, "OPSGENIE_API_KEY");
+  if (opsgenieKey !== undefined) config.opsgenie.apiKey = opsgenieKey;
+  if (config.opsgenie.enabled && config.opsgenie.apiKey === "") {
+    throw new ConfigError("[opsgenie] api_key: is required when the Opsgenie sink is enabled; set it in the file or, better, in OPSGENIE_API_KEY");
+  }
+
+  const snPassword = read(env, "SERVICENOW_PASSWORD");
+  if (snPassword !== undefined) config.servicenow.password = snPassword;
+  const snSecret = read(env, "SERVICENOW_CLIENT_SECRET");
+  if (snSecret !== undefined) config.servicenow.clientSecret = snSecret;
+  if (config.servicenow.enabled) {
+    if (config.servicenow.clientId !== "" && config.servicenow.clientSecret === "") {
+      throw new ConfigError("[servicenow] client_secret: is required with client_id; set it in the file or, better, in SERVICENOW_CLIENT_SECRET");
+    }
+    if (config.servicenow.clientId === "" && config.servicenow.password === "") {
+      throw new ConfigError("[servicenow] password: is required for basic auth; set it in the file or, better, in SERVICENOW_PASSWORD, or use client_id and client_secret");
+    }
+  }
+
+  const jiraToken = read(env, "JIRA_API_TOKEN");
+  if (jiraToken !== undefined) config.jira.apiToken = jiraToken;
+  const jiraPat = read(env, "JIRA_PAT");
+  if (jiraPat !== undefined) config.jira.pat = jiraPat;
+  if (config.jira.enabled && config.jira.pat === "" && (config.jira.email === "" || config.jira.apiToken === "")) {
+    throw new ConfigError("[jira] needs email and api_token (JIRA_API_TOKEN), or pat (JIRA_PAT), when the Jira sink is enabled");
   }
 }
 

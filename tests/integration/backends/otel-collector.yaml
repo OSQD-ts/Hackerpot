@@ -1,0 +1,37 @@
+# The collector the integration suite exports to. OTLP logs and metrics land in otlp.jsonl,
+# Splunk HEC events in splunk.jsonl, one OTLP JSON document per line, flushed every second.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  splunk_hec:
+    endpoint: 0.0.0.0:8088
+
+exporters:
+  file/otlp:
+    path: /out/otlp.jsonl
+    flush_interval: 1s
+  file/splunk:
+    path: /out/splunk.jsonl
+    flush_interval: 1s
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      level: warn
+  pipelines:
+    logs/otlp:
+      receivers: [otlp]
+      exporters: [file/otlp]
+    metrics/otlp:
+      receivers: [otlp]
+      exporters: [file/otlp]
+    logs/splunk:
+      receivers: [splunk_hec]
+      exporters: [file/splunk]

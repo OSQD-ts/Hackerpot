@@ -28,14 +28,21 @@ syslog = true                             # also send each entry to [syslog]
 | `service.start` | `system` | the service is listening |
 | `service.stop` | `signal` | `SIGTERM` or `SIGINT`; the target is the signal |
 | `config.reload` | `signal` | every `SIGHUP`: `outcome` `ok`, or `failed` for a file that did not validate. `detail` has `applied`, `requiresRestart`, and what changed: `policy` before and after, `allowlist` entries added and removed, `detectors` enabled and disabled, management `keys` added and removed (names only) |
+| `secrets.rotate` | `secrets-refresh` | `[secrets] refresh_seconds` found rotated secret values: `detail.rotated` names the keys (never the values), with `applied` and `requiresRestart` as for a reload. See [secrets and key rotation](secrets.md#periodic-refresh) |
 | `keys.expired` | `system` or `signal` | a management key is past its `expires`, at startup and on a reload that touched keys |
-| `policy.apply` | the dashboard viewer | a policy applied with the dashboard's `edit_policy` control; `detail.after` holds the rules |
+| `policy.apply` | the dashboard viewer or key name; with approval, the last approver | a policy applied with the dashboard's `edit_policy` control or the management API; `detail` has the version, its hash, the reason, who proposed and approved it, and `after` the rules. `outcome` `failed` when an approved proposal could not be applied |
+| `policy.rollback` | as `policy.apply` | a rollback, recorded as a new version; `detail.rollbackOf` names the version it went back to |
+| `policy.propose`, `policy.approve`, `policy.reject` | the viewer or key name | a [policy change](../responses/policy-changes.md#four-eyes-approval) proposed, approved or rejected (or withdrawn by its proposer). An approval refused (own change, identity that cannot be told apart) is `policy.approve` with `outcome` `refused` and the reason |
+| `policy.expire` | `system` | a proposal past `[policy.change] proposal_ttl` with too few approvals |
+| `policy.reload` | `signal` | a `SIGHUP` that changed `[policy]`, recorded as a version; `detail.replaced` names a runtime version it overwrote |
+| `policy.follow` | `system` | this replica adopted a newer version another replica applied through the shared Redis history |
 | `auth.refused` | `anonymous`, or the key's name if it expired | a management call with no key, a wrong key or an expired one; `detail` has the peer address and the reason. Never the presented secret |
 | `auth.forbidden` | the key's name | a valid key used outside its scopes; `detail.needs` names the scope |
 | `auth.refused-summary` | `anonymous` | the refusals held back in the last minute; see below |
 | `dashboard.login`, `dashboard.logout` | the viewer's name | a [single sign-on](single-sign-on.md) or forward-auth sign-in or sign-out; `detail` has the peer, the role and how they got in |
 | `dashboard.login-failed`, `dashboard.denied` | `anonymous`, or the viewer | a refused sign-in, or a control the viewer's role does not allow (`target` names it); bounded like `auth.refused` |
 | `privacy.export`, `privacy.erase` | the admitted key's name, with `?by=` in brackets | an [access or erasure request](privacy.md#access-and-erasure-requests) through the management API; `target` is the token when pseudonymising, never the address; `outcome` `failed` when a store could not erase. The offline `hackerpot privacy` command does not write here: two processes appending to one chain would break it |
+| `retention.sweep` | `system` | a store's [retention](privacy.md#retention) sweep removed records; `target` is the store, `detail` has `removedHits`, `removedScores` and the `cutoff`. Only sweeps that removed something are recorded. [`hackerpot report compliance`](compliance.md) reads these as retention evidence |
 
 Each line is one JSON object:
 
@@ -141,4 +148,5 @@ builds one from `[oplog]`.
 - [Management API](management-api.md) — scoped keys, and `GET /oplog`
 - [Runtime changes](runtime-changes.md) — what a reload applies, and what it records
 - [Alert sinks](alert-sinks.md) — the syslog collector entries are forwarded to
+- [Compliance evidence](compliance.md) — the chain's verification and head hash, with the rest of the evidence
 - [Configuration](../reference/configuration.md) — `[oplog]`

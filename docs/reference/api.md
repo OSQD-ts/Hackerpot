@@ -7,7 +7,10 @@ Every export, grouped by what it is for, and the package subpaths.
 ---
 
 The runtime export list is pinned by `tests/public-api.test.ts`: adding a name is a feature, removing one
-is a breaking change, and either is a deliberate edit there. Types are exported beside each value.
+is a breaking change, and either is a deliberate edit there. Types are exported beside each value. Every
+export's full signature, as the published declarations describe it, is in
+[`api/hackerpot.api.md`](../../api/hackerpot.api.md), with the experimental and deprecated ones listed
+apart; see [stability](../start/stability.md) for what each promises.
 
 ## Import paths
 
@@ -59,6 +62,8 @@ ESM and CommonJS, with declarations. Node 20 or later.
 | `onShadow` | — | |
 | `serviceTokens` | — | `{ header?, tokens }` or a `ServiceTokens` |
 | `audit` | — | a `TrafficAudit` |
+| `honeytokens` | — | a `HoneytokenRegistry`: uses of its tokens are counted and their material scrubbed from incidents. See [the registry](../detection/honeytoken-registry.md) |
+| `reputation` | — | a `ReputationLookup` (a `ReputationService`): cached verdicts attached to incidents, lookups asked for after recording. See [reputation lookups](../operations/reputation.md) |
 
 | Member | |
 | --- | --- |
@@ -74,7 +79,7 @@ ESM and CommonJS, with declarations. Node 20 or later.
 | `scoreFor(ip)` | |
 | `needsBodyPhase` | whether any detector reads bodies |
 | `detectors`, `actions`, `policy`, `shadowed`, `allowlist`, `serviceTokens` | live, swappable |
-| `store`, `blocklist`, `registry`, `fingerprints`, `audit`, `detectorFailures` | fixed |
+| `store`, `blocklist`, `registry`, `fingerprints`, `audit`, `detectorFailures`, `honeytokens`, `reputation` | fixed |
 
 ## Front ends
 
@@ -110,7 +115,13 @@ See [adapters](../integration/adapters.md).
 | `credentialBruteforceDetector`, `pathBruteforceDetector`, `rateSpikeDetector`, `repeatActorDetector`, `uaRotationDetector` | |
 | `scannerSignatureDetector`, `attackToolUserAgentPatterns`, `scriptingClientUserAgentPatterns`, `surveyScannerUserAgentPatterns`, `scannerUserAgentPatterns` | |
 | `clientAnomalyDetector` | |
-| `honeytokenDetector` | |
+| `honeytokenDetector`, `honeytokenHitInfo` | `registry` and `registryScore` watch a [honeytoken registry](../detection/honeytoken-registry.md) |
+| `HoneytokenMatcher`, `tokenFingerprint`, `MIN_SUBSTRING_TOKEN_CHARS`, `MAX_SCAN_CHARS` | the registry's bounded matcher, and the fingerprint tokens are named by |
+| `MemoryHoneytokenRegistry`, `FileHoneytokenRegistry`, `RedisHoneytokenRegistry`, `HoneytokenRegistry`, `HoneytokenRegistryError`, `MAX_HONEYTOKENS`, `MAX_HONEYTOKEN_FIELD_CHARS`, `sanitizeHoneytoken`, `mergeHoneytoken` | the registry backends |
+| `generateHoneytoken`, `HoneytokenGenerateError`, `FAKE_AWS_ACCOUNT_ID`, `buildHtmlDocument`, `buildDocx` | the generators |
+| `createHoneytoken`, `retireHoneytoken`, `parseCreateRequest`, `HoneytokenAdmin`, `CreatedHoneytoken` | what the management routes and the CLI call |
+| `applyRegisteredToken`, `honeytokenAwareStore` | registered tokens in protocol honeypot hits |
+| `HONEYTOKEN_KINDS`, `honeytokenView`, `isWatched`, `HoneytokenRecord`, `HoneytokenView`, `HoneytokenHitInfo`, `HoneytokenKind`, `HoneytokenStatus`, `HoneytokenMatch` | |
 | `trapDetector`, `DEFAULT_TRAP_PATHS`, `renderTrapLink`, `renderTrapField`, `trapRobotsEntries` | |
 | `crawlerVerificationDetector`, `verifiableCrawlers` | |
 | `cachingResolver`, `nodeDnsResolver`, `forwardConfirmedReverseDns` | DNS for verification |
@@ -131,6 +142,16 @@ See [the detectors](../detection/detectors.md) and [writing a detector](../detec
 | `ResponseAction`, `ResponseContext`, `ResponsePolicy`, `PolicyContext`, and each `…Options` type | |
 
 See [response actions](../responses/actions.md).
+
+| Policy changes | |
+| --- | --- |
+| `PolicyChanges`, `PolicyChangeError`, `DEFAULT_PROPOSAL_TTL_MS` | versions, approval, rollback and shadow runs of the policy |
+| `MemoryPolicyHistory`, `FilePolicyHistory`, `RedisPolicyHistory`, `DEFAULT_MAX_VERSIONS`, `MAX_POLICY_VERSIONS`, `MAX_PENDING_PROPOSALS`, `MAX_KEPT_PROPOSALS`, `MAX_APPROVERS` | where versions and proposals are kept |
+| `PolicyShadow`, `MAX_SHADOW_QUEUE`, `MAX_SHADOW_SAMPLES`, `MAX_SHADOW_SECONDS` | a candidate policy compared against live hits |
+| `normalizeSpec`, `policyHash`, `diffPolicies`, `formatPolicyDiff`, `draftRules`, `draftSpec`, `DRAFT_DEFAULTS` | policy specs: hash, rule-level diff, drafts |
+| `PolicySpec`, `PolicyVersion`, `PolicyProposal`, `ProposalView`, `ShadowReport`, `PolicyDiff` | |
+
+See [controlled policy changes](../responses/policy-changes.md).
 
 ## State and identity
 
@@ -163,11 +184,13 @@ See [response actions](../responses/actions.md).
 | --- | --- |
 | `Pseudonymizer`, `PseudonymizerOptions` | keyed tokens for addresses: `pseudonym(ip)`, `hit(hit)`, `text(s)`, `keyId` |
 | `PseudonymizingStore` | wraps a store so it writes tokens and reads by them; `reveal(token)`, `inner` |
-| `SubjectRequests`, `SubjectError` | access and erasure across a store and in-memory state; `export(ip, { by })`, `erase(ip, { by })` |
+| `SubjectRequests`, `SubjectError` | access and erasure across a store and in-memory state; `export(ip, { by, tenants? })`, `erase(ip, { by, tenants? })` |
+| `SubjectScopeError`, `SubjectRequestOptions` | thrown when an erasure scoped to tenants would reach records outside them; see [privacy](../operations/privacy.md#tenants) |
 | `PrivacyActionEvent`, `SubjectExportReport`, `SubjectErasureReport`, `Forgetter`, `SubjectRequestsOptions` | |
 | `pseudonymizingSink(sink, pseudonymizer)` | a notification sink that receives tokens |
 | `checkSharedKeyId(redis, prefix, keyId)` | warns when replicas sharing a Redis use different keys |
 | `canonicalAddress`, `isPseudonym`, `PSEUDONYM_PREFIX`, `MIN_PSEUDONYM_KEY_LENGTH`, `MAX_REVEALABLE` | |
+| `MAX_PREVIOUS_PSEUDONYM_KEYS` | how many `previous_keys` a pseudonymizer accepts (4); lookups and erasure cover their tokens too |
 
 See [privacy and data governance](../operations/privacy.md). `engine.forgetAddress(ip)` clears one
 address from the engine's memory (the blocklist excepted).
@@ -186,7 +209,7 @@ address from the engine's memory (the blocklist excepted).
 | `IncidentCounters`, `renderMetrics` | Prometheus |
 | `extractApiKey`, `isAuthorized` | management authentication |
 | `KeyRing`, `MANAGEMENT_SCOPES`, `hasScope` | [scoped keys](../operations/management-api.md#scoped-keys): constant-time lookup by digest, expiry |
-| `RouteScopes`, `DEFAULT_ROUTE_SCOPES` | the route-to-scope table; unmapped routes need `admin` |
+| `RouteScopes`, `DEFAULT_ROUTE_SCOPES`, `RouteTenancy` | the route-to-scope table; unmapped routes need `admin`. An entry's `tenants: "filtered"` admits keys bound to tenants; any other route refuses them. See [tenants](../operations/management-api.md#tenants) |
 | `FileOperatorLog`, `verifyOperatorLog`, `rotatedOperatorLogs`, `hashOperatorEntry`, `formatOperatorEntry`, `AuthFailureRecorder`, `NO_OPERATOR_LOG`, `GENESIS_HASH`, `MAX_OPLOG_QUERY`, `MAX_OPLOG_DETAIL_BYTES` | the [operator log](../operations/operator-log.md); `OperatorLog` is the interface to record through |
 | `redactIncident`, `isSecretHeader`, `REDACTED` | |
 | `renderAlert`, `renderAnomaly`, `renderOperatorEntry`, `escapeSlack`, `escapeDiscord` | Slack and Discord |
@@ -194,10 +217,21 @@ address from the engine's memory (the blocklist excepted).
 | `cefFormat`, `syslogLine` | CEF and RFC 3164 |
 | `ecsDocument`, `ecsFormat`, `leefFormat`, `ocsfEvent`, `ocsfFormat`, `hitFromEcs`, `ECS_VERSION`, `OCSF_VERSION`, `SiemFormatOptions`, `SiemRecordFormat` | ECS, LEEF 2.0 and OCSF; see [field mappings](field-mappings.md) |
 | `SplunkHecSink`, `KafkaSink`, `KafkaClientMissingError`, `OtlpExporter`, `SinkStats`, `SinkCounters` | the SIEM sinks; see [alert sinks](../operations/alert-sinks.md#splunk-http-event-collector) |
+| `PagerDutySink`, `OpsgenieSink`, `ServiceNowSink`, `JiraSink`, and their `…Adapter` classes and `…SinkOptions` | the paging and ticketing sinks; see [paging and ticketing](../operations/paging.md) |
+| `PagingSink`, `PagingAdapter`, `PagingSinkOptions`, `PagingSinkStats`, `PagingContent`, `PagingResolution`, `PagingGroupRef`, `PagingGroupBy`, `PagingLevel` | the grouping, hourly cap and request queue they share, for a service of your own |
+| `groupKey`, `pagingContent`, `pagingLevel`, `dashboardLink`, `alertSuppressed`, `jiraWikiText`, `serviceNowText`, `adfDocument` | the dedup key, the alert content and the per-format escaping, as pure functions |
+| `PAGERDUTY_EVENTS_URL`, `OPSGENIE_URLS`, `parseOpsgenieResponder`, `serviceNowBaseUrl` | endpoints and parsing the sinks use |
+| `createPagerDutySink`, `createOpsgenieSink`, `createServiceNowSink`, `createJiraSink`, `createPagingSinks` | build them from a resolved config; `PagerDutyConfig`, `OpsgenieConfig`, `ServiceNowConfig`, `JiraConfig`, `PagingCommonConfig` are the section types |
+| `Tracer`, `SpanKind`, `parseTraceparent`, `formatTraceparent`, `MAX_SPANS_PER_TRACE`, `createTracer`, `deliverySpans`, and the types `TracerOptions`, `TraceRecording`, `FinishedSpan`, `TraceContext`, `DeliveryAttempt` | OTLP traces without the SDK: one tracer shared by `HoneypotEngine` (`tracer`), `ManagementServer` (`tracer`), the protocol honeypots (`tracer`) and the sinks (`onDelivery`), exported through `OtlpExporter.exportSpans`; see [traces](../operations/alert-sinks.md#traces) |
+| `OperationalCounters`, `BuildInfo`, `KeyExpiry` (types) | what `EngineCounters.operational` carries into `/metrics`: `hackerpot_build_info`, store, retention-sweep and operator-log failures, webhook drops; see [metrics](../operations/metrics.md#what-is-exposed) |
 | `formatTextLine`, `formatValue` | the injection-safe text log |
 | `TrafficAudit`, `DEFAULT_AUDIT_CHECKS` | |
 | `sensorStamp`, `defaultSensorId`, `SensorStatus`, `configHash`, `canonicalConfig`, `describeSensor` | sensor identity, the `/sensor` summary and the config hash. See [running many sensors](../operations/fleet.md) |
+| `tenantView(store, tenants)`, `TenantStoreView`, `inTenantScope`, `tenantOf`, `effectiveTenants`, `parseTenantParam`, `tenantNameProblem`, `tenantListProblem`, `expandTenantTemplate`, `MAX_TENANTS_PER_BINDING`, `MAX_COUNTED_TENANTS` | tenant filtering: a read-only view of a store holding only some tenants' incidents, and the checks behind `?tenant=`. See [multiple customers on one installation](../operations/multi-tenancy.md) |
+| `splunkIndexFor(template, tenant)` | the Splunk index an incident goes to under an `index` holding `{tenant}` |
 | `fetchIocFeed`, `applyIocEntries`, `parseIps` | threat-intel ingest |
+| `ReputationService`, `abuseIpdbProvider`, `greyNoiseProvider`, `describeReputation`, `ReputationQuotaError`, `MAX_REPUTATION_SCORE_BUMP`, `MAX_REPUTATION_CACHE` | [reputation lookups](../operations/reputation.md), off the request path |
+| `ReputationVerdict`, `ReputationSource`, `ReputationClass`, `ReputationProvider`, `ReputationProviderId`, `ReputationServiceOptions`, `ReputationStats`, `ProviderLimits`, `AbuseIpdbOptions`, `GreyNoiseOptions`, `ReputationLookup`, `HitAnnotation` | |
 | `ManagementTlsOptions`, `ListenerTlsOptions`, `ClientAuthMode`, `SyslogTlsOptions` | TLS for the management API, the metrics listener and syslog |
 | `collectObservations`, `resolveIntelExportOptions` | this sensor's observations per address, from hits, and the export settings with defaults. See [intel export](../operations/intel-export.md) |
 | `buildStixBundle`, `buildStixObjects`, `stixConfidence`, `TLP_MARKING_IDS` | STIX 2.1, pure |
@@ -205,6 +239,11 @@ address from the engine's memory (the blocklist excepted).
 | `DETECTOR_ATTACK_TECHNIQUES` | which ATT&CK technique each detector evidences |
 | `handleTaxii`, `TAXII_MEDIA_TYPE`, `STIX_MEDIA_TYPE`, `TAXII_MAX_LIMIT`, `INTEL_EXPORT_SCOPE` | the read-only TAXII 2.1 server, for a listener of your own |
 | `DEFAULT_INDICATOR_TTL_SECONDS`, `DEFAULT_TO_IDS_SCORE`, `MAX_INDICATOR_TTL_SECONDS`, `MAX_EXPORT_SOURCES`, `TLP_LEVELS` | export defaults and ceilings |
+| `TriageService`, `TriageError`, `incidentSubject`, `caseSubject` | [incident triage](../operations/triage.md): status, owner, comments, suppressions, metrics, erasure; `start()`, `update()`, `bulk()`, `comment()`, `suppress()`, `unsuppress()`, `mark(hit)`, `metricsText()`. Pass as `triage` to `ManagementServer` and the dashboard |
+| `MemoryTriageStore`, `FileTriageStore`, `RedisTriageStore` | the triage stores, behind the `TriageStore` interface |
+| `withSuppressions(store, marker)`, `SuppressionSet`, `globMatch` | marking suppressed hits before they are recorded; the matcher; the linear path glob |
+| `TRIAGE_STATUSES`, `OPEN_TRIAGE_STATUSES`, `isTriageStatus`, `TRIAGE_LIMITS` | statuses and hard ceilings |
+| `TriageRecord`, `TriageSummary`, `TriageComment`, `TriageStatus`, `Suppression`, `SuppressionInput`, `TriageStore`, `TriageQuery` | |
 | `Incident`, `ManagementConfig`, `ManagementKey`, `ManagementScope`, `OperatorLog`, `OperatorLogEntry`, `WebhookConfig`, `StatsSummary`, `IocEntry`, `AttackSession`, `ActorGroup`, `TrafficAnomaly`, `AuditCheck`, … | |
 
 See [operations](../operations/index.md).
@@ -223,6 +262,7 @@ See [operations](../operations/index.md).
 | `DashboardOptions`, `DashboardAuth`, `DashboardRefusal`, `DashboardSections`, `DashboardRedaction`, `DashboardSource`, … | |
 | `DashboardOidcOptions`, `DashboardForwardAuthOptions`, `DashboardRole`, `DashboardRoleMap`, `DashboardAuthorizeAnswer` | [single sign-on](../operations/single-sign-on.md), forward auth and [roles](../operations/dashboard.md#roles) |
 | `DashboardAccessEvent`, `DashboardIdentity`, `dashboardAccessLine(event)` | what `onAccess` reports, and the flat log line the service writes for it |
+| `DashboardSource.forTenants(tenants)`, `emptySource`, `mapTenants`, `DashboardTenantMap` | tenant-bound viewers: a source narrowed to some tenants, a source holding nothing, and groups to tenants. See [multiple customers on one installation](../operations/multi-tenancy.md#dashboard-viewers) |
 
 See [the dashboard](../operations/dashboard.md), [single sign-on](../operations/single-sign-on.md) and [embedding](../operations/embedding.md).
 
@@ -250,11 +290,19 @@ See [protocols](../protocols/index.md).
 | `createStore`, `createBlocklist`, `createManagementServer`, `createOperatorLog`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | |
 | `buildPseudonymizer(config)`, `fileEncryption(config)`, `parseDuration`, `StoreHooks`, `PrivacyConfig` | `[privacy]`, the file store's keys, retention durations |
 | `createStore`, `createBlocklist`, `createManagementServer`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | |
+| `createTriageService(config, { redis?, operatorLog?, onError? })` | `[triage]`: the store and the service, or `undefined` when off; `{ service, close() }` |
 | `planReload` | |
+| `loadResolvedConfig(options)`, `resolveConfigSecrets(config, options)` | load and resolve `file:`, `env:`, `vault:`, `aws-sm:`, `gcp-sm:`, `azure-kv:` references; `loadConfig` alone returns them as written |
+| `checkSecretReferences(config)`, `SecretResolver`, `MAX_SECRET_REFERENCES` | `hackerpot secrets check`; a resolver whose provider tokens survive between refreshes |
+| `parseSecretReference`, `isSecretReference`, `SecretReferenceError`, `SECRET_SCHEMES`, `LITERAL_PREFIX`, `MAX_REFERENCE_CHARS`, `MAX_SECRET_BYTES` | the reference grammar |
 | `ConfigError`, `Section`, `toRegExp` | the reader |
+| `DEPRECATED_CONFIG_KEYS`, `applyConfigDeprecations`, `ConfigDeprecation`, `DeprecatedConfigKey` | deprecated keys and their replacements; a resolved config's `deprecations` lists the ones its file used. See [stability](../start/stability.md#deprecation) |
+| `applySecurityConfig`, `fipsConfigProblems`, `FIPS_MIN_HMAC_KEY_BYTES`, `SecurityConfig` | `[security]`: switch FIPS mode on from a config, or say why it cannot be |
+| `enableFipsMode`, `fipsMode`, `FipsUnavailableError`, `FIPS_TLS_CIPHERS`, `FIPS_TLS13_CIPHERSUITES`, `FIPS_ECDH_CURVES`, `FIPS_MIN_TLS_VERSION`, `FIPS_SSH_ALGORITHMS`, `FIPS_ID_TOKEN_ALGORITHMS` | [FIPS mode](../operations/fips.md), experimental |
+| `buildComplianceReport`, `renderComplianceMarkdown`, `renderComplianceHtml`, `COMPLIANCE_NOTICE`, `ComplianceReport` | the [compliance evidence](../operations/compliance.md) pack, experimental |
 | `HackerpotConfig` and every section type | |
 
-See [configuration](configuration.md#sharing-a-config-with-a-library-deployment).
+See [configuration](configuration.md#sharing-a-config-with-a-library-deployment) and [secrets](../operations/secrets.md).
 
 ## Testing
 

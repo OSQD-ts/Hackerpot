@@ -1,7 +1,7 @@
 import { ScoreLedger } from "./scores.js";
 import { matchesQuery } from "./query.js";
 import { DEFAULT_SWEEP_INTERVAL_MS, startSweeper, type RetentionSweep } from "./retention.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 
 export interface MemoryStoreOptions {
   /**
@@ -135,5 +135,15 @@ export class MemoryStore implements HitStore {
     const before = this.hits.length;
     this.hits = this.hits.filter((hit) => hit.ip !== ip);
     return [{ store: "memory", removed: before - this.hits.length, scores: this.scores.delete(ip) ? 1 : 0 }];
+  }
+
+  /** Adds fields to a held hit. Searched newest first: an annotation follows its hit closely. */
+  annotate(id: string, patch: HitAnnotation): void {
+    for (let i = this.hits.length - 1; i >= 0; i -= 1) {
+      const hit = this.hits[i]!;
+      if (hit.id !== id) continue;
+      this.hits[i] = { ...hit, ...patch };
+      return;
+    }
   }
 }

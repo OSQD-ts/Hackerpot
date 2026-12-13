@@ -13,3 +13,6 @@ data/
 # Local agent instructions
 CLAUDE.md
 .claude/
+
+# Integration-suite state: TLS material, collector output (scripts/integration-up.sh)
+.integration/

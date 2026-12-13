@@ -27,11 +27,15 @@ import { withDeadline } from "./internal/async.js";
 import { systemClock, type Clock } from "./internal/clock.js";
 import { Emitter } from "./internal/emitter.js";
 import { defaultIpEnricher, type IpEnricher } from "./enrichment.js";
+import { SpanKind, type TraceRecording, type Tracer } from "./notify/trace.js";
 import { ActivityRegistry, FingerprintRegistry, IpTracker } from "./state.js";
 import { MemoryStore } from "./stores/index.js";
 import { ServiceTokens, type ServiceTokenOptions } from "./service-tokens.js";
 import type { TrafficAudit } from "./audit.js";
-import type { HitStore, HoneypotConfig, HoneypotHit, ProxyConfig, ShadowEvent } from "./types.js";
+import type { HitStore, HoneypotConfig, HoneypotHit, ProxyConfig, ReputationLookup, ShadowEvent } from "./types.js";
+import type { HoneytokenRegistry } from "./honeytokens/registry.js";
+import type { HoneytokenHitInfo } from "./honeytokens/types.js";
+import { MAX_REPUTATION_SCORE_BUMP, type ReputationVerdict } from "./reputation/index.js";
 
 /**
  * Which of `evaluate()`'s once-per-request side effects to perform.
@@ -115,6 +119,20 @@ export interface EvaluationResult {
   shadowDetections: Detection[];
   /** The name of the service token that exempted this request, if one did. */
   serviceToken?: string;
+}
+
+/** Ends the detectors span with what ran, fired and failed. Only called when a trace is recording. */
+function traceDetectors(trace: TraceRecording, span: number, run: number, detections: Detection[], shadow: Detection[], failed: string[]): void {
+  trace.end(
+    span,
+    {
+      "hackerpot.detectors.run": run,
+      "hackerpot.detectors.fired": detections.map((detection) => detection.detector),
+      ...(shadow.length > 0 ? { "hackerpot.detectors.shadow": shadow.map((detection) => detection.detector) } : {}),
+      ...(failed.length > 0 ? { "hackerpot.detectors.failed": failed } : {}),
+    },
+    failed.length > 0 ? `${failed.length} detector(s) failed` : undefined,
+  );
 }
 
 /** True for a promise, or any other thenable a detector hands back. */
@@ -247,6 +265,8 @@ export class HoneypotEngine {
   private readonly onShadow: ((event: ShadowEvent) => void) | undefined;
   /** Stamped on every hit. Fixed at construction: an identity that changed mid-run would split one sensor in two. */
   private readonly sensor: HoneypotConfig["sensor"];
+  /** Span recording for OTLP traces, when configured. Fixed at construction. See `HoneypotConfig.tracer`. */
+  readonly tracer: Tracer | undefined;
   /** Accepted service tokens. Replaced by `reconfigure`. See `HoneypotConfig.serviceTokens`. */
   serviceTokens: ServiceTokens | undefined;
   readonly audit: TrafficAudit | undefined;
@@ -256,6 +276,10 @@ export class HoneypotEngine {
    * outcomes are reported, which happens in middleware mode.
    */
   readonly site: SiteProfile | undefined;
+  /** Planted tokens whose uses this engine counts. See `HoneypotConfig.honeytokens`. */
+  readonly honeytokens: HoneytokenRegistry | undefined;
+  /** Third-party reputation, read from its cache only. See `HoneypotConfig.reputation`. */
+  readonly reputation: ReputationLookup | undefined;
 
   /** @deprecated Renamed `site`. */
   get baseline(): SiteProfile | undefined {
@@ -339,6 +363,9 @@ export class HoneypotEngine {
     this.labels = config.labels;
     this.markers = config.markers;
     this.sensor = config.sensor;
+    this.tracer = config.tracer;
+    this.honeytokens = config.honeytokens;
+    this.reputation = config.reputation;
   }
 
   /**
@@ -625,6 +652,9 @@ export class HoneypotEngine {
     const started = performance.now();
     const measured = options.audit !== false;
     const now = options.now ?? new Date(this.clock.now());
+    // Off by default, and then this is one property read. A dry run is not traffic and is not traced.
+    const trace = this.tracer !== undefined && measured ? this.beginTrace(this.tracer, facts) : undefined;
+    const detectorSpan = trace?.child("hackerpot.detectors") ?? -1;
     if (trackActivity) tracker.record({ method: facts.method, path: facts.path, status: options.activityStatus ?? "seen" }, now.getTime());
 
     const ctx: DetectionContext = { ...facts, tracker, timestamp: now, fingerprint, fingerprintRegistry: this.fingerprints, ...(this.site !== undefined ? { site: this.site, baseline: this.site } : {}), ...(marker !== undefined ? { marker } : {}) };
@@ -653,6 +683,8 @@ export class HoneypotEngine {
       if (detection) (this.shadowed.has(detector.id) ? shadowDetections : detections).push(upgradeDetection(detection));
     }
 
+    if (trace !== undefined) traceDetectors(trace, detectorSpan, this.detectors.length, detections, shadowDetections, failed);
+
     // Reported once per request, by the pass that commits (a deferred pass writes nothing).
     if (shadowDetections.length > 0 && recordHit) this.reportShadow(facts, shadowDetections, detections.length > 0, now);
 
@@ -667,6 +699,7 @@ export class HoneypotEngine {
 
     if (detections.length === 0) {
       settle("", false);
+      trace?.finish();
       if (measured) this.evaluationDuration.observe(performance.now() - started);
       return { detections, score: 0, totalScore: await this.safeScore(facts.ip), tracker, actionId: "", action: undefined, fingerprint, path, shadowDetections, confidence: 0 };
     }
@@ -680,7 +713,12 @@ export class HoneypotEngine {
     if (recordHit && marker !== undefined) this.fingerprints.record(`marker:${marker}`, facts.ip, now.getTime());
 
     detections.sort((a, b) => b.score - a.score);
-    const score = combinedScore(detections);
+    // Reputation is read from the cache only: a lookup is asked for after the hit is recorded,
+    // never awaited here. A verdict adds at most MAX_REPUTATION_SCORE_BUMP points, and only to a
+    // request something else already flagged; it is never a detection, so it is never proof.
+    const reputation = this.reputationFor(facts.ip);
+    const bump = reputation?.scoreBump ?? 0;
+    const score = combinedScore(detections) + bump;
     // The second reading of the same detections: how strong they are, rather than how much
     // they add up to. Both are recorded; the policy may use either.
     const confidence = confidenceOf(detections);
@@ -701,9 +739,21 @@ export class HoneypotEngine {
     // A policy may answer with a bare action id (the closure form) or with a decision that
     // names the rule and says why. Both are normalised here, so an incident always records
     // the reasoning when there was any.
+    const policySpan = trace?.child("hackerpot.policy") ?? -1;
     const decided = this.policy(policyCtx);
-    const decision: ResponseDecision = typeof decided === "string" ? { actionId: decided, rule: "default", reason: "" } : decided;
+    let decision: ResponseDecision = typeof decided === "string" ? { actionId: decided, rule: "default", reason: "" } : decided;
+    // LOAD-BEARING: reputation may never be the reason for a block. A block that the points it
+    // added made is decided again without them, so somebody else's report about an address
+    // cannot get it blocklisted here.
+    if (bump > 0 && decision.actionId === "block") {
+      const again = this.policy({ ...policyCtx, score: score - bump, totalScore: totalScore - bump });
+      const without: ResponseDecision = typeof again === "string" ? { actionId: again, rule: "default", reason: "" } : again;
+      if (without.actionId !== "block") {
+        decision = { ...without, reason: `${without.reason === "" ? "" : `${without.reason} `}Reputation points alone may not cause a block.` };
+      }
+    }
     let actionId = decision.actionId;
+    trace?.end(policySpan, { "hackerpot.policy.rule": decision.rule, "hackerpot.policy.action": actionId, "hackerpot.score": score, "hackerpot.total_score": totalScore, "hackerpot.confidence": confidence });
     // Blocking writes the address to the blocklist (and the firewall enforcer), refusing
     // every later request from it, the host app's own pages included. Summed guesses
     // reached that for real visitors more than once, so a front end in front of real
@@ -711,6 +761,7 @@ export class HoneypotEngine {
     // response to this one request and nothing is blocklisted.
     let downgradedFrom: string | undefined;
     let reason = decision.reason;
+    const guardSpan = trace !== undefined && options.blockRequiresProof === true ? trace.child("hackerpot.guard") : -1;
     if (actionId === "block" && options.blockRequiresProof === true && !detections.some((detection) => detection.certain === true)) {
       downgradedFrom = actionId;
       actionId = options.unprovenBlockFallback ?? "tarpit";
@@ -719,6 +770,7 @@ export class HoneypotEngine {
       reason = `${reason === "" ? `Rule "${decision.rule}" asked to block.` : reason} No detection was proof, so the block was refused and ${actionId} served instead.`;
     }
     const outcome = { rule: decision.rule, ...(reason === "" ? {} : { reason }) };
+    if (guardSpan !== -1) trace?.end(guardSpan, { "hackerpot.downgraded": downgradedFrom !== undefined, ...(downgradedFrom !== undefined ? { "hackerpot.downgraded_from": downgradedFrom } : {}) });
 
     // A deferred pass reports what it found but writes nothing: the caller is going to
     // evaluate this same request again, and that pass is the one that commits.
@@ -728,6 +780,7 @@ export class HoneypotEngine {
     }
 
     settle(actionId, downgradedFrom !== undefined);
+    const actionSpan = trace?.child("hackerpot.action", { "hackerpot.response": actionId }) ?? -1;
 
     let enrichment: HoneypotHit["enrichment"];
     try {
@@ -744,6 +797,9 @@ export class HoneypotEngine {
     } catch (err) {
       this.reportError(err, { source: "labels" });
     }
+
+    // A registered honeytoken: counted, attached, and its material scrubbed from the capture.
+    const honeytoken = this.honeytokenOf(detections, now);
 
     const hit: HoneypotHit = {
       id: randomUUID(),
@@ -767,7 +823,10 @@ export class HoneypotEngine {
       ...outcome,
       ...(downgradedFrom !== undefined ? { downgradedFrom } : {}),
       ...(this.sensor !== undefined ? { sensor: this.sensor } : {}),
+      ...(honeytoken !== undefined ? { honeytoken } : {}),
+      ...(reputation !== undefined ? { reputation } : {}),
     };
+    if (honeytoken !== undefined) this.scrubHoneytokens(hit);
     // Recording is best-effort: a flaky store or a throwing onHit must not fail the
     // evaluation (and, in middleware mode, must not reject into the host app) — the
     // detection result is still valid and the caller must be able to serve a response.
@@ -782,6 +841,22 @@ export class HoneypotEngine {
       this.reportError(err, { source: "onHit" });
     }
     this.publish(hit);
+    if (trace !== undefined) {
+      trace.end(actionSpan);
+      const proof = detections.some((detection) => detection.certain === true);
+      trace.set("hackerpot.response", actionId);
+      trace.set("hackerpot.score", score);
+      trace.set("hackerpot.total_score", totalScore);
+      trace.set("hackerpot.proof", proof);
+      trace.set("hackerpot.downgraded", downgradedFrom !== undefined);
+      trace.set("hackerpot.detectors", detections.map((detection) => detection.detector));
+      trace.set("hackerpot.incident_id", hit.id);
+      // Proof is always kept: those are the incidents someone will open the trace for.
+      trace.finish({ force: proof });
+    }
+    // Asked for now and answered later: the verdict reaches the stored record where the store can
+    // update one, and every later hit from this address through the cache.
+    if (this.reputation !== undefined && reputation === undefined) this.requestReputation(facts.ip, hit.id);
 
     if (measured) this.evaluationDuration.observe(performance.now() - started);
     return { detections, score, totalScore, tracker, actionId, action: this.actions.get(actionId), fingerprint, path, shadowDetections, confidence, ...outcome, ...(marker !== undefined ? { marker } : {}), ...(downgradedFrom !== undefined ? { downgradedFrom } : {}) };
@@ -867,6 +942,106 @@ export class HoneypotEngine {
       audit: this.audit?.forget(ip) ?? 0,
       refusals: this.refusalSamples.delete(ip) ? 1 : 0,
     };
+  }
+
+  /**
+   * The root span of one evaluation. An incoming `traceparent` continues only for a trusted
+   * address; anyone else's is kept as an attribute and nothing more, so an attacker cannot
+   * graft the honeypot's spans into a trace of their choosing.
+   */
+  private beginTrace(tracer: Tracer, facts: RequestFacts): TraceRecording {
+    const trace = tracer.begin("hackerpot.request", SpanKind.SERVER, {
+      "http.request.method": facts.method,
+      "url.path": facts.path,
+      "client.address": facts.ip,
+    });
+    trace.incoming(facts.headers["traceparent"], tracer.trusts(facts.ip));
+    return trace;
+  }
+
+  /** The cached verdict for `ip` with the points it adds, capped. Never throws, never waits. */
+  private reputationFor(ip: string): ReputationVerdict | undefined {
+    if (this.reputation === undefined) return undefined;
+    try {
+      const verdict = this.reputation.peek(ip);
+      if (verdict === undefined) return undefined;
+      const raw = this.reputation.scoreBump(verdict);
+      // A NaN or negative bump from a custom lookup adds nothing rather than poisoning the score.
+      const bump = Number.isFinite(raw) && raw > 0 ? Math.min(raw, MAX_REPUTATION_SCORE_BUMP) : 0;
+      const { scoreBump: _ignored, ...rest } = verdict;
+      return bump > 0 ? { ...rest, scoreBump: bump } : rest;
+    } catch (err) {
+      this.reportError(err, { source: "reputation" });
+      return undefined;
+    }
+  }
+
+  private requestReputation(ip: string, hitId: string): void {
+    try {
+      this.reputation?.request(ip, (verdict) => {
+        const annotate = this.store.annotate;
+        if (annotate === undefined) return;
+        Promise.resolve()
+          .then(() => annotate.call(this.store, hitId, { reputation: verdict }))
+          .catch((err: unknown) => this.reportError(err, { source: "store" }));
+      });
+    } catch (err) {
+      this.reportError(err, { source: "reputation" });
+    }
+  }
+
+  /** The registered token behind these detections, with its use counted. */
+  private honeytokenOf(detections: readonly Detection[], now: Date): HoneytokenHitInfo | undefined {
+    for (const detection of detections) {
+      if (detection.detector !== "honeytoken") continue;
+      const info = detection.metadata?.["honeytoken"] as HoneytokenHitInfo | undefined;
+      if (info === undefined || typeof info.id !== "string") continue;
+      try {
+        this.honeytokens?.recordUse(info.id, now);
+      } catch (err) {
+        this.reportError(err, { source: "honeytokens" });
+      }
+      return info;
+    }
+    return undefined;
+  }
+
+  /**
+   * Replaces every watched token's material in the captured request with its fingerprint, so
+   * the secret never reaches the store, a log line, a sink or the dashboard. Only for hits a
+   * registered token caused, so a clean request pays nothing.
+   */
+  private scrubHoneytokens(hit: HoneypotHit): void {
+    const matcher = this.honeytokens?.matcher;
+    if (matcher === undefined || matcher.empty) return;
+    try {
+      hit.path = matcher.scrub(matcher.scrubPath(hit.path));
+      if (hit.rawPath !== undefined) hit.rawPath = matcher.scrub(matcher.scrubPath(hit.rawPath));
+      if (hit.body !== undefined) hit.body = matcher.scrub(hit.body);
+      const headers: HoneypotHit["headers"] = {};
+      for (const [name, value] of Object.entries(hit.headers)) {
+        headers[name] = Array.isArray(value) ? value.map((one) => this.scrubHeader(name, one)) : value === undefined ? undefined : this.scrubHeader(name, value);
+      }
+      hit.headers = headers;
+      hit.detections = hit.detections.map((detection) => {
+        const summary = matcher.scrub(detection.summary);
+        return summary === detection.summary ? detection : { ...detection, summary };
+      });
+    } catch (err) {
+      this.reportError(err, { source: "honeytokens" });
+    }
+  }
+
+  private scrubHeader(name: string, value: string): string {
+    const matcher = this.honeytokens!.matcher;
+    const scrubbed = matcher.scrub(value);
+    if (scrubbed !== value) return scrubbed;
+    // A token replayed as a Basic password is only in the header base64-encoded.
+    if ((name === "authorization" || name === "proxy-authorization") && /^\s*basic\s/i.test(value)) {
+      const decoded = Buffer.from(value.trim().slice(6).trim(), "base64").toString("utf8");
+      if (matcher.scan(decoded) !== undefined) return "Basic [honeytoken]";
+    }
+    return value;
   }
 
   /** Read an IP's prior score without letting a flaky store crash evaluation — degrades to 0. */

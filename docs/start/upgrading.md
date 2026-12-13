@@ -99,6 +99,16 @@ now a shipped, authenticated dashboard:
 A dashboard bound anywhere but loopback refuses to start without authentication. See
 [the dashboard](../operations/dashboard.md).
 
+## On the way to 1.0
+
+What 1.0 will freeze is now written down. [Stability and support](stability.md) says what semver
+covers (the TypeScript API, every config key, the CLI, the management API, metric names, data
+shapes and log kinds), which surfaces are experimental and may still change in a minor release
+(TAXII serving, the fleet dashboard, OpenTelemetry export, FIPS mode, the compliance report), how
+deprecation works, and how long each major is supported. A deprecated config key keeps working
+and makes the service log a `warning` with `what: "config.deprecated"`, naming the replacement and
+the release that removes it; watch for that kind in your log pipeline. No key is deprecated yet.
+
 ## Behaviour changes that can surprise you
 
 **Middleware blocks need proof.** `createMiddleware` now refuses a policy's `block` unless a
@@ -138,4 +148,5 @@ marked `partialHeaders`.
 ## Related
 
 - [CHANGELOG.md](../../CHANGELOG.md) — everything, including fixes
+- [Stability and support](stability.md) — what each kind of release may change
 - [The command line](../testing/cli.md) — the commands in full

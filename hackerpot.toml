@@ -21,6 +21,12 @@
 # restart, never silently ignored. A file that fails validation is logged and the
 # running configuration is kept, so a bad edit can't take the honeypot down.
 #
+# Secrets may be written as references instead of values: "file:/run/secrets/name",
+# "env:NAME", "vault:<mount>/<path>#field", "aws-sm:<id>[#field]",
+# "gcp-sm:projects/<p>/secrets/<s>[/versions/<v>]", "azure-kv:<vault>/<secret>".
+# A literal that starts with one of those words and a colon is written "literal:<value>".
+# See [secrets] below and docs/operations/secrets.md.
+#
 # Unknown keys are a hard error — a typo can never silently leave a detector off.
 # Keys marked "regex" accept either a bare pattern (compiled case-insensitively)
 # or a /pattern/flags literal when you need explicit flags.
@@ -38,12 +44,29 @@
 # tag are expected to run the same configuration, and the dashboard's Fleet screen
 # flags the ones that do not. Letters, digits and . _ : - only, at most 64
 # characters; at most 16 tags of 32. Environment: SENSOR_ID, SENSOR_SITE,
-# SENSOR_TAGS (comma-separated). Changing it needs a restart.
+# SENSOR_TAGS (comma-separated), SENSOR_TENANT. Changing it needs a restart.
+#
+# tenant is the customer this sensor belongs to, when one installation serves several
+# (a managed-security provider): every incident is stamped with it, management keys
+# and dashboard viewers bound to tenants see only their tenants' incidents, and
+# [[webhooks]] tenants, [splunk] index = "hp-{tenant}" and [tenants.<id>] route and
+# keep each tenant's data apart. Empty means no tenant. Same characters as id. See
+# docs/operations/multi-tenancy.md.
 [sensor]
 id = ""
 site = ""
 tags = []
 # tags = ["edge", "canary"]
+tenant = ""
+# tenant = "acme"
+
+# Per-tenant settings, read by the sensor whose [sensor] tenant names the table, so one
+# file can be shared by every tenant's sensors. retention replaces each store's own
+# retention on that sensor ("30d", "12h", or whole seconds; "0" keeps the store's); an
+# Elasticsearch index shared by several tenants is then swept per tenant. Changing it
+# needs a restart.
+# [tenants.acme]
+# retention = "90d"
 
 # ── The attacker-facing HTTP listener ────────────────────────────────────────
 [server]
@@ -194,6 +217,40 @@ header = "x-hackerpot-token"
 # path_pattern = ["\\.php$"]
 # respond_with = "tarpit"
 
+# How the policy may change while the process runs. Every applied policy — from the
+# dashboard, the management API, or a SIGHUP that changed [policy] above — is recorded as a
+# version with its author, source, reason and hash, and any version can be rolled back to.
+# A policy applied at runtime stays live until the next SIGHUP that changes [policy] in
+# this file; that reload is recorded as a version too, and warns that it replaced it.
+# Restart-only: the controller and its history are built at startup.
+[policy.change]
+# Four eyes: an apply becomes a proposal, and somebody other than the proposer has to
+# approve it before it goes live. Approval needs identities that can be told apart —
+# dashboard single sign-on or forward auth, or named [[management.keys]]; a shared password
+# or token cannot approve anything, and the startup log says so.
+require_approval = false
+# How many different people must approve, the proposer never among them.
+approvers_min = 1
+# How long a proposal waits before it expires unapproved ("24h", "30m", or seconds).
+proposal_ttl = "24h"
+# Run each proposal beside the live policy for this long, recording what it would have
+# served without serving it, so the approver sees a report next to the diff. 0 = off.
+# One proposal shadows at a time; at most a week.
+shadow = 0
+# Fraction of recorded hits the shadow comparison reads, greater than 0 and at most 1.
+shadow_sample_rate = 1.0
+
+# Where the versions and proposals are kept. "memory" forgets them on restart. "file"
+# appends JSON lines to path and survives restarts (one process per file). "redis" shares
+# them through [store.redis], so every replica and dashboard reads one history, approves
+# a proposal once, and follows the newest version. With a kept history, a restart keeps a
+# newer runtime version live unless [policy] in this file changed since it was recorded.
+[policy.history]
+store = "memory"
+# path = "data/policy-history.jsonl"
+# The most recent versions kept; older ones are dropped.
+max_versions = 200
+
 # ── Names for sources you already know ───────────────────────────────────────
 # A label is shown wherever the address would be, so a feed reads "Our uptime
 # checker" instead of an address you have to look up. It NEVER exempts anybody:
@@ -254,6 +311,7 @@ retention = "0"
 # Writes are batched and asynchronous — the request path never blocks on the disk.
 enabled = false
 path = ""
+# path = "data/hits-{tenant}.jsonl"   # {tenant} is [sensor] tenant, which must then be set
 # Replay the file on startup so scores survive a restart. The whole file is streamed
 # (never loaded whole), so this stays cheap however large the log has grown.
 load_on_start = true
@@ -340,6 +398,10 @@ command_timeout_ms = 5000
 # shorter). "0" keeps by max_hits alone. A bounded sweep runs every few minutes inside Redis
 # and logs what it removed as `retention`.
 retention = "0"
+# Put this sensor's hit log and scores under "<key_prefix><tenant>:" instead of
+# "<key_prefix>", so tenants sharing one Redis keep apart and an ACL can be written per
+# tenant (~hackerpot:acme:*). Needs [sensor] tenant. Turning it on starts an empty prefix.
+tenant_namespacing = false
 
 
 [store.elastic]
@@ -398,13 +460,88 @@ pseudonymize = false
 # a file must use the same key, or one address gets several tokens and its score splits.
 # Changing it starts every address over with a new token.
 key = ""
-# Where tokens replace addresses: "stores" always; add "sinks" to send tokens to syslog and
-# webhooks as well, for a SIEM or channel somebody else operates.
+# Where tokens replace addresses: "stores" always; add "sinks" to send tokens to syslog,
+# webhooks, Splunk, Kafka, OpenTelemetry logs and the paging and ticketing sinks as well, for
+# a SIEM or channel somebody else operates.
 scope = ["stores"]
 # Leading bits kept in clear in front of the token, so the network stays visible:
 # keep_prefix_v4 = 24 writes "ph:203.0.113.0/24~K3F…". 0 keeps none.
 keep_prefix_v4 = 0
 keep_prefix_v6 = 0
+# Keys used before key, newest first (env: PRIVACY_PREVIOUS_KEYS, comma-separated). During a
+# rotation, scores, exports, erasures and queries by address also look under the tokens these
+# give, while everything new is written under key; `hackerpot privacy rekey` then moves stored
+# tokens to the new key where it can. Remove them once the rekey is done or the data has aged out.
+previous_keys = []
+
+
+# ── Secret references (nothing to do until a value is written as one) ─────────
+# Any secret-bearing value (a key, token, secret, password, headers table or URL with
+# credentials) may name where the secret lives instead of holding it:
+#   file:/run/secrets/name        a mounted file: trimmed, at most 64 KB; a warning when other
+#                                 users can read it
+#   env:NAME                      an environment variable
+#   vault:secret/hackerpot#field  HashiCorp Vault KV v2 (mount, path, field)
+#   aws-sm:prod/hackerpot#field   AWS Secrets Manager (a name or ARN; #field picks from JSON)
+#   gcp-sm:projects/p/secrets/s   Google Secret Manager (versions/latest unless named)
+#   azure-kv:my-vault/secret      Azure Key Vault
+#   literal:<value>               the value itself, for one that starts like a reference
+# References are read at startup (a failure is a config error naming the key, never the
+# value), on SIGHUP and every refresh_seconds; on a reload or refresh a failed read keeps the
+# value already in use and logs it. `hackerpot config` prints the references, not the values.
+# A changed value is applied in place where it can be (management keys, webhook credentials,
+# the Splunk token, OTLP headers, service tokens, the intel API key, the dashboard's token,
+# password or OIDC client secret) and reported as needing a restart where it cannot.
+[secrets]
+# Re-read every reference this often and apply what changed. 0 is off; at least 60 seconds.
+refresh_seconds = 0
+# Deadline on each provider call, in milliseconds.
+timeout_ms = 5000
+
+[secrets.vault]
+address = ""                # env: VAULT_ADDR
+namespace = ""              # env: VAULT_NAMESPACE (Vault Enterprise)
+ca_file = ""                # env: VAULT_CACERT; PEM bundle for a private CA
+# "token", "approle" or "kubernetes".
+auth = "token"
+token = ""                  # env: VAULT_TOKEN; a literal, file: or env: reference
+# Where the auth method is mounted. Empty: its default path (approle, kubernetes).
+auth_mount = ""
+role_id = ""                # approle
+secret_id = ""              # approle; a literal, file: or env: reference
+role = ""                   # kubernetes: the Vault role
+jwt_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"   # kubernetes
+
+[secrets.aws]
+region = ""                 # env: AWS_REGION; an ARN's own region wins for that secret
+# Overrides, for a VPC endpoint or a test double. Empty: the regional defaults.
+endpoint = ""
+sts_endpoint = ""
+imds_endpoint = "http://169.254.169.254"
+# "auto" tries AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, then web identity
+# (AWS_WEB_IDENTITY_TOKEN_FILE + AWS_ROLE_ARN, as EKS IRSA sets them), then IMDSv2.
+# "env", "web-identity" or "imds" use only that one.
+credentials = "auto"
+
+[secrets.gcp]
+# A service-account JSON key. Empty: GOOGLE_APPLICATION_CREDENTIALS, else the metadata server.
+credentials_file = ""
+endpoint = "https://secretmanager.googleapis.com"
+metadata_endpoint = "http://metadata.google.internal"
+
+[secrets.azure]
+# "managed-identity" (IMDS, or App Service's IDENTITY_ENDPOINT), "client-credentials" or
+# "workload-identity" (AZURE_FEDERATED_TOKEN_FILE, as AKS sets it).
+auth = "managed-identity"
+tenant_id = ""              # env: AZURE_TENANT_ID
+client_id = ""              # env: AZURE_CLIENT_ID; a user-assigned identity or app registration
+client_secret = ""          # env: AZURE_CLIENT_SECRET; a literal, file: or env: reference
+vault_suffix = "vault.azure.net"
+# A vault URL template with {vault}, for a private endpoint. Empty: https://{vault}.<vault_suffix>.
+endpoint = ""
+authority = "https://login.microsoftonline.com"
+imds_endpoint = "http://169.254.169.254"
+federated_token_file = ""   # env: AZURE_FEDERATED_TOKEN_FILE
 
 
 # ── Threat-intel ingest (off by default) ─────────────────────────────────────
@@ -936,6 +1073,86 @@ tokens = []
 # value = "pkp_replace-with-the-random-value-you-planted"
 # label = "decoy-env-aws-key"
 
+# ── Honeytoken registry (off by default) ─────────────────────────────────────
+# An inventory of tokens you plant in your OWN systems (a repository, a wiki page, a CI
+# secret store), each with where it was planted and by whom, watched by the honeytoken
+# detector. A use is proof: the incident carries `honeytoken` (id, kind, where planted,
+# owner, fingerprint), a "honeytoken" log line says which token planted where was used,
+# and the token is marked triggered. `hackerpot tokens new <kind> --location "…"` makes and
+# registers one; so does POST /honeytokens on the management API. Material is printed once
+# and never logged. See docs/detection/honeytoken-registry.md.
+[honeytokens]
+enabled = false
+# "file", or "redis" to share the registry between replicas (needs [store.redis]).
+backend = "file"
+# The registry file. It holds token material: keep it 0600 (it is written so) and out of
+# backups you would not trust with a password. Sealed with the [store.file] key whenever
+# one is configured, like the hit log.
+path = "data/honeytokens.jsonl"
+# URL and document tokens are served under this prefix on the honeypot listener. Must start
+# and end with "/". Changing it breaks URL tokens already planted.
+url_prefix = "/t/"
+# This honeypot's base URL as a reader of a planted document would reach it, for URL and
+# document tokens, e.g. "https://files.example.com". Env: HONEYTOKEN_PUBLIC_URL.
+public_url = ""
+# A DNS zone you own, for hostname tokens. Without it they cannot be made. HackerPot runs no
+# DNS server: a hostname token fires when its name reaches this honeypot (point a wildcard
+# record at it, or let it be pasted into a request).
+dns_zone = ""
+# The host database tokens name: one of yours, such as this honeypot's address.
+database_host = ""
+# Most tokens held; at most 10000.
+max_tokens = 10000
+# Points a registered token's use adds. It is proof whatever the number.
+score = 15
+# How often the registry is re-read for tokens `hackerpot tokens` added. 0 never.
+refresh_seconds = 30
+
+# ── Reputation lookups (off by default) ──────────────────────────────────────
+# What AbuseIPDB and GreyNoise say about a source, attached to its incidents as context.
+# Never on the request path: a lookup is asked for after an incident is recorded, and only
+# a cached verdict is read while a request is evaluated. Never proof, and never the reason
+# for a block on its own. Only the verdict is stored, never the address it was asked about.
+# Private and other non-public addresses are never sent. See docs/operations/reputation.md.
+[reputation]
+enabled = false
+# Points a "malicious" verdict adds to an incident something else already flagged. 0 adds
+# nothing; at most 5. A block those points alone would cause is refused.
+score_bump = 0
+# Verdicts held in memory.
+cache_size = 10000
+# How long an answer is kept, and how long "no provider has seen this address" is kept.
+ttl_seconds = 86400
+negative_ttl_seconds = 21600
+# Per lookup.
+timeout_ms = 5000
+# Lookups waiting for a free slot; past it new ones are dropped and counted.
+max_pending = 200
+
+[reputation.abuseipdb]
+enabled = false
+# Env: ABUSEIPDB_API_KEY (preferred).
+api_key = ""
+# Reports older than this are ignored (1–365).
+max_age_days = 90
+# Confidence of abuse (0–100) at which an address reads as malicious, and as suspicious.
+malicious_at = 75
+suspicious_at = 25
+# Our own limits, below AbuseIPDB's: lookups a minute, and a UTC day (0: no limit of ours).
+# At the daily limit, or when AbuseIPDB says the quota is spent, lookups stop until it renews
+# and a notice says so.
+requests_per_minute = 30
+daily_quota = 1000
+
+[reputation.greynoise]
+enabled = false
+# Env: GREYNOISE_API_KEY. Optional for the community API, required for enterprise.
+api_key = ""
+# "community" (/v3/community) or "enterprise" (/v2/noise/context).
+edition = "community"
+requests_per_minute = 10
+daily_quota = 50
+
 
 # ── Response actions ─────────────────────────────────────────────────────────
 # Disabling an action removes it from the registry; make sure nothing still
@@ -1340,7 +1557,11 @@ url = ""
 # url = "https://splunk.example.com:8088"   # /services/collector/event is appended
 token = ""                  # env: SPLUNK_HEC_TOKEN
 # Empty leaves it to the token's default index; the token must be allowed to write it.
+# {tenant} is filled per incident (lowercased; characters an index name cannot hold
+# become _), so each tenant's incidents land in an index of their own; an incident
+# with no tenant goes to the token's default index.
 index = ""
+# index = "hp-{tenant}"
 source = "hackerpot"
 sourcetype = "hackerpot:incident"
 # Empty leaves the host field to Splunk.
@@ -1420,6 +1641,17 @@ headers = {}
 # headers = { "x-api-key" = "..." }   # env fallback: OTEL_EXPORTER_OTLP_HEADERS
 logs = true
 metrics = true
+# Spans to <endpoint>/v1/traces: one tree per evaluated request (detectors, policy,
+# guard, action), one span per protocol session, sink delivery and management request.
+# Off by default. A request whose incident rests on proof, and every failed delivery,
+# is always kept; everything else at trace_sample_ratio (0 keeps only those).
+traces = false
+trace_sample_ratio = 0.05
+# Honeypot traffic always starts a new trace: an attacker's traceparent is recorded as
+# an attribute and never adopted. Only these addresses or ranges (a gateway or monitor
+# of your own) may continue theirs. Management requests continue a trace once authenticated.
+trust_traceparent_from = []
+# trust_traceparent_from = ["10.0.0.0/8"]
 interval_ms = 60000
 resource_attributes = {}
 # resource_attributes = { "deployment.environment" = "production", "host.name" = "sensor-1" }
@@ -1434,6 +1666,185 @@ timeout_ms = 10000
 min_score = 0
 redact = true
 mask_ip = false
+
+
+# ── Paging and ticketing (each off by default) ───────────────────────────────
+# PagerDuty, Opsgenie, ServiceNow and Jira. Unlike the SIEM sinks these do not forward
+# every incident: incidents sharing a dedup key are folded into ONE alert or ticket, so
+# a burst from one scanner pages once. See docs/operations/paging.md.
+#
+# The keys every one of the four sections below takes, shown once here with their
+# defaults (each section repeats them so you can change them per service):
+#   proof_only    only incidents carrying proof (a replayed honeytoken, a sprung trap)
+#                 open alerts. Off, min_score decides; proof always passes.
+#   min_score     with proof_only = false: the running score an incident needs.
+#   high_score    running score at which an unproven incident is the "high" level
+#                 rather than "low"; proof is always "proof". The levels map to each
+#                 service's severity or priority below.
+#   group_by      what one alert covers: "source_detector" (address + detector family),
+#                 "source" (address), "actor" (actor label, else fingerprint, else
+#                 address) or "detector" (detector family: a distributed campaign is one
+#                 alert). The key is hashed, stable across restarts, and sent as
+#                 PagerDuty dedup_key, Opsgenie alias, ServiceNow correlation_id and a
+#                 Jira label.
+#   max_per_hour  new alerts and updates per hour across every group. Past it, nothing
+#                 more is sent until the hour ends, then ONE "N more suppressed"
+#                 follow-up. 0 = no cap.
+#   max_updates   follow-ups (a re-trigger, a note, a work note, a comment) on one open
+#                 group per update_window. The rest are counted into the next one.
+#   resolve_after resolve a group after this much silence: PagerDuty resolves, Opsgenie
+#                 closes, ServiceNow and Jira get a comment (closed only with
+#                 auto_close = true). "0" never resolves.
+#   group_ttl     forget a group after this much silence; at least resolve_after.
+#   max_groups    groups remembered; the least recently seen is forgotten first.
+#   max_queued    requests waiting; past it new ones are dropped and counted in
+#                 hackerpot_sink_dropped_total{sink, reason="queue_full"}.
+#   timeout_ms, max_retries   per request; a request failing every attempt (with
+#                 backoff from 1 s) is dropped and counted as reason="failed".
+#   redact, mask_ip           the same redaction syslog applies. Bodies and headers
+#                 are never sent. With [privacy] scope including "sinks", addresses are
+#                 pseudonymised before any of these sees them.
+#   ca            PEM CA bundle path, for a private ServiceNow or Jira Data Center.
+# A secret in the environment fills the key but never turns a sink on by itself.
+# None of these reloads on SIGHUP: each holds its open groups.
+
+[pagerduty]
+# enabled = true            # on when routing_key is set in this file
+routing_key = ""            # env: PAGERDUTY_ROUTING_KEY (an Events API v2 integration key)
+# EU service region: "https://events.eu.pagerduty.com/v2/enqueue"
+url = "https://events.pagerduty.com/v2/enqueue"
+# PagerDuty severity per level: "critical", "error", "warning" or "info".
+severity = { proof = "critical", high = "error", low = "warning" }
+component = ""
+group = ""
+proof_only = true
+min_score = 0
+high_score = 40
+group_by = "source_detector"
+max_per_hour = 20
+max_updates = 3
+update_window = "1h"
+resolve_after = "0"
+# resolve_after = "30m"
+group_ttl = "24h"
+max_groups = 1000
+max_queued = 100
+timeout_ms = 10000
+max_retries = 3
+redact = true
+mask_ip = false
+ca = ""
+
+[opsgenie]
+# enabled = true            # on when api_key is set in this file
+api_key = ""                # env: OPSGENIE_API_KEY (an API integration key)
+region = "us"               # or "eu"
+url = ""                    # empty: the region's API
+# Who is notified: "team:<name>", "user:<username>", "escalation:<name>", "schedule:<name>".
+# Empty leaves it to the integration's own routing.
+responders = []
+# responders = ["team:SecOps"]
+tags = []
+# Opsgenie priority per level: "P1" … "P5".
+priority = { proof = "P1", high = "P2", low = "P3" }
+proof_only = true
+min_score = 0
+high_score = 40
+group_by = "source_detector"
+max_per_hour = 20
+max_updates = 3
+update_window = "1h"
+resolve_after = "0"
+group_ttl = "24h"
+max_groups = 1000
+max_queued = 100
+timeout_ms = 10000
+max_retries = 3
+redact = true
+mask_ip = false
+ca = ""
+
+[servicenow]
+# enabled = true            # on when instance is set
+instance = ""
+# instance = "acme"         # acme.service-now.com, or a full URL for a private instance
+# Basic auth, or OAuth client credentials (client_id + client_secret) instead.
+username = ""
+password = ""               # env: SERVICENOW_PASSWORD
+client_id = ""
+client_secret = ""          # env: SERVICENOW_CLIENT_SECRET
+table = "incident"
+# A sys_id or a name each. Empty leaves them unset.
+assignment_group = ""
+caller = ""
+category = "security"
+# ServiceNow urgency and impact per level: "1" (high) to "3" (low).
+urgency = { proof = "1", high = "2", low = "3" }
+impact = { proof = "2", high = "2", low = "3" }
+# After resolve_after: resolve the incident (state 6) with close_code, instead of only
+# adding a work note. Off: a ticket belongs to the people working it.
+auto_close = false
+close_code = "Resolved by caller"
+proof_only = true
+min_score = 0
+high_score = 40
+group_by = "source_detector"
+max_per_hour = 20
+max_updates = 3
+update_window = "1h"
+resolve_after = "0"
+group_ttl = "24h"
+max_groups = 1000
+max_queued = 100
+timeout_ms = 10000
+max_retries = 3
+redact = true
+mask_ip = false
+ca = ""
+
+[jira]
+# enabled = true            # on when base_url is set
+base_url = ""
+# base_url = "https://acme.atlassian.net"
+# "cloud" (REST v3, Atlassian Document Format) or "datacenter" (REST v2, wiki markup).
+deployment = "cloud"
+# Basic auth with email (a user name on Data Center) and api_token, or a Data Center
+# personal access token in pat instead.
+email = ""
+api_token = ""              # env: JIRA_API_TOKEN
+pat = ""                    # env: JIRA_PAT
+project = ""
+# project = "SEC"
+issue_type = "Task"
+# Added beside "hackerpot" and the group's key, which is how an open issue is found again.
+labels = []
+# Priority names per level. Empty leaves priority to the project's default.
+priority = {}
+# priority = { proof = "Highest", high = "High", low = "Medium" }
+# Extra fields, as field id = template. Placeholders: {source} {detectors} {score}
+# {total_score} {level} {sensor} {site} {incident} {link} {group}. Text fields only.
+fields = {}
+# fields = { customfield_10010 = "{source}" }
+# After resolve_after: run the transition named close_transition, instead of only
+# commenting.
+auto_close = false
+close_transition = "Done"
+proof_only = true
+min_score = 0
+high_score = 40
+group_by = "source_detector"
+max_per_hour = 20
+max_updates = 3
+update_window = "1h"
+resolve_after = "0"
+group_ttl = "24h"
+max_groups = 1000
+max_queued = 100
+timeout_ms = 10000
+max_retries = 3
+redact = true
+mask_ip = false
+ca = ""
 
 
 # ── Operator API ─────────────────────────────────────────────────────────────
@@ -1479,8 +1890,10 @@ client_cert_auth_only = false
 # name, never the secret, is what the operator log and the startup line record.
 #
 # Scopes: "incidents:read" (/incidents, /sessions, /actors, the /stream feed),
-# "stats:read" (/stats), "ioc:read" (/ioc, /ioc.txt), "metrics:read" (/metrics), and
-# "admin", which implies all of them plus /oplog and any route without a scope of its own.
+# "stats:read" (/stats), "ioc:read" (/ioc, /ioc.txt), "metrics:read" (/metrics),
+# "triage:write" (status, owner and comments on incidents and cases, with [triage] on), and
+# "admin", which implies all of them plus /oplog, suppressions and any route without a
+# scope of its own.
 #
 # Give the secret as key, or as key_sha256 (printf %s "$KEY" | sha256sum) so the file
 # never holds it, or leave both out and set MANAGEMENT_KEY_<NAME> in the environment.
@@ -1492,6 +1905,10 @@ client_cert_auth_only = false
 # key = "replace-me-with-a-long-random-string"
 # scopes = ["metrics:read"]
 # expires = "2027-06-30"
+# tenants limits the key to those tenants' incidents on every read route, the live
+# feed and /metrics (their own counters only); routes that cannot be limited to a
+# tenant (/oplog) refuse it. Leave it out for a key that reads every tenant.
+# tenants = ["acme"]
 
 # ── Operator log ─────────────────────────────────────────────────────────────
 # An append-only record of what operators did: SIGHUP reloads and what they changed,
@@ -1511,6 +1928,55 @@ keep = 10
 # Also send every entry to the [syslog] collector, when one is configured. A copy kept
 # off this host is what shows a log whose newest entries were cut off.
 syslog = true
+
+# ── Security ─────────────────────────────────────────────────────────────────
+# FIPS mode: only FIPS 140-3 approved algorithms. With it on, the service refuses to
+# start unless Node's OpenSSL runs a validated FIPS provider (node --enable-fips, or an
+# OPENSSL_CONF that activates one): a file saying "fips" over cryptography that is not
+# would be worse than no setting at all. It also narrows TLS to 1.2+ with AES-GCM suites
+# and NIST curves, the SSH emulator to approved algorithms, ID tokens to RSA and ECDSA
+# (no EdDSA), refuses the MISP feed export (MISP indexes it with MD5), and requires HMAC
+# secrets of at least 14 bytes. The env HACKERPOT_FIPS=1 turns it on too. Changing it
+# needs a restart. Every use and its status: docs/operations/fips.md.
+[security]
+fips = false
+
+# ── Triage ───────────────────────────────────────────────────────────────────
+# Working incidents rather than only watching them: a status per incident (new,
+# acknowledged, false_positive, resolved), an owner, a comment thread, cases grouping
+# everything from one address or one actor, and suppressions ("stop alerting me about
+# this pattern"). A suppressed incident is still detected, scored, answered, recorded
+# and counted; it only stops reaching the alert sinks and leaves the dashboard's default
+# view. Served on the management API (scope triage:write; suppressions need admin) and
+# on the dashboard ([dashboard.controls] triage and suppress). Every change is in the
+# operator log. Erasure requests remove triage records about the address too.
+# See docs/operations/triage.md. Changing anything here needs a restart.
+[triage]
+enabled = false
+# Where records and suppressions live:
+#   memory  lost on restart, seen by this process only
+#   file    an append-only JSON Lines file at `path`, compacted as it grows, and sealed
+#           with the [store.file] key when [store.file] encrypt is on
+#   redis   the [store.redis] connection: shared by every replica and every dashboard,
+#           which is what makes a suppression made on one apply on all of them
+store = "memory"
+path = "data/triage.jsonl"
+# Records kept; past this the least recently updated closed record goes first. At most 100000.
+max_records = 10000
+# Comments per record (at most 200) and characters per comment (at most 4000). Past
+# either a new comment is refused rather than an old one dropped.
+max_comments = 50
+max_comment_chars = 2000
+# Suppressions at once (at most 1000). Each is matched against every new incident.
+max_suppressions = 200
+# Every suppression must expire; this is the longest one may last (at most 365).
+max_suppression_days = 90
+# Drop records not updated for this long, e.g. "30d". 0 keeps them until max_records.
+# Set it to match the hit store's retention, or notes outlive the incidents they describe.
+retention = 0
+# How often the suppression list is re-read from the store, so a suppression made on
+# another replica or dashboard applies here within this many seconds (at most 3600).
+refresh_seconds = 10
 
 # ── Metrics only ─────────────────────────────────────────────────────────────
 # A listener that serves the same Prometheus exposition at `path`, plus the /health
@@ -1559,7 +2025,7 @@ client_auth = "none"
 # redact_credentials hides Authorization, Cookie, API-key headers and password
 # fields from the page; mask_ip shows addresses as their /24 or /48. hide withholds
 # sections on the server: overview, incidents, statistics, sessions, actors, intel,
-# fleet.
+# fleet, honeytokens.
 [dashboard]
 enabled = false
 host = "127.0.0.1"
@@ -1575,12 +2041,19 @@ title = "hackerpot"
 # "analyst" (also try a request and preview a policy) or "admin" (every control
 # granted below). Single sign-on and forward auth take roles from their [roles].
 # role = "admin"
+# The tenants that account may read; leave it out for every tenant. Single sign-on and
+# forward auth map groups to tenants in their own [tenants] tables.
+# tenants = ["acme"]
 refusal = "unauthorized"
 allowed_hosts = []
 allowed_clients = []
 redact_credentials = true
 mask_ip = false
 hide = []
+# Where operators reach this dashboard. Paging and ticketing alerts link to the incident
+# here; empty: no link.
+public_url = ""
+# public_url = "https://hackerpot.example.com"
 # management_url = "http://honeypot:9500"
 # management_api_key = "…"  # or DASHBOARD_MANAGEMENT_API_KEY
 # For an https management_url: the CA bundle its certificate is verified against (empty
@@ -1602,11 +2075,21 @@ max_concurrent_sources = 4
 #   test_request    run a pasted request through the detectors (a dry run: nothing recorded)
 #   preview_policy  replay the incidents the page holds against a candidate rule set
 #   edit_policy     replace the running policy from the page. Needs authentication; a
-#                   SIGHUP reload puts the file's policy back.
+#                   SIGHUP that changes [policy] puts the file's policy back. With
+#                   [policy.change] require_approval, an apply becomes a proposal.
+#   triage          set statuses and owners, comment, and acknowledge a page of incidents
+#                   at once. Needs [triage] enabled.
+#   suppress        create and remove suppressions. Needs [triage] enabled and
+#                   authentication: it decides what stops alerting.
+#   retire_honeytokens  stop watching a planted token from the Honeytokens screen. Needs
+#                   authentication; admin role only.
 [dashboard.controls]
 test_request = false
 preview_policy = false
 edit_policy = false
+triage = false
+suppress = false
+retire_honeytokens = false
 
 # Single sign-on against an OpenID Connect provider (authentik, Keycloak, Okta, Entra
 # ID), used when [dashboard] auth = "oidc". The authorization code flow with PKCE; the ID
@@ -1656,13 +2139,20 @@ discovery_ttl_ms = 3600000
 
 # Provider groups per role. The strongest matching role wins.
 #   viewer   reads every section this dashboard shows
-#   analyst  also test_request and preview_policy, and saves filters
-#   admin    also edit_policy
+#   analyst  also test_request, preview_policy and triage, and saves filters
+#   admin    also edit_policy, suppress and retire_honeytokens
 # A role narrows [dashboard.controls]; it never grants a control switched off there.
 [dashboard.oidc.roles]
 admin = []
 analyst = []
 viewer = []
+
+# Provider groups per tenant, from the same claim as the roles. "*" is the provider's
+# own staff, who read every tenant. With any entry here, somebody in none of these
+# groups is refused rather than shown every tenant. Empty: nobody is tenant-bound.
+# [dashboard.oidc.tenants]
+# "*" = ["soc-analysts"]
+# acme = ["acme-security"]
 
 # Identity from a reverse proxy that has already signed the person in: authentik's proxy
 # outpost behind nginx auth_request or Traefik forwardAuth, oauth2-proxy, Authelia. Used
@@ -1684,6 +2174,11 @@ admin = []
 analyst = []
 viewer = []
 
+# Groups per tenant from the groups header, as for [dashboard.oidc.tenants].
+# [dashboard.forward_auth.tenants]
+# "*" = ["soc-analysts"]
+# acme = ["acme-security"]
+
 # Several sensors read as one, for `hackerpot dashboard` (serve's own dashboard reads
 # only its own engine). Every row says which sensor recorded it, counts are summed,
 # scores take the highest, and a Fleet screen lists each sensor with its status,
@@ -1695,6 +2190,11 @@ viewer = []
 # name = "eu-1"
 # management_url = "http://10.0.1.5:9500"
 # api_key = "…"             # or DASHBOARD_SOURCE_EU_1_API_KEY
+# The tenants this sensor's data belongs to. A tenant-bound viewer is not shown a
+# source holding none of theirs, reads one holding only theirs as it is, and reads
+# any other (or one that says nothing) through ?tenant=, which needs a management API
+# that knows tenants. Empty: not said.
+# tenants = ["acme"]
 
 # Push every incident to your own endpoint as JSON. With `secret` set, the body
 # is signed HMAC-SHA256 and the hex digest sent in X-Hackerpot-Signature, and
@@ -1767,5 +2267,9 @@ viewer = []
 # Also deliver operator log entries (type "oplog"): reloads, policy changes, refused
 # keys. Off by default; needs [oplog] turned on.
 # oplog = false
+# Deliver only incidents stamped with one of these tenants: one customer's channel,
+# that customer's incidents. Such a webhook gets no anomalies and no operator log
+# entries, which belong to no tenant.
+# tenants = ["acme"]
 # [management.webhooks.headers]
 # X-Team = "security"

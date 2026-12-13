@@ -26,6 +26,16 @@
 // package.json. So the base here is whichever is higher, package.json or the newest tag.
 // Without that, the next automatic release after a tagged 1.2.0 would derive 0.1.1 from a
 // stale package.json and publish a version below the one already out.
+//
+// Maintenance branches. A push to `release/<major>.x` releases that major line under long-term
+// support (docs/start/stability.md): the base is the newest `v<major>.*` tag, every releasing
+// commit is a patch, and anything that would leave the line (a breaking change, a minor bump,
+// a Release-As naming another major) stops the release. Such a version is published under the
+// dist-tag `v<major>-lts`, never `latest`, so a backport cannot move what a plain install gets.
+//
+//   node scripts/next-version.mjs --branch release/1.x            → the next 1.x patch
+//   node scripts/next-version.mjs --dist-tag 1.4.3 --branch release/1.x --latest 2.0.1
+//                                                                  → v1-lts
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -139,6 +149,83 @@ export function nextVersion(current, commits, say = () => undefined) {
   return next;
 }
 
+/** `release/<major>.x` → the major, as a number; anything else → undefined. */
+export function maintenanceMajor(branch) {
+  const match = /^(?:refs\/heads\/)?release\/(0|[1-9]\d*)\.x$/.exec(branch ?? "");
+  return match === null ? undefined : Number(match[1]);
+}
+
+/** The dist-tag a long-term-support line publishes under. */
+export function ltsTag(major) {
+  return `v${major}-lts`;
+}
+
+/**
+ * The next version on a maintenance branch for `major`: patches only, and never out of the
+ * line. Throws when a commit asks for more than a patch, naming why.
+ */
+export function maintenanceVersion(current, commits, major, say = () => undefined) {
+  const currentMajor = Number(current.split(".")[0]);
+  if (currentMajor !== major) throw new Error(`release/${major}.x is based on ${current}, which is not a ${major}.x version; tag the line's last release v${major}.y.z first`);
+  for (const commit of commits) {
+    if (classify(commit) === "major") {
+      throw new Error(`release/${major}.x takes fixes only, but "${commit.split("\n")[0].slice(0, 72)}" is a breaking change; land it on main for the next major`);
+    }
+    const said = declaredRelease(commit);
+    if (said?.kind === "bump" && said.value !== "patch") throw new Error(`release/${major}.x releases patches only; Release-As: ${said.value} belongs on main`);
+    if (said?.kind === "version" && Number(said.value.split(".")[0]) !== major) throw new Error(`release/${major}.x cannot release ${said.value}: it is outside the ${major}.x line`);
+    if (said?.kind === "version" && said.value.split(".")[1] !== current.split(".")[1]) throw new Error(`release/${major}.x releases patches only; Release-As: ${said.value} changes the minor`);
+  }
+  const next = nextVersion(current, commits, say);
+  if (next !== undefined && next.includes("-")) throw new Error(`release/${major}.x publishes stable versions only, not ${next}`);
+  return next;
+}
+
+/** Compares two release versions numerically, ignoring prerelease parts: -1, 0 or 1. */
+function compareCore(a, b) {
+  const pa = a.split("-")[0].split(".").map(Number);
+  const pb = b.split("-")[0].split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * The npm dist-tag a version is published under.
+ *
+ *   on release/<N>.x                → v<N>-lts (the version must be N.y.z)
+ *   below the current `latest`      → v<major>-lts: an older line, never `latest`, because
+ *                                     `npm publish --tag latest` of an older version moves
+ *                                     every plain install backwards
+ *   a prerelease                    → next
+ *   otherwise                       → latest
+ *
+ * `latest` is the registry's current `latest` version, when known (the tag-push path reads it
+ * with `npm view`); without it a stable version off a maintenance branch is `latest`.
+ */
+export function distTagFor(version, { branch, latest } = {}) {
+  if (!SEMVER.test(version)) throw new Error(`"${version}" is not a semver version`);
+  const major = Number(version.split(".")[0]);
+  const line = maintenanceMajor(branch);
+  if (line !== undefined) {
+    if (line !== major) throw new Error(`release/${line}.x cannot publish ${version}: it is outside the ${line}.x line`);
+    if (version.includes("-")) throw new Error(`release/${line}.x publishes stable versions only, not ${version}`);
+    return ltsTag(line);
+  }
+  if (latest !== undefined && latest !== "" && SEMVER.test(latest) && !version.includes("-") && compareCore(version, latest) < 0) return ltsTag(major);
+  if (version.includes("-")) return "next";
+  return "latest";
+}
+
+/** `--name value` from argv, or undefined. */
+function flag(name) {
+  const index = process.argv.indexOf(`--${name}`);
+  if (index === -1) return undefined;
+  const value = process.argv[index + 1];
+  return value === undefined || value.startsWith("--") ? "" : value;
+}
+
 function main() {
   const explain = process.argv.includes("--explain");
   const say = (message) => {
@@ -146,9 +233,14 @@ function main() {
   };
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 
-  const tag = git("tag", "--list", "v*", "--sort=-v:refname").split("\n").filter(Boolean)[0];
+  const branch = flag("branch") || process.env.GITHUB_REF_NAME || undefined;
+  const line = maintenanceMajor(branch);
+  // A maintenance branch builds on its own line's newest tag, never on a newer major's.
+  const pattern = line === undefined ? "v*" : `v${line}.*`;
+  const tag = git("tag", "--list", pattern, "--sort=-v:refname").split("\n").filter(Boolean)[0];
   const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const current = baseVersion(packageVersion, tag);
+  if (line !== undefined) say(`maintenance branch ${branch}: patches only, published under ${ltsTag(line)}`);
   say(tag === undefined ? "no v* tag yet, reading every commit" : `commits since ${tag}`);
   if (current !== packageVersion) say(`building on ${tag}, which is ahead of package.json (${packageVersion})`);
 
@@ -158,11 +250,16 @@ function main() {
     .split("\0")
     .map((commit) => commit.trim())
     .filter(Boolean);
-  return nextVersion(current, commits, say);
+  return line === undefined ? nextVersion(current, commits, say) : maintenanceVersion(current, commits, line, say);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    const tagged = flag("dist-tag");
+    if (tagged !== undefined) {
+      process.stdout.write(`${distTagFor(tagged, { branch: flag("branch") || undefined, latest: flag("latest") || undefined })}\n`);
+      process.exit(0);
+    }
     const next = main();
     if (next !== undefined) process.stdout.write(`${next}\n`);
   } catch (error) {

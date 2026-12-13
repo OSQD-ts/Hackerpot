@@ -143,7 +143,7 @@ describe("[dashboard.controls]", () => {
   it("grants the controls the file names, and nothing by default", () => {
     expect(buildDashboardOptions(parseConfig({}, "<test>")).controls).toBeUndefined();
     const options = buildDashboardOptions(parseConfig({ dashboard: { username: "ops", password: "a-long-password", controls: { test_request: true, preview_policy: true } } }, "<test>"));
-    expect(options.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false });
+    expect(options.controls).toEqual({ testRequest: true, previewPolicy: true, editPolicy: false, triage: false, suppress: false });
   });
 
   it("refuses edit_policy without authentication", () => {

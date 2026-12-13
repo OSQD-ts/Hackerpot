@@ -26,6 +26,12 @@ export interface SensorStamp {
   site?: string | undefined;
   /** Short labels grouping sensors across sites (`edge`, `dmz`, `canary`). Sensors sharing a tag are expected to share a config. */
   tags?: readonly string[] | undefined;
+  /**
+   * The customer this sensor belongs to, when one installation serves several. Everything a
+   * tenant-bound reader sees is filtered on this field, so it is set by the process like the
+   * rest of the stamp and never by a request. See docs/operations/multi-tenancy.md.
+   */
+  tenant?: string | undefined;
 }
 
 /**
@@ -84,10 +90,11 @@ export function defaultSensorId(name: string = hostname()): string {
  * The stamp a `[sensor]` section describes. An empty id means the hostname. Frozen, because
  * one object is shared by every hit the process records.
  */
-export function sensorStamp(settings: { id: string; site: string; tags: readonly string[] }): Readonly<SensorStamp> {
+export function sensorStamp(settings: { id: string; site: string; tags: readonly string[]; tenant?: string | undefined }): Readonly<SensorStamp> {
   const stamp: SensorStamp = { id: settings.id === "" ? defaultSensorId() : settings.id };
   if (settings.site !== "") stamp.site = settings.site;
   if (settings.tags.length > 0) stamp.tags = Object.freeze([...settings.tags]);
+  if (settings.tenant !== undefined && settings.tenant !== "") stamp.tenant = settings.tenant;
   return Object.freeze(stamp);
 }
 
@@ -102,8 +109,12 @@ export function sensorStamp(settings: { id: string; site: string; tags: readonly
  */
 const SECRET_KEY = /secret|password|passphrase|token|api_?key|private|credential|^key$|^keys$|hostkey|encryption|^headers$/i;
 
-/** Per-machine facts that differ between sensors running the same configuration. */
-const PER_SENSOR_KEYS = new Set(["source", "sensor"]);
+/**
+ * Per-machine facts that differ between sensors running the same configuration. `deprecations`
+ * describes how a file was spelled, not what it configures: a sensor still using a deprecated
+ * key runs the same configuration as one using its replacement.
+ */
+const PER_SENSOR_KEYS = new Set(["source", "sensor", "deprecations"]);
 
 /** What a secret is rendered as: whether it is set, and for a list how many entries, never what it is. */
 function secretMarker(value: unknown): unknown {
@@ -209,6 +220,8 @@ export interface SensorReload {
 export interface SensorSummary {
   id: string;
   site?: string;
+  /** The tenant this sensor's incidents are stamped with, when one is configured. */
+  tenant?: string;
   tags: string[];
   /** The package version this sensor runs. */
   version: string;
@@ -292,6 +305,7 @@ export class SensorStatus {
       counters: { hits: this.hitCount, downgrades: this.downgradeCount, drops: live.drops },
     };
     if (this.stamp.site !== undefined) summary.site = this.stamp.site;
+    if (this.stamp.tenant !== undefined) summary.tenant = this.stamp.tenant;
     if (this.reload !== undefined) summary.lastReload = this.reload;
     return summary;
   }
@@ -301,6 +315,7 @@ export class SensorStatus {
 export function describeSensor(stamp: SensorStamp, hash: string): string {
   const parts = [`sensor ${stamp.id}`];
   if (stamp.site !== undefined) parts.push(`site ${stamp.site}`);
+  if (stamp.tenant !== undefined) parts.push(`tenant ${stamp.tenant}`);
   if (stamp.tags !== undefined && stamp.tags.length > 0) parts.push(`tags ${stamp.tags.join(",")}`);
   parts.push(`config ${hash.slice(0, 12)}`);
   return parts.join(" · ");

@@ -115,4 +115,34 @@ describe("ElasticStore with schema = ecs", () => {
     expect(listed.map((h) => h.id).sort()).toEqual(["a", "b"]);
     expect(listed.find((h) => h.id === "a")).toEqual(HITS[0]);
   });
+
+  // Found by the integration suite against a real cluster: retention, subject export and
+  // erasure addressed the native `timestamp` and `ip` fields in an ECS index, which maps
+  // neither. Retention then expired nothing, the export failed with a 400 on the sort, and an
+  // erasure reported zero documents removed while every one stayed.
+  it("addresses the ECS fields in retention, subject export and erasure", async () => {
+    const cluster = fakeCluster();
+    const responses: Record<string, unknown> = { "/_delete_by_query": { deleted: 1 }, "/_refresh": {} };
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const key = Object.keys(responses).find((suffix) => String(url).split("?")[0]!.endsWith(suffix));
+      if (key === undefined) return cluster.fetch(url, init);
+      cluster.calls.push({ method: init?.method ?? "GET", path: String(url).replace(/^https?:\/\/[^/]+/, ""), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return new Response(JSON.stringify(responses[key]), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const store = new ElasticStore({ node: "http://es:9200", schema: "ecs", fetch, retentionSeconds: 60, sweepIntervalMs: 3_600_000, now: () => Date.parse("2026-12-02T00:00:00Z") });
+    for (const h of HITS) await store.record(h);
+    const [exported] = await store.exportSubject("198.51.100.1");
+    // Decoded back from ECS (the fake cluster ignores the sort direction, so order is not asserted).
+    expect(exported!.hits.map((h) => h.id).sort()).toEqual(["a", "b"]);
+    expect(exported!.hits.find((h) => h.id === "a")).toEqual(HITS[0]);
+    await store.sweep();
+    await store.eraseSubject("198.51.100.1");
+    store.close();
+    const bodies = cluster.calls.filter((c) => c.path.includes("_delete_by_query") || (c.path.endsWith("/_search") && JSON.stringify(c.body).includes("track_total_hits"))).map((c) => JSON.stringify(c.body));
+    expect(bodies).toHaveLength(3);
+    for (const body of bodies) {
+      expect(body).not.toMatch(/"timestamp"|"ip"/);
+      expect(body).toMatch(/"@timestamp"|"source\.ip"/);
+    }
+  });
 });

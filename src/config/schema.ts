@@ -47,14 +47,25 @@ import type {
   TarpitOptions,
 } from "../actions/index.js";
 import { PRESET_NAMES } from "../policy/presets.js";
+import { DEFAULT_MAX_VERSIONS, MAX_APPROVERS, MAX_POLICY_VERSIONS } from "../policy/history.js";
+import { MAX_SHADOW_SECONDS } from "../policy/shadow.js";
 import { DEFAULT_MAX_EVENTS, MAX_IPS_PER_FINGERPRINT } from "../state.js";
 import type { PresetName } from "../policy/presets.js";
 import type { AlertFormat, WebhookConfig } from "../management/index.js";
 import { MANAGEMENT_SCOPES, parseExpiry, type ManagementKey, type ManagementScope } from "../management/keys.js";
 import type { SyslogMessageFormat } from "../notify/syslog.js";
 import { parseFileKey } from "../stores/cipher.js";
-import { MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
+import { MAX_PREVIOUS_PSEUDONYM_KEYS, MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
+import { TRIAGE_LIMITS } from "../triage/types.js";
 import { MAX_SENSOR_ID_CHARS, sensorNameProblem, sensorTagsProblem } from "../sensor.js";
+import { parseJira, parseOpsgenie, parsePagerDuty, parseServiceNow } from "./paging.js";
+import type { JiraConfig, OpsgenieConfig, PagerDutyConfig, ServiceNowConfig } from "./paging.js";
+import { tenantListProblem, tenantNameProblem } from "../tenancy.js";
+import { applyConfigDeprecations, type ConfigDeprecation } from "./deprecations.js";
+import { isIndirectSecret } from "../secrets/refs.js";
+import { defaultSecretsConfig, type SecretsConfig } from "../secrets/types.js";
+import { MAX_HONEYTOKENS } from "../honeytokens/registry.js";
+import { MAX_REPUTATION_CACHE, MAX_REPUTATION_SCORE_BUMP } from "../reputation/index.js";
 
 /**
  * The shape of a hackerpot TOML file, after parsing, validation, and defaulting.
@@ -188,8 +199,34 @@ export interface PolicyConfig {
   rules: PolicyRuleConfig[];
 }
 
+/**
+ * `[policy.change]` and `[policy.history]`: how the policy may be changed while the process
+ * runs, and where every version is kept. Kept apart from {@link PolicyConfig}, which is the
+ * policy itself: a reload compares that one to decide whether the policy changed, and turning
+ * approval on is not a change to any rule.
+ */
+export interface PolicyChangeConfig {
+  /** Every apply from the dashboard or the API becomes a proposal another person must approve. */
+  requireApproval: boolean;
+  /** Approvals, from people other than the proposer, before a proposal goes live. */
+  approversMin: number;
+  /** Seconds a proposal waits for approval before it expires. */
+  proposalTtlSeconds: number;
+  /** Seconds a proposal runs in shadow beside the live policy. 0 runs none. */
+  shadowSeconds: number;
+  /** Fraction of hits the shadow comparison reads, in (0, 1]. */
+  shadowSampleRate: number;
+  history: {
+    /** `memory` (default, forgotten on restart), `file` (JSONL at `path`) or `redis` (shared, on `[store.redis]`). */
+    store: "memory" | "file" | "redis";
+    path: string;
+    maxVersions: number;
+  };
+}
+
 export interface FileStoreConfig {
   enabled: boolean;
+  /** May hold `{tenant}`, replaced with `[sensor] tenant`, so each tenant's sensors write their own file. */
   path: string;
   loadOnStart: boolean;
   /** Roll the live file into an archive at this size, in bytes. 0 disables rotation. */
@@ -237,6 +274,8 @@ export interface RedisStoreConfig {
   commandTimeoutMs: number;
   /** Seconds a hit-log entry and an idle score key are kept. 0 keeps by count alone. */
   retentionSeconds: number;
+  /** Put this sensor's keys under `<key_prefix><tenant>:`, so each tenant's data has a prefix of its own. */
+  tenantNamespacing: boolean;
 }
 
 export interface ElasticStoreConfig {
@@ -281,6 +320,69 @@ export interface PrivacyConfig {
   keepPrefixV4: number;
   /** Leading IPv6 bits kept in clear in front of the token. 0 keeps none. */
   keepPrefixV6: number;
+  /**
+   * Keys used before `key`, newest first. Lookups (scores, exports, erasures, queries by
+   * address) also try the tokens these give, so history written before a rotation stays
+   * reachable while `hackerpot privacy rekey` moves it; nothing new is written under them.
+   */
+  previousKeys: string[];
+}
+
+/** `[honeytokens]`: the registry of planted tokens. See `HoneytokenRegistry`. */
+export interface HoneytokenRegistryConfig {
+  enabled: boolean;
+  /** `file` (one process) or `redis` (shared by replicas; needs `[store.redis]`). */
+  backend: "file" | "redis";
+  /** The registry file, for the file backend. A secret: it holds the token material. */
+  path: string;
+  /** Path prefix URL and document tokens are served under. */
+  urlPrefix: string;
+  /** This honeypot's public base URL, for URL and document tokens. */
+  publicUrl: string;
+  /** A DNS zone the operator owns, for hostname tokens. */
+  dnsZone: string;
+  /** The host database tokens name. */
+  databaseHost: string;
+  /** Most tokens held. At most `MAX_HONEYTOKENS`. */
+  maxTokens: number;
+  /** Points a registered token's use adds. */
+  score: number;
+  /** How often the registry is re-read for tokens another process added. 0 never. */
+  refreshSeconds: number;
+}
+
+/** `[reputation.abuseipdb]`. */
+export interface AbuseIpdbConfig {
+  enabled: boolean;
+  apiKey: string;
+  maxAgeDays: number;
+  maliciousAt: number;
+  suspiciousAt: number;
+  requestsPerMinute: number;
+  dailyQuota: number;
+}
+
+/** `[reputation.greynoise]`. */
+export interface GreyNoiseConfig {
+  enabled: boolean;
+  apiKey: string;
+  edition: "community" | "enterprise";
+  requestsPerMinute: number;
+  dailyQuota: number;
+}
+
+/** `[reputation]`: third-party lookups, off the request path. See `ReputationService`. */
+export interface ReputationConfig {
+  enabled: boolean;
+  /** Points a malicious verdict adds. At most `MAX_REPUTATION_SCORE_BUMP`. */
+  scoreBump: number;
+  cacheSize: number;
+  ttlSeconds: number;
+  negativeTtlSeconds: number;
+  timeoutMs: number;
+  maxPending: number;
+  abuseipdb: AbuseIpdbConfig;
+  greynoise: GreyNoiseConfig;
 }
 
 export interface StoreConfig {
@@ -583,7 +685,7 @@ export interface SplunkConfig extends SiemSinkCommonConfig {
   url: string;
   /** HEC token. `SPLUNK_HEC_TOKEN` overrides it. */
   token: string;
-  /** Empty leaves it to the token's default index. */
+  /** Empty leaves it to the token's default index. May hold `{tenant}`, filled per incident. */
   index: string;
   source: string;
   sourcetype: string;
@@ -627,6 +729,12 @@ export interface OtelConfig {
   logs: boolean;
   /** The Prometheus metrics as OTLP metrics. */
   metrics: boolean;
+  /** Spans for the request path, protocol sessions, sink deliveries and management requests. */
+  traces: boolean;
+  /** Share of ordinary traces kept, in [0, 1]. Proof incidents and failures are always kept. */
+  traceSampleRatio: number;
+  /** Addresses or ranges whose incoming `traceparent` honeypot traffic may continue. */
+  trustTraceparentFrom: string[];
   intervalMs: number;
   /** Resource attributes beyond `service.name` / `service.version`. */
   resourceAttributes: Record<string, string>;
@@ -662,6 +770,24 @@ export interface ManagementApiConfig {
   clientCertAuthOnly: boolean;
   /** `[[management.keys]]`: named keys with scopes and an optional expiry. */
   keys: ManagementKey[];
+}
+
+/** `[triage]`: incident triage and suppressions. See `src/triage/service.ts`. */
+export interface TriageConfig {
+  enabled: boolean;
+  /** Where records and suppressions are kept. `redis` shares them across replicas and dashboards. */
+  store: "memory" | "file" | "redis";
+  /** For `store = "file"`: the JSON Lines file. Sealed like the hit log when `[store.file] encrypt` is on. */
+  path: string;
+  maxRecords: number;
+  maxComments: number;
+  maxCommentChars: number;
+  maxSuppressions: number;
+  maxSuppressionDays: number;
+  /** Seconds; drop records not updated for this long. 0 keeps them until `max_records`. */
+  retentionSeconds: number;
+  /** How often the suppression list is re-read from the store, in seconds. */
+  refreshSeconds: number;
 }
 
 /** `[oplog]`: the operator log. See `src/oplog.ts`. */
@@ -734,6 +860,8 @@ export interface DashboardServiceConfig {
   auth: { kind: "basic"; username: string; password: string } | { kind: "token"; token: string } | { kind: "none" } | { kind: "default" } | { kind: "oidc" } | { kind: "forward_auth" };
   /** The role of the one Basic or token account. Default `admin`: every granted control, as before roles. */
   role: "viewer" | "analyst" | "admin";
+  /** The tenants the one Basic or token account may read. Empty: every tenant. */
+  tenants: string[];
   /** `[dashboard.oidc]`: single sign-on, used when `auth = "oidc"`. */
   oidc: DashboardOidcConfig;
   /** `[dashboard.forward_auth]`: identity from a trusted reverse proxy, used when `auth = "forward_auth"`. */
@@ -744,9 +872,14 @@ export interface DashboardServiceConfig {
   redactCredentials: boolean;
   maskIp: boolean;
   /** Section names switched off on the server. */
-  hide: Array<"overview" | "incidents" | "statistics" | "sessions" | "actors" | "intel" | "fleet">;
+  hide: Array<"overview" | "incidents" | "statistics" | "sessions" | "actors" | "intel" | "fleet" | "honeytokens">;
   /** What viewers may do, beyond reading. Each is off unless granted. See `DashboardControls`. */
-  controls: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean };
+  controls: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean; triage: boolean; suppress: boolean; retireHoneytokens: boolean };
+  /**
+   * Where operators reach this dashboard, e.g. `https://hackerpot.example.com`. Paging and
+   * ticketing sinks link each alert to the incident there. Empty: no link.
+   */
+  publicUrl: string;
   /** For `hackerpot dashboard`: the management API to read, and its key. */
   managementUrl: string;
   managementApiKey: string;
@@ -785,6 +918,8 @@ export interface DashboardOidcConfig {
   roleClaim: string;
   roles: DashboardRolesConfig;
   defaultRole: "none" | "viewer" | "analyst" | "admin";
+  /** Tenant id (or `*` for every tenant) → the groups that may read it. Empty: nobody is tenant-bound. */
+  tenants: Record<string, string[]>;
   allowedDomains: string[];
   requiredClaims: Record<string, string>;
   postLogoutRedirectUri: string;
@@ -803,6 +938,8 @@ export interface DashboardForwardAuthConfig {
   groupsSeparator: string;
   roles: DashboardRolesConfig;
   defaultRole: "none" | "viewer" | "analyst" | "admin";
+  /** Tenant id (or `*` for every tenant) → the groups that may read it. Empty: nobody is tenant-bound. */
+  tenants: Record<string, string[]>;
 }
 
 /** `[sensor]`: who this process is when several feed one dashboard. See `SensorStamp`. */
@@ -812,6 +949,17 @@ export interface SensorConfig {
   /** Empty means no site. */
   site: string;
   tags: string[];
+  /** The customer this sensor belongs to. Empty means none: the deployment is not multi-tenant. */
+  tenant: string;
+}
+
+/** `[tenants.<id>]`: the settings one tenant may have of its own. See docs/operations/multi-tenancy.md. */
+export interface TenantSettingsConfig {
+  /**
+   * Seconds this tenant's incidents are kept, replacing every store's `retention` on a sensor
+   * whose `[sensor] tenant` is this one. 0 keeps the store's own setting.
+   */
+  retentionSeconds: number;
 }
 
 /** One `[[dashboard.sources]]` entry: a sensor's management API for `hackerpot dashboard` to read. */
@@ -820,6 +968,8 @@ export interface DashboardSourceConfig {
   name: string;
   managementUrl: string;
   apiKey: string;
+  /** The tenants this source's sensors belong to. Empty: not said, so it is asked to filter for tenant-bound viewers. */
+  tenants: string[];
 }
 
 export interface HackerpotConfig {
@@ -831,6 +981,8 @@ export interface HackerpotConfig {
   logging: LoggingConfig;
   engine: EngineConfig;
   policy: PolicyConfig;
+  /** How the policy may change at runtime, and where its versions are kept. */
+  policyChange: PolicyChangeConfig;
   /** Names for known sources. A label never exempts anybody — see `[[actors]]`. */
   actors: ActorLabelConfig[];
   /** The marker handed to whoever probes, for correlating a client across addresses. */
@@ -866,6 +1018,14 @@ export interface HackerpotConfig {
   kafka: KafkaConfig;
   /** Export incidents and metrics over OTLP/HTTP JSON. */
   otel: OtelConfig;
+  /** Page through PagerDuty's Events API v2. */
+  pagerduty: PagerDutyConfig;
+  /** Raise Opsgenie alerts. */
+  opsgenie: OpsgenieConfig;
+  /** Open ServiceNow incidents. */
+  servicenow: ServiceNowConfig;
+  /** Open Jira issues, Cloud or Data Center. */
+  jira: JiraConfig;
   management: ManagementApiConfig;
   /** A listener that serves only `/metrics`: no captured data, no API key. */
   metrics: MetricsListenerConfig;
@@ -873,6 +1033,29 @@ export interface HackerpotConfig {
   dashboard: DashboardServiceConfig;
   /** The operator log: who changed what, hash-chained. */
   oplog: OperatorLogConfig;
+  /** The registry of planted honeytokens. */
+  honeytokens: HoneytokenRegistryConfig;
+  /** AbuseIPDB and GreyNoise lookups, attached to incidents as context. */
+  reputation: ReputationConfig;
+  /** Where secret references are resolved from, and how often they are read again. */
+  secrets: SecretsConfig;
+  /** Incident triage: status, owner, comments, and suppressions. Off by default. */
+  triage: TriageConfig;
+  /** `[tenants.<id>]`: per-tenant settings, by tenant id. Empty for a deployment without tenants. */
+  tenants: Record<string, TenantSettingsConfig>;
+  /** Process-wide cryptographic posture. */
+  security: SecurityConfig;
+  /** Deprecated keys the file used, already rewritten to their replacements. Logged at startup. */
+  deprecations: ConfigDeprecation[];
+}
+
+/** `[security]`. */
+export interface SecurityConfig {
+  /**
+   * Use only FIPS 140-3 approved algorithms, and refuse to start unless Node's OpenSSL runs a
+   * FIPS provider. See docs/operations/fips.md.
+   */
+  fips: boolean;
 }
 
 /** Assigns only when a value was actually supplied, so optional fields stay absent. */
@@ -939,7 +1122,7 @@ function parseDecoyPaths(section: Section): DecoyPathConfig {
   if (seed !== undefined) {
     // Short enough to guess means the planted values can be computed by anybody who reads the
     // source, and then they prove nothing when they come back.
-    if (seed.length < 16) section.fail("seed", "must be at least 16 characters from a random source (for example `openssl rand -hex 16`)");
+    if (seed.length < 16 && !isIndirectSecret(seed)) section.fail("seed", "must be at least 16 characters from a random source (for example `openssl rand -hex 16`)");
     config.seed = seed;
   }
   const known = new Set(defaultDecoyPaths.map((decoy) => decoy.id));
@@ -1626,7 +1809,7 @@ function parseSplunk(section: Section): SplunkConfig {
   };
   if (config.enabled) {
     if (config.url === "") section.fail("url", "is required when the Splunk sink is enabled");
-    if (!/^https?:\/\//i.test(config.url)) section.fail("url", `must be an http(s) URL, got "${config.url}"`);
+    if (!/^https?:\/\//i.test(config.url) && !isIndirectSecret(config.url)) section.fail("url", `must be an http(s) URL, got "${config.url}"`);
   }
   // The token is checked after the environment is applied (SPLUNK_HEC_TOKEN), in env.ts.
   section.done();
@@ -1680,6 +1863,9 @@ function parseOtel(section: Section): OtelConfig {
     headers: section.stringTable("headers") ?? {},
     logs: section.boolean("logs", true),
     metrics: section.boolean("metrics", true),
+    traces: section.boolean("traces", false),
+    traceSampleRatio: section.number("trace_sample_ratio", 0.05),
+    trustTraceparentFrom: section.ipList("trust_traceparent_from", []),
     intervalMs: section.integer("interval_ms", 60_000),
     resourceAttributes: section.stringTable("resource_attributes") ?? {},
     minScore: section.integer("min_score", 0),
@@ -1692,7 +1878,8 @@ function parseOtel(section: Section): OtelConfig {
     ca: section.string("ca", ""),
   };
   if (config.endpoint !== "" && !/^https?:\/\//i.test(config.endpoint)) section.fail("endpoint", `must be an http(s) URL, got "${config.endpoint}"`);
-  if (config.enabled && !config.logs && !config.metrics) section.fail(undefined, "enables neither logs nor metrics, so it would export nothing");
+  if (config.enabled && !config.logs && !config.metrics && !config.traces) section.fail(undefined, "enables neither logs, metrics nor traces, so it would export nothing");
+  if (!(config.traceSampleRatio >= 0 && config.traceSampleRatio <= 1)) section.fail("trace_sample_ratio", `must be between 0 and 1, got ${config.traceSampleRatio}`);
   if (config.intervalMs < 1000) section.fail("interval_ms", `must be at least 1000, got ${config.intervalMs}`);
   if (config.batchSize < 1) section.fail("batch_size", "must be at least 1");
   if (config.flushMs < 1) section.fail("flush_ms", "must be at least 1");
@@ -1706,7 +1893,8 @@ function parseOtel(section: Section): OtelConfig {
 function parseWebhook(section: Section): WebhookConfig {
   const url = section.string("url");
   if (url === undefined) section.fail("url", "is required");
-  if (!/^https?:\/\//i.test(url)) section.fail("url", `must be an http(s) URL, got "${url}"`);
+  // A chat webhook's URL is itself the credential, so it may be a secret reference, checked once resolved.
+  if (!/^https?:\/\//i.test(url) && !isIndirectSecret(url)) section.fail("url", `must be an http(s) URL, got "${url}"`);
 
   const webhook: WebhookConfig = { url };
   const format = section.enum("format", ["hackerpot", "slack", "discord"] as const satisfies readonly AlertFormat[], "hackerpot");
@@ -1721,6 +1909,16 @@ function parseWebhook(section: Section): WebhookConfig {
   put(webhook, "maskIp", section.boolean("mask_ip"));
   put(webhook, "anomalies", section.boolean("anomalies"));
   put(webhook, "oplog", section.boolean("oplog"));
+  const tenants = section.stringArray("tenants");
+  if (tenants !== undefined) {
+    if (tenants.length === 0) section.fail("tenants", "is empty, so this webhook would receive nothing; leave it out to receive every tenant's incidents");
+    const problem = tenantListProblem(tenants);
+    if (problem !== undefined) section.fail("tenants", problem);
+    webhook.tenants = tenants;
+    // Both describe the whole process, so a tenant's channel never receives them.
+    if (webhook.oplog === true) section.fail("oplog", "is true but tenants limits this webhook to tenants' incidents, and operator log entries belong to no tenant; remove one of them");
+    if (webhook.anomalies === true) section.fail("anomalies", "is true but tenants limits this webhook to tenants' incidents, and traffic anomalies belong to no tenant; remove one of them");
+  }
 
   // Throttling needs both halves; setting one alone silently does nothing, which
   // is the failure an operator would only discover when a flood pages them 400 times.
@@ -1759,20 +1957,29 @@ function parseManagementKey(section: Section): ManagementKey {
   const name = section.string("name", "");
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) section.fail("name", `"${name}" must be 1–64 letters, digits, ".", "_" or "-", starting with a letter or digit`);
   const key = section.string("key", "");
-  const keySha256 = section.string("key_sha256", "").toLowerCase();
+  const writtenSha256 = section.string("key_sha256", "");
+  // A reference is case-sensitive (an environment variable's name); its value is checked once resolved.
+  const keySha256 = isIndirectSecret(writtenSha256) ? writtenSha256 : writtenSha256.toLowerCase();
   if (key !== "" && keySha256 !== "") section.fail(undefined, "sets both key and key_sha256; give one");
-  if (keySha256 !== "" && !/^[0-9a-f]{64}$/.test(keySha256)) section.fail("key_sha256", "must be a SHA-256 digest written as 64 hex digits");
+  if (keySha256 !== "" && !isIndirectSecret(keySha256) && !/^[0-9a-f]{64}$/.test(keySha256)) section.fail("key_sha256", "must be a SHA-256 digest written as 64 hex digits");
   const scopes = section.stringArray("scopes", []);
   if (scopes.length === 0) section.fail("scopes", `is required: a key with no scope can read nothing. Use ${MANAGEMENT_SCOPES.join(", ")}`);
   const unknown = scopes.filter((scope) => !(MANAGEMENT_SCOPES as readonly string[]).includes(scope));
   if (unknown.length > 0) section.fail("scopes", `${unknown.join(", ")} is not a scope; use ${MANAGEMENT_SCOPES.join(", ")}`);
   const expires = section.string("expires", "");
   if (expires !== "" && parseExpiry(expires) === undefined) section.fail("expires", `"${expires}" is not an ISO-8601 date`);
+  const tenants = section.stringArray("tenants");
+  if (tenants !== undefined) {
+    if (tenants.length === 0) section.fail("tenants", "is empty, so the key would read nothing; leave it out for a key that reads every tenant");
+    const problem = tenantListProblem(tenants);
+    if (problem !== undefined) section.fail("tenants", problem);
+  }
   section.done();
   const parsed: ManagementKey = { name, scopes: [...new Set(scopes)] as ManagementScope[] };
   if (key !== "") parsed.key = key;
   if (keySha256 !== "") parsed.keySha256 = keySha256;
   if (expires !== "") parsed.expires = expires;
+  if (tenants !== undefined) parsed.tenants = tenants;
   return parsed;
 }
 
@@ -1916,7 +2123,9 @@ function parsePolicyRule(rule: Section, index: number): PolicyRuleConfig {
 }
 
 export function parseConfig(raw: Record<string, unknown>, source: string): HackerpotConfig {
-  const root = new Section(source, "", raw);
+  // Deprecated keys become their replacements before anything reads the file (deprecations.ts).
+  const { raw: current, deprecations } = applyConfigDeprecations(raw, source);
+  const root = new Section(source, "", current);
 
   const server = root.section("server");
   const serverConfig: ServerConfig = {
@@ -2011,6 +2220,30 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   if (policyConfig.tarpitThreshold > policyConfig.blockThreshold) {
     policy.fail("tarpit_threshold", `(${policyConfig.tarpitThreshold}) must not exceed block_threshold (${policyConfig.blockThreshold}); nothing would ever be tarpitted`);
   }
+  const changeSection = policy.section("change");
+  const historySection = policy.section("history");
+  const policyChange: PolicyChangeConfig = {
+    requireApproval: changeSection.boolean("require_approval", false),
+    approversMin: changeSection.integer("approvers_min", 1),
+    proposalTtlSeconds: changeSection.duration("proposal_ttl", 86_400),
+    shadowSeconds: changeSection.duration("shadow", 0),
+    shadowSampleRate: changeSection.number("shadow_sample_rate", 1),
+    history: {
+      store: historySection.enum("store", ["memory", "file", "redis"] as const, "memory"),
+      path: historySection.string("path", ""),
+      maxVersions: historySection.integer("max_versions", DEFAULT_MAX_VERSIONS),
+    },
+  };
+  if (policyChange.approversMin < 1) changeSection.fail("approvers_min", "must be at least 1: a proposal nobody needs to approve is an apply");
+  if (policyChange.approversMin > MAX_APPROVERS) changeSection.fail("approvers_min", `must be at most ${MAX_APPROVERS}`);
+  if (policyChange.proposalTtlSeconds === 0) changeSection.fail("proposal_ttl", "must be greater than 0: a proposal that expires at once can never be approved");
+  if (policyChange.shadowSeconds > MAX_SHADOW_SECONDS) changeSection.fail("shadow", `must be at most ${MAX_SHADOW_SECONDS} seconds (a week)`);
+  if (!(policyChange.shadowSampleRate > 0 && policyChange.shadowSampleRate <= 1)) changeSection.fail("shadow_sample_rate", `must be greater than 0 and at most 1, got ${policyChange.shadowSampleRate}`);
+  if (policyChange.history.maxVersions < 1 || policyChange.history.maxVersions > MAX_POLICY_VERSIONS) historySection.fail("max_versions", `must be between 1 and ${MAX_POLICY_VERSIONS}`);
+  if (policyChange.history.store === "file" && policyChange.history.path === "") historySection.fail("path", 'is required when store = "file"');
+  if (policyChange.history.store !== "file" && policyChange.history.path !== "") historySection.fail("path", `is set but store is "${policyChange.history.store}", so it is never written; set store = "file" or remove it`);
+  changeSection.done();
+  historySection.done();
   policy.done();
 
   // Delivered by the notification hub, which exists with or without the management server:
@@ -2082,7 +2315,8 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   // which is applied after the file; `applyEnvOverrides` and `fileEncryption` refuse it.
   if (fileConfig.key !== "" && fileConfig.keyFile !== "") fileSection.fail("key_file", "is set together with key; set one of them");
   for (const [name, value] of [["key", fileConfig.key], ...fileConfig.oldKeys.map((key, index) => [`old_keys[${index}]`, key])] as Array<[string, string]>) {
-    if (value === "") continue;
+    // A reference is checked once it is resolved (see config/secrets.ts).
+    if (value === "" || isIndirectSecret(value)) continue;
     try {
       parseFileKey(value);
     } catch (err) {
@@ -2111,8 +2345,10 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     maxRetriesPerRequest: redisSection.integer("max_retries_per_request", 3),
     commandTimeoutMs: redisSection.integer("command_timeout_ms", 5_000),
     retentionSeconds: redisSection.duration("retention", 0),
+    tenantNamespacing: redisSection.boolean("tenant_namespacing", false),
   };
   if (redisConfig.enabled && redisConfig.url === "") redisSection.fail("url", "is required when the redis store is enabled");
+  if (policyChange.history.store === "redis" && !redisConfig.enabled) historySection.fail("store", 'is "redis", which shares the store\'s connection, but [store.redis] is not enabled');
   redisSection.done();
 
   const elasticSection = child(store, "elastic");
@@ -2308,11 +2544,24 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   const splunk = parseSplunk(root.section("splunk"));
   const kafka = parseKafka(root.section("kafka"));
   const otel = parseOtel(root.section("otel"));
+  const pagerduty = parsePagerDuty(root.section("pagerduty"));
+  const opsgenie = parseOpsgenie(root.section("opsgenie"));
+  const servicenow = parseServiceNow(root.section("servicenow"));
+  const jira = parseJira(root.section("jira"));
   const management = parseManagement(root.section("management"));
   const dashboard = parseDashboard(root.section("dashboard"));
   const metrics = parseMetrics(root.section("metrics"));
   const oplog = parseOperatorLog(root.section("oplog"));
+  const triage = parseTriage(root.section("triage"), redisConfig.enabled);
+  if ((dashboard.controls.triage || dashboard.controls.suppress) && !triage.enabled) {
+    throw new ConfigError(`${source}: [dashboard.controls] triage and suppress need [triage] enabled = true, or there is nowhere to keep what the page writes`);
+  }
   const sensor = parseSensor(root.section("sensor"));
+  const tenants = parseTenants(root.section("tenants"));
+  const security = parseSecurity(root.section("security"));
+  const secrets = parseSecrets(root.section("secrets"));
+  const honeytokens = parseHoneytokenRegistry(root.section("honeytokens"), redisConfig.enabled);
+  const reputation = parseReputation(root.section("reputation"));
 
   root.done();
 
@@ -2343,6 +2592,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     logging: loggingConfig,
     engine: engineConfig,
     policy: policyConfig,
+    policyChange,
     actors,
     markers,
     webhooks: topLevelWebhooks,
@@ -2364,11 +2614,247 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     splunk,
     kafka,
     otel,
+    pagerduty,
+    opsgenie,
+    servicenow,
+    jira,
     management,
     metrics,
     dashboard,
     oplog,
+    tenants,
+    security,
+    deprecations,
+    triage,
+    secrets,
+    honeytokens,
+    reputation,
   };
+}
+
+/** `[tenants.<id>]`: each id validated like `[sensor] tenant`, each table holding only what a tenant may set. */
+function parseTenants(section: Section): Record<string, TenantSettingsConfig> {
+  const out: Record<string, TenantSettingsConfig> = {};
+  for (const id of section.keys()) {
+    const problem = tenantNameProblem(id);
+    if (problem !== undefined) section.fail(id, `is not a usable tenant id: ${problem}`);
+    const entry = section.section(id);
+    out[id] = { retentionSeconds: entry.duration("retention", 0) };
+    entry.done();
+  }
+  section.done();
+  return out;
+}
+
+/**
+ * Settings that need `[sensor] tenant` and do nothing useful without one. Checked once the
+ * environment is applied (SENSOR_TENANT can supply the tenant), and again when the stores are
+ * built, so a sensor never writes "every tenant's" data under a prefix meant for one.
+ */
+export function tenantSettingsProblem(config: HackerpotConfig): string | undefined {
+  if (config.sensor.tenant !== "") return undefined;
+  if (config.store.redis.enabled && config.store.redis.tenantNamespacing) return "[store.redis] tenant_namespacing: needs [sensor] tenant (or SENSOR_TENANT); without one there is no tenant to put in the key prefix";
+  if (config.store.file.enabled && config.store.file.path.includes("{tenant}")) return "[store.file] path: holds {tenant} but [sensor] tenant (or SENSOR_TENANT) is not set";
+  return undefined;
+}
+
+/** `[security]`. Whether FIPS mode can actually be honoured is checked at startup, not here. */
+function parseSecurity(section: Section): SecurityConfig {
+  const config: SecurityConfig = { fips: section.boolean("fips", false) };
+  section.done();
+  return config;
+}
+
+/** `[triage]`. Every cap is checked against `TRIAGE_LIMITS`, so a value past one is refused rather than clamped. */
+function parseTriage(section: Section, redisConfigured: boolean): TriageConfig {
+  const config: TriageConfig = {
+    enabled: section.boolean("enabled", false),
+    store: section.enum("store", ["memory", "file", "redis"] as const, "memory"),
+    path: section.string("path", "data/triage.jsonl"),
+    maxRecords: section.integer("max_records", 10_000),
+    maxComments: section.integer("max_comments", 50),
+    maxCommentChars: section.integer("max_comment_chars", 2000),
+    maxSuppressions: section.integer("max_suppressions", 200),
+    maxSuppressionDays: section.integer("max_suppression_days", 90),
+    retentionSeconds: section.duration("retention", 0),
+    refreshSeconds: section.integer("refresh_seconds", 10),
+  };
+  const capped = (key: string, value: number, cap: number): void => {
+    if (value < 1 || value > cap) section.fail(key, `must be from 1 to ${cap}, got ${value}`);
+  };
+  capped("max_records", config.maxRecords, TRIAGE_LIMITS.maxRecords);
+  capped("max_comments", config.maxComments, TRIAGE_LIMITS.maxComments);
+  capped("max_comment_chars", config.maxCommentChars, TRIAGE_LIMITS.maxCommentChars);
+  capped("max_suppressions", config.maxSuppressions, TRIAGE_LIMITS.maxSuppressions);
+  capped("max_suppression_days", config.maxSuppressionDays, TRIAGE_LIMITS.maxSuppressionDays);
+  capped("refresh_seconds", config.refreshSeconds, 3600);
+  if (config.enabled && config.store === "file" && config.path === "") section.fail("path", 'is required when store = "file"');
+  // The triage store reuses the [store.redis] connection rather than opening a second one.
+  if (config.enabled && config.store === "redis" && !redisConfigured) section.fail("store", 'is "redis" but [store.redis] is not configured; set its url');
+  section.done();
+  return config;
+}
+
+/**
+ * `[secrets]`: the providers secret references are read from. Nothing here is used until a
+ * config value is written as a reference, so every default is inert.
+ */
+function parseSecrets(section: Section): SecretsConfig {
+  const d = defaultSecretsConfig();
+  const config: SecretsConfig = {
+    refreshSeconds: section.duration("refresh_seconds", d.refreshSeconds),
+    timeoutMs: section.integer("timeout_ms", d.timeoutMs),
+    vault: d.vault,
+    aws: d.aws,
+    gcp: d.gcp,
+    azure: d.azure,
+  };
+  // A refresh is a round of provider calls for every reference; once a minute is already more
+  // than any rotation schedule needs, and a typo of "6" for "600" should not become a hammer.
+  if (config.refreshSeconds !== 0 && config.refreshSeconds < 60) section.fail("refresh_seconds", `must be 0 (off) or at least 60, got ${config.refreshSeconds}`);
+  if (config.timeoutMs < 100 || config.timeoutMs > 60_000) section.fail("timeout_ms", `must be from 100 to 60000, got ${config.timeoutMs}`);
+  const endpoint = (s: Section, key: string, fallback: string): string => {
+    const value = s.string(key, fallback);
+    if (value !== "" && !/^https?:\/\/[^\s]+$/i.test(value)) s.fail(key, `must be an http(s) URL, got "${value}"`);
+    return value;
+  };
+
+  const vault = section.section("vault");
+  config.vault = {
+    address: endpoint(vault, "address", d.vault.address),
+    namespace: vault.string("namespace", d.vault.namespace),
+    caFile: vault.string("ca_file", d.vault.caFile),
+    auth: vault.enum("auth", ["token", "approle", "kubernetes"] as const, d.vault.auth),
+    token: vault.string("token", d.vault.token),
+    authMount: vault.string("auth_mount", d.vault.authMount),
+    roleId: vault.string("role_id", d.vault.roleId),
+    secretId: vault.string("secret_id", d.vault.secretId),
+    role: vault.string("role", d.vault.role),
+    jwtFile: vault.string("jwt_file", d.vault.jwtFile),
+  };
+  if (config.vault.authMount !== "" && !/^[A-Za-z0-9_./-]+$/.test(config.vault.authMount)) vault.fail("auth_mount", "must be a Vault mount path");
+  if (config.vault.auth === "approle" && (config.vault.roleId === "" || config.vault.secretId === "")) vault.fail(config.vault.roleId === "" ? "role_id" : "secret_id", 'is required with auth = "approle"');
+  if (config.vault.auth === "kubernetes" && config.vault.role === "") vault.fail("role", 'is required with auth = "kubernetes"');
+  for (const key of ["token", "secret_id"] as const) {
+    const value = key === "token" ? config.vault.token : config.vault.secretId;
+    if (/^(vault|aws-sm|gcp-sm|azure-kv):/.test(value)) vault.fail(key, "may be a literal, a file: or an env: reference; a provider's own credential cannot come from another provider");
+  }
+  vault.done();
+
+  const aws = section.section("aws");
+  config.aws = {
+    region: aws.string("region", d.aws.region),
+    endpoint: endpoint(aws, "endpoint", d.aws.endpoint),
+    stsEndpoint: endpoint(aws, "sts_endpoint", d.aws.stsEndpoint),
+    imdsEndpoint: endpoint(aws, "imds_endpoint", d.aws.imdsEndpoint),
+    credentials: aws.enum("credentials", ["auto", "env", "web-identity", "imds"] as const, d.aws.credentials),
+  };
+  if (config.aws.region !== "" && !/^[a-z]{2}(-[a-z]+)+-\d+$/.test(config.aws.region)) aws.fail("region", `"${config.aws.region}" is not an AWS region name such as eu-central-1`);
+  aws.done();
+
+  const gcp = section.section("gcp");
+  config.gcp = {
+    credentialsFile: gcp.string("credentials_file", d.gcp.credentialsFile),
+    endpoint: endpoint(gcp, "endpoint", d.gcp.endpoint),
+    metadataEndpoint: endpoint(gcp, "metadata_endpoint", d.gcp.metadataEndpoint),
+  };
+  gcp.done();
+
+  const azure = section.section("azure");
+  config.azure = {
+    auth: azure.enum("auth", ["managed-identity", "client-credentials", "workload-identity"] as const, d.azure.auth),
+    tenantId: azure.string("tenant_id", d.azure.tenantId),
+    clientId: azure.string("client_id", d.azure.clientId),
+    clientSecret: azure.string("client_secret", d.azure.clientSecret),
+    vaultSuffix: azure.string("vault_suffix", d.azure.vaultSuffix),
+    endpoint: azure.string("endpoint", d.azure.endpoint),
+    authority: endpoint(azure, "authority", d.azure.authority),
+    imdsEndpoint: endpoint(azure, "imds_endpoint", d.azure.imdsEndpoint),
+    federatedTokenFile: azure.string("federated_token_file", d.azure.federatedTokenFile),
+  };
+  if (!/^[a-z0-9.-]+$/i.test(config.azure.vaultSuffix)) azure.fail("vault_suffix", "must be a DNS suffix such as vault.azure.net");
+  if (config.azure.endpoint !== "" && (!/^https?:\/\//i.test(config.azure.endpoint) || !config.azure.endpoint.includes("{vault}"))) azure.fail("endpoint", 'must be an http(s) URL containing "{vault}", such as https://{vault}.privatelink.vaultcore.azure.net');
+  if (/^(vault|aws-sm|gcp-sm|azure-kv):/.test(config.azure.clientSecret)) azure.fail("client_secret", "may be a literal, a file: or an env: reference; a provider's own credential cannot come from another provider");
+  azure.done();
+
+  section.done();
+  return config;
+}
+
+/** `[honeytokens]`. */
+function parseHoneytokenRegistry(section: Section, redisConfigured: boolean): HoneytokenRegistryConfig {
+  const config: HoneytokenRegistryConfig = {
+    enabled: section.boolean("enabled", false),
+    backend: section.enum("backend", ["file", "redis"] as const, "file"),
+    path: section.string("path", "data/honeytokens.jsonl"),
+    urlPrefix: section.string("url_prefix", "/t/"),
+    publicUrl: section.string("public_url", ""),
+    dnsZone: section.string("dns_zone", ""),
+    databaseHost: section.string("database_host", ""),
+    maxTokens: section.integer("max_tokens", MAX_HONEYTOKENS),
+    score: section.integer("score", 15),
+    refreshSeconds: section.integer("refresh_seconds", 30),
+  };
+  if (config.backend === "file" && config.path.trim() === "") section.fail("path", "is required for the file backend");
+  if (config.enabled && config.backend === "redis" && !redisConfigured) section.fail("backend", 'is "redis" but no [store.redis] url is configured: the registry shares that connection');
+  // Matched against the normalised path, which always starts with "/"; without the trailing
+  // slash "/t" would also claim "/team" and "/terms".
+  if (!config.urlPrefix.startsWith("/") || !config.urlPrefix.endsWith("/") || config.urlPrefix === "/") section.fail("url_prefix", `must start and end with "/" and name a directory, like "/t/", got "${config.urlPrefix}"`);
+  if (config.publicUrl !== "" && !/^https?:\/\/[^/\s]+/i.test(config.publicUrl)) section.fail("public_url", `must be an http(s) URL, got "${config.publicUrl}"`);
+  if (config.dnsZone !== "" && !/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(config.dnsZone)) section.fail("dns_zone", `must be a DNS name you own, got "${config.dnsZone}"`);
+  if (config.maxTokens < 1 || config.maxTokens > MAX_HONEYTOKENS) section.fail("max_tokens", `must be from 1 to ${MAX_HONEYTOKENS}, got ${config.maxTokens}`);
+  section.done();
+  return config;
+}
+
+/** `[reputation]` and its provider sections. */
+function parseReputation(section: Section): ReputationConfig {
+  const abuse = section.section("abuseipdb");
+  const abuseipdb: AbuseIpdbConfig = {
+    enabled: abuse.boolean("enabled", false),
+    apiKey: abuse.string("api_key", ""),
+    maxAgeDays: abuse.integer("max_age_days", 90),
+    maliciousAt: abuse.integer("malicious_at", 75),
+    suspiciousAt: abuse.integer("suspicious_at", 25),
+    requestsPerMinute: abuse.integer("requests_per_minute", 30),
+    dailyQuota: abuse.integer("daily_quota", 1000),
+  };
+  if (abuseipdb.maxAgeDays < 1 || abuseipdb.maxAgeDays > 365) abuse.fail("max_age_days", `must be from 1 to 365 (AbuseIPDB's own limit), got ${abuseipdb.maxAgeDays}`);
+  if (abuseipdb.maliciousAt > 100 || abuseipdb.suspiciousAt > 100) abuse.fail(abuseipdb.maliciousAt > 100 ? "malicious_at" : "suspicious_at", "must be from 0 to 100: it is compared against a confidence percentage");
+  if (abuseipdb.suspiciousAt > abuseipdb.maliciousAt) abuse.fail("suspicious_at", `must not be above malicious_at (${abuseipdb.maliciousAt})`);
+  if (abuseipdb.requestsPerMinute < 1) abuse.fail("requests_per_minute", "must be at least 1");
+  abuse.done();
+
+  const grey = section.section("greynoise");
+  const greynoise: GreyNoiseConfig = {
+    enabled: grey.boolean("enabled", false),
+    apiKey: grey.string("api_key", ""),
+    edition: grey.enum("edition", ["community", "enterprise"] as const, "community"),
+    requestsPerMinute: grey.integer("requests_per_minute", 10),
+    dailyQuota: grey.integer("daily_quota", 50),
+  };
+  if (greynoise.requestsPerMinute < 1) grey.fail("requests_per_minute", "must be at least 1");
+  grey.done();
+
+  const config: ReputationConfig = {
+    enabled: section.boolean("enabled", false),
+    scoreBump: section.integer("score_bump", 0),
+    cacheSize: section.integer("cache_size", 10_000),
+    ttlSeconds: section.integer("ttl_seconds", 86_400),
+    negativeTtlSeconds: section.integer("negative_ttl_seconds", 21_600),
+    timeoutMs: section.integer("timeout_ms", 5000),
+    maxPending: section.integer("max_pending", 200),
+    abuseipdb,
+    greynoise,
+  };
+  // Past the cap the bump would be clipped while the file claimed more: refused instead.
+  if (config.scoreBump > MAX_REPUTATION_SCORE_BUMP) section.fail("score_bump", `must be from 0 to ${MAX_REPUTATION_SCORE_BUMP}: reputation is context, and may add only a few points; got ${config.scoreBump}`);
+  if (config.cacheSize < 1 || config.cacheSize > MAX_REPUTATION_CACHE) section.fail("cache_size", `must be from 1 to ${MAX_REPUTATION_CACHE}, got ${config.cacheSize}`);
+  if (config.ttlSeconds < 1) section.fail("ttl_seconds", "must be at least 1");
+  if (config.negativeTtlSeconds < 1) section.fail("negative_ttl_seconds", "must be at least 1");
+  if (config.timeoutMs < 100 || config.timeoutMs > 60_000) section.fail("timeout_ms", `must be from 100 to 60000, got ${config.timeoutMs}`);
+  section.done();
+  return config;
 }
 
 function parseOperatorLog(section: Section): OperatorLogConfig {
@@ -2416,6 +2902,7 @@ function parsePrivacy(section: Section): PrivacyConfig {
     scope: [],
     keepPrefixV4: section.integer("keep_prefix_v4", 0),
     keepPrefixV6: section.integer("keep_prefix_v6", 0),
+    previousKeys: section.stringArray("previous_keys", []),
   };
   const scope = section.stringArray("scope", ["stores"]);
   for (const entry of scope) {
@@ -2428,7 +2915,12 @@ function parsePrivacy(section: Section): PrivacyConfig {
   if (config.keepPrefixV4 > 32) section.fail("keep_prefix_v4", `must be from 0 to 32, got ${config.keepPrefixV4}`);
   if (config.keepPrefixV6 > 128) section.fail("keep_prefix_v6", `must be from 0 to 128, got ${config.keepPrefixV6}`);
   // A missing key is refused after the environment is applied (PRIVACY_KEY), not here.
-  if (config.key !== "" && config.key.length < MIN_PSEUDONYM_KEY_LENGTH) section.fail("key", `must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+  if (config.key !== "" && !isIndirectSecret(config.key) && config.key.length < MIN_PSEUDONYM_KEY_LENGTH) section.fail("key", `must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+  if (config.previousKeys.length > MAX_PREVIOUS_PSEUDONYM_KEYS) section.fail("previous_keys", `lists ${config.previousKeys.length} keys; at most ${MAX_PREVIOUS_PSEUDONYM_KEYS} are looked up, each costing a read per score lookup until the rekey is done`);
+  config.previousKeys.forEach((previous, index) => {
+    if (!isIndirectSecret(previous) && previous.length < MIN_PSEUDONYM_KEY_LENGTH) section.fail(`previous_keys[${index}]`, `must be at least ${MIN_PSEUDONYM_KEY_LENGTH} characters from a random source`);
+  });
+  if (config.key !== "" && config.previousKeys.includes(config.key)) section.fail("previous_keys", "lists the current key; a previous key is one used before key, never key itself");
   section.done();
   return config;
 }
@@ -2454,12 +2946,15 @@ function parseDashboardControls(dashboard: Section): DashboardServiceConfig["con
     testRequest: section.boolean("test_request", false),
     previewPolicy: section.boolean("preview_policy", false),
     editPolicy: section.boolean("edit_policy", false),
+    triage: section.boolean("triage", false),
+    suppress: section.boolean("suppress", false),
+    retireHoneytokens: section.boolean("retire_honeytokens", false),
   };
   section.done();
   return controls;
 }
 
-const DASHBOARD_SECTIONS = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet"] as const;
+const DASHBOARD_SECTIONS = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet", "honeytokens"] as const;
 const DASHBOARD_ROLES = ["viewer", "analyst", "admin"] as const;
 const DASHBOARD_DEFAULT_ROLES = ["none", "viewer", "analyst", "admin"] as const;
 
@@ -2469,6 +2964,27 @@ function parseDashboardRoles(parent: Section): DashboardRolesConfig {
   const roles = { admin: section.stringArray("admin", []), analyst: section.stringArray("analyst", []), viewer: section.stringArray("viewer", []) };
   section.done();
   return roles;
+}
+
+/**
+ * `[<mode>.tenants]`: tenant id → provider groups. `*` is the provider's own staff, who read
+ * every tenant. Each id is validated like `[sensor] tenant`, so a typo is an error here rather
+ * than a group that maps people to a tenant no sensor stamps.
+ */
+function parseDashboardTenants(parent: Section): Record<string, string[]> {
+  const section = parent.section("tenants");
+  const out: Record<string, string[]> = {};
+  for (const id of section.keys()) {
+    if (id !== "*") {
+      const problem = tenantNameProblem(id);
+      if (problem !== undefined) section.fail(id, `is not a usable tenant id: ${problem}`);
+    }
+    const groups = section.stringArray(id, []);
+    if (groups.length === 0) section.fail(id, "lists no group, so nobody would be mapped to it");
+    out[id] = groups;
+  }
+  section.done();
+  return out;
 }
 
 /** `[dashboard.oidc]`: read whatever `auth` says, so a typo in it is caught either way. */
@@ -2485,6 +3001,7 @@ function parseDashboardOidc(dashboard: Section): DashboardOidcConfig {
     roleClaim: section.string("role_claim", ""),
     roles: parseDashboardRoles(section),
     defaultRole: section.enum("default_role", DASHBOARD_DEFAULT_ROLES, "none"),
+    tenants: parseDashboardTenants(section),
     allowedDomains: section.stringArray("allowed_domains", []),
     requiredClaims: section.stringTable("required_claims") ?? {},
     postLogoutRedirectUri: section.string("post_logout_redirect_uri", ""),
@@ -2513,6 +3030,7 @@ function parseDashboardForwardAuth(dashboard: Section): DashboardForwardAuthConf
     groupsSeparator: section.string("groups_separator", "|"),
     roles: parseDashboardRoles(section),
     defaultRole: section.enum("default_role", DASHBOARD_DEFAULT_ROLES, "none"),
+    tenants: parseDashboardTenants(section),
   };
   section.done();
   return config;
@@ -2535,6 +3053,7 @@ export function dashboardOidcOptions(config: DashboardOidcConfig): DashboardOidc
     ...(config.roleClaim !== "" ? { roleClaim: config.roleClaim } : {}),
     roles: config.roles,
     defaultRole: config.defaultRole,
+    ...(Object.keys(config.tenants).length > 0 ? { tenants: config.tenants } : {}),
     allowedDomains: config.allowedDomains,
     requiredClaims: config.requiredClaims,
     ...(config.postLogoutRedirectUri !== "" ? { postLogoutRedirectUri: config.postLogoutRedirectUri } : {}),
@@ -2555,6 +3074,7 @@ export function dashboardForwardAuthOptions(config: DashboardForwardAuthConfig):
     groupsSeparator: config.groupsSeparator,
     roles: config.roles,
     defaultRole: config.defaultRole,
+    ...(Object.keys(config.tenants).length > 0 ? { tenants: config.tenants } : {}),
   };
 }
 
@@ -2568,6 +3088,12 @@ function checkDashboardAccess(section: Section, config: DashboardServiceConfig):
   if (kind !== "oidc" && config.oidc.issuer !== "") section.fail("oidc", 'is configured but auth is not "oidc", so nobody would sign in through it; set auth = "oidc" or remove the section');
   if (kind !== "forward_auth" && config.forwardAuth.trustedProxies.length > 0) section.fail("forward_auth", 'is configured but auth is not "forward_auth", so its headers would be ignored; set auth = "forward_auth" or remove the section');
   if (section.has("role") && kind !== "basic" && kind !== "token") section.fail("role", "applies to the username/password or token account only; single sign-on and forward auth take roles from [roles]");
+  if (section.has("tenants")) {
+    if (kind !== "basic" && kind !== "token") section.fail("tenants", "applies to the username/password or token account only; single sign-on and forward auth map groups to tenants in their own [tenants] table");
+    if (config.tenants.length === 0) section.fail("tenants", "is empty, so the account would read nothing; leave it out for an account that reads every tenant");
+    const problem = tenantListProblem(config.tenants);
+    if (problem !== undefined) section.fail("tenants", problem);
+  }
   if (kind === "oidc") {
     for (const [key, value] of [["issuer", config.oidc.issuer], ["client_id", config.oidc.clientId], ["redirect_uri", config.oidc.redirectUri]] as const) {
       if (value === "") section.fail(`oidc.${key}`, 'is required with auth = "oidc"');
@@ -2596,7 +3122,7 @@ function parseDashboard(section: Section): DashboardServiceConfig {
   else if (authMode === "oidc") auth = { kind: "oidc" };
   else if (authMode === "forward_auth") auth = { kind: "forward_auth" };
   else if (authMode === "token" || (authMode === "default" && token !== "")) {
-    if (token.length < 16) section.fail("token", "must be at least 16 characters from a random source");
+    if (token.length < 16 && !isIndirectSecret(token)) section.fail("token", "must be at least 16 characters from a random source");
     auth = { kind: "token", token };
   } else if (authMode === "basic" || (authMode === "default" && (username !== "" || password !== ""))) {
     if (username === "" || password === "") section.fail(username === "" ? "username" : "password", "is required for basic auth");
@@ -2623,17 +3149,20 @@ function parseDashboard(section: Section): DashboardServiceConfig {
     hide: hide as DashboardServiceConfig["hide"],
     controls: parseDashboardControls(section),
     managementUrl: section.string("management_url", ""),
+    publicUrl: section.string("public_url", ""),
     managementApiKey: section.string("management_api_key", ""),
     managementCa: section.string("management_ca", ""),
     managementCert: section.string("management_cert", ""),
     managementKey: section.string("management_key", ""),
     role: section.enum("role", DASHBOARD_ROLES, "admin"),
+    tenants: section.stringArray("tenants", []),
     oidc: parseDashboardOidc(section),
     forwardAuth: parseDashboardForwardAuth(section),
     sources: parseDashboardSources(section),
     sourceTimeoutMs: section.integer("source_timeout_ms", 5000),
     maxConcurrentSources: section.integer("max_concurrent_sources", 4),
   };
+  if (config.publicUrl !== "" && !/^https?:\/\//i.test(config.publicUrl)) section.fail("public_url", `must be an http(s) URL, got "${config.publicUrl}"`);
   if ((config.managementCert === "") !== (config.managementKey === "")) {
     section.fail(config.managementCert === "" ? "management_cert" : "management_key", "needs its pair: a client certificate is presented with its key, and either alone is unusable");
   }
@@ -2655,6 +3184,12 @@ function parseDashboard(section: Section): DashboardServiceConfig {
   // Checked here as well as by the dashboard, so the file names the key at fault.
   if (config.controls.editPolicy && config.auth.kind === "none") {
     section.fail("controls", 'edit_policy needs authentication: it replaces the policy the honeypot runs, so it cannot be granted with auth = "none"');
+  }
+  if (config.controls.suppress && config.auth.kind === "none") {
+    section.fail("controls", 'suppress needs authentication: a suppression stops incidents alerting, so it cannot be granted with auth = "none"');
+  }
+  if (config.controls.retireHoneytokens && config.auth.kind === "none") {
+    section.fail("controls", 'retire_honeytokens needs authentication: it stops the honeypot watching a planted token, so it cannot be granted with auth = "none"');
   }
   if (config.auth.kind === "basic" && config.refusal !== "unauthorized") section.fail("refusal", "must be \"unauthorized\" with basic auth, or no browser could ever prompt for the password");
   section.done();
@@ -2686,7 +3221,10 @@ function parseDashboardSources(dashboard: Section): DashboardSourceConfig[] {
     const managementUrl = section.string("management_url");
     if (managementUrl === undefined) section.fail("management_url", "is required");
     if (!/^https?:\/\//i.test(managementUrl)) section.fail("management_url", `must be an http(s) URL, got "${managementUrl}"`);
-    const source: DashboardSourceConfig = { name, managementUrl, apiKey: section.string("api_key", "") };
+    const tenants = section.stringArray("tenants", []);
+    const problem = tenantListProblem(tenants);
+    if (problem !== undefined) section.fail("tenants", problem);
+    const source: DashboardSourceConfig = { name, managementUrl, apiKey: section.string("api_key", ""), tenants };
     section.done();
     return source;
   });
@@ -2698,7 +3236,10 @@ function parseSensor(section: Section): SensorConfig {
     id: section.string("id", ""),
     site: section.string("site", ""),
     tags: section.stringArray("tags", []),
+    tenant: section.string("tenant", ""),
   };
+  const tenantProblem = config.tenant === "" ? undefined : tenantNameProblem(config.tenant);
+  if (tenantProblem !== undefined) section.fail("tenant", tenantProblem);
   const idProblem = config.id === "" ? undefined : sensorNameProblem(config.id, MAX_SENSOR_ID_CHARS);
   if (idProblem !== undefined) section.fail("id", idProblem);
   const siteProblem = config.site === "" ? undefined : sensorNameProblem(config.site, MAX_SENSOR_ID_CHARS);

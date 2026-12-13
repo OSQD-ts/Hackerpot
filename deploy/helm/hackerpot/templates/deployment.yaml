@@ -182,6 +182,11 @@ spec:
             # readOnlyRootFilesystem: the one scratch path Node may want.
             - name: tmp
               mountPath: /tmp
+            {{- range .Values.secretFiles }}
+            - name: secret-{{ .name }}
+              mountPath: /run/secrets/{{ .name }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -198,6 +203,16 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 16Mi
+        {{- range .Values.secretFiles }}
+        - name: secret-{{ .name }}
+          secret:
+            secretName: {{ required "secretFiles[].secretName is required" .secretName }}
+            defaultMode: 0440
+            {{- with .items }}
+            items:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

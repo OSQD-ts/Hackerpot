@@ -1,4 +1,5 @@
-import type { DashboardControls, DashboardRole, DashboardRoleMap } from "./types.js";
+import { MAX_TENANTS_PER_BINDING, tenantListProblem } from "../tenancy.js";
+import type { DashboardControls, DashboardRole, DashboardRoleMap, DashboardTenantMap } from "./types.js";
 
 /**
  * Roles: which of the granted controls one signed-in person may use.
@@ -19,12 +20,15 @@ export const DASHBOARD_ROLES: readonly DashboardRole[] = ["viewer", "analyst", "
 
 /**
  * What each role may do. `viewer` reads; `analyst` probes (a dry-run request, a policy
- * preview) and keeps saved filters; `admin` may also replace the running policy.
+ * preview), keeps saved filters and triages incidents; `admin` may also replace the running
+ * policy and create or remove suppressions.
  */
 const GRANTS: Record<DashboardRole, Required<DashboardControls>> = {
-  viewer: { testRequest: false, previewPolicy: false, editPolicy: false },
-  analyst: { testRequest: true, previewPolicy: true, editPolicy: false },
-  admin: { testRequest: true, previewPolicy: true, editPolicy: true },
+  viewer: { testRequest: false, previewPolicy: false, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false },
+  // Triage is the analyst's own work: it writes notes and changes nothing the engine does.
+  analyst: { testRequest: true, previewPolicy: true, editPolicy: false, triage: true, suppress: false, retireHoneytokens: false },
+  // A suppression decides what alerts, which is a change to the deployment, not a note on it.
+  admin: { testRequest: true, previewPolicy: true, editPolicy: true, triage: true, suppress: true, retireHoneytokens: true },
 };
 
 export function isRole(value: unknown): value is DashboardRole {
@@ -38,6 +42,9 @@ export function controlsFor(role: DashboardRole, controls: Required<DashboardCon
     testRequest: controls.testRequest && grant.testRequest,
     previewPolicy: controls.previewPolicy && grant.previewPolicy,
     editPolicy: controls.editPolicy && grant.editPolicy,
+    triage: controls.triage && grant.triage,
+    suppress: controls.suppress && grant.suppress,
+    retireHoneytokens: controls.retireHoneytokens && grant.retireHoneytokens,
   };
 }
 
@@ -101,4 +108,39 @@ export function mapRole(groups: readonly string[], roles: DashboardRoleMap | und
     }
   }
   return fallback === undefined || fallback === "none" ? undefined : fallback;
+}
+
+/**
+ * The tenants somebody in `groups` may read, from a tenant map.
+ *
+ * - No map (or an empty one): `"all"`, every tenant, as before tenants existed.
+ * - A group listed under `"*"`: `"all"`. The provider's own staff.
+ * - Groups listed under tenants: those tenants, sorted, at most `MAX_TENANTS_PER_BINDING`.
+ * - Nothing matches: `undefined`, which is a refusal. With a map configured, falling through
+ *   to every tenant would hand a person the provider forgot to map every customer's data.
+ */
+export function mapTenants(groups: readonly string[], tenants: DashboardTenantMap | undefined): readonly string[] | "all" | undefined {
+  if (tenants === undefined || Object.keys(tenants).length === 0) return "all";
+  const held = new Set(groups);
+  if ((tenants["*"] ?? []).some((group) => held.has(group))) return "all";
+  const matched: string[] = [];
+  for (const [tenant, list] of Object.entries(tenants)) {
+    if (tenant === "*") continue;
+    if (list.some((group) => held.has(group))) matched.push(tenant);
+  }
+  if (matched.length === 0) return undefined;
+  return matched.sort().slice(0, MAX_TENANTS_PER_BINDING);
+}
+
+/** Problems with a tenant map, as a sentence, or `undefined`. */
+export function tenantMapProblem(tenants: DashboardTenantMap | undefined, where: string): string | undefined {
+  if (tenants === undefined) return undefined;
+  for (const [tenant, groups] of Object.entries(tenants)) {
+    if (tenant !== "*") {
+      const problem = tenantListProblem([tenant]);
+      if (problem !== undefined) return `\`${where}\` has tenant ${JSON.stringify(tenant)}: ${problem}.`;
+    }
+    if (!Array.isArray(groups) || groups.length === 0 || groups.some((group) => typeof group !== "string")) return `\`${where}.${tenant}\` must be a non-empty list of group names.`;
+  }
+  return undefined;
 }

@@ -56,6 +56,11 @@ serviceMonitor:
   enabled: true
 ```
 
+With the Prometheus Operator, `prometheusRule.enabled=true` adds the shipped
+[alert rules](../operations/alerts.md) as a `PrometheusRule` (its `labels` are what your
+Prometheus's `ruleSelector` matches), and `grafanaDashboards.enabled=true` the overview, operations
+and fleet dashboards as a ConfigMap labelled `grafana_dashboard: "1"` for the Grafana sidecar.
+
 `networkPolicy.egress` confines what a compromised pod can reach. Empty leaves egress open; once
 you set rules, include DNS (UDP and TCP 53 to `kube-system`) and the store.
 
@@ -109,6 +114,33 @@ creates from `secrets.*`, or into your own named by `secrets.existingSecret`, ho
 features are on. Anything else the config reads from the environment (`HONEYTOKENS`, a syslog
 destination) goes through `env` or `envFrom`.
 
+Secrets can also be mounted as files and named from `config` with `file:` references, which
+keeps them out of the environment and lets them rotate without a restart. `secretFiles` mounts
+existing Secrets read-only at `/run/secrets/<name>`, mode 0440 and group-owned by the pod's
+`fsGroup`:
+
+```yaml
+secretFiles:
+  - name: hackerpot-keys
+    secretName: hackerpot-keys
+config: |
+  [privacy]
+  key = "file:/run/secrets/hackerpot-keys/privacy"
+  [splunk]
+  token = "file:/run/secrets/hackerpot-keys/splunk"
+  [secrets]
+  refresh_seconds = "5m"
+```
+
+The variables the chart sets from its own Secret (`MANAGEMENT_API_KEYS` and the rest) override
+the file; their Secret values may themselves be references, such as
+`file:/run/secrets/hackerpot-keys/management`.
+
+The kubelet updates a mounted file within its sync period after the Secret changes, and
+`[secrets] refresh_seconds` re-reads it: management keys, dashboard credentials, webhook
+secrets and sink tokens are swapped live, anything else is logged as needing a restart. The
+overlapping-key rotation runbook is in [secrets](../operations/secrets.md#management-api-keys).
+
 ## More than one replica
 
 Scores and blocks live in the process unless a shared store holds them. Two replicas without one
@@ -121,6 +153,8 @@ several replicas, a `podDisruptionBudget` keeps one serving through a node drain
 ## Related
 
 - [Docker](docker.md) — the image, its health check, and verifying a release
+- [Secrets](../operations/secrets.md) — `file:` and vault references, refresh, and rotation runbooks
 - [Management API](../operations/management-api.md) — `/health`, `/ready` and the rest of the API
 - [Metrics](../operations/metrics.md) — the listener the probes run on by default
 - [The client IP](client-ip.md) — before putting a proxy in front
+- [Integration tests](../testing/integration.md) — the chart installed in a kind cluster with Calico, readiness and the NetworkPolicy checked

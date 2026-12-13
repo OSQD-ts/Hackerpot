@@ -27,6 +27,14 @@ export interface RetentionSweep {
 /** How often a store sweeps when nothing else is said. Retention is measured in days; minutes are plenty. */
 export const DEFAULT_SWEEP_INTERVAL_MS = 5 * 60_000;
 
+/** Errors that came from a failed sweep, so a caller sharing one error channel can count them apart. */
+const sweepFailures = new WeakSet<Error>();
+
+/** Whether an error reported through a store's `onError` came from a retention sweep. */
+export function isRetentionSweepFailure(error: unknown): boolean {
+  return error instanceof Error && sweepFailures.has(error);
+}
+
 /**
  * Runs `sweep` every `intervalMs`, never two at once, never keeping the process alive.
  * Returns the way to stop.
@@ -38,7 +46,11 @@ export function startSweeper(intervalMs: number, sweep: () => Promise<unknown>, 
       if (running) return;
       running = true;
       sweep()
-        .catch((err: unknown) => onError?.(err instanceof Error ? err : new Error(String(err))))
+        .catch((err: unknown) => {
+          const error = err instanceof Error ? err : new Error(String(err));
+          sweepFailures.add(error);
+          onError?.(error);
+        })
         .finally(() => {
           running = false;
         });

@@ -3,6 +3,7 @@ import { redactIncident } from "../management/redact.js";
 import net from "node:net";
 import tls from "node:tls";
 import { MIN_TLS_VERSION } from "../internal/tls.js";
+import { fipsTlsOptions } from "../internal/fips.js";
 import type { HoneypotHit } from "../types.js";
 import { syslogLine } from "./formats.js";
 import { formatTextLine } from "../internal/logfmt.js";
@@ -362,6 +363,7 @@ export class SyslogSink {
     if (hit.sensor !== undefined) {
       event["sensor"] = hit.sensor.id;
       if (hit.sensor.site !== undefined) event["site"] = hit.sensor.site;
+      if (hit.sensor.tenant !== undefined) event["tenant"] = hit.sensor.tenant;
     }
     if (this.includeBody && hit.body !== undefined) event["body"] = hit.body;
     return event;
@@ -450,6 +452,7 @@ export class SyslogSink {
       host: this.opts.host,
       port: this.port,
       minVersion: MIN_TLS_VERSION,
+      ...fipsTlsOptions(),
       rejectUnauthorized: options.rejectUnauthorized !== false,
       ...(servername !== undefined && servername !== "" ? { servername } : {}),
       ...(options.ca !== undefined ? { ca: options.ca } : {}),

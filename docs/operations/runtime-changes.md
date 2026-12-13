@@ -57,12 +57,15 @@ needs a restart.
 | `[detectors.*]` | the whole detector set is rebuilt, with fetched crawler ranges kept |
 | `[engine] shadow_detectors` | promote or demote a shadowed detector |
 | `[responses.*]` | the action registry is rebuilt |
-| `[policy]` | thresholds |
+| `[policy]` | thresholds, preset and rules; recorded as a policy version. See [below](#the-policy-and-the-file) |
 | `[allowlist]` | read live by the protocol listeners and the intel poller too |
 | `[service_tokens]` | |
 | `[logging]` | format, and `include_headers` / `include_body`, together |
 | `[intel]` feeds, schedule, `min_score`, `api_key`, TTL, cap | the poller is replaced |
 | `[management] api_keys`, `[[management.keys]]` | swapped in place while the API runs, so a revoked key stops working; expired keys are named again |
+| `[splunk] token`, `[otel.headers]` | swapped into the running sink, its queue kept, when nothing else in the section changed |
+| top-level `[[webhooks]]` `url`, `secret`, `headers` | swapped into the running dispatcher, when nothing else about the hooks changed |
+| `[dashboard]` `token`, `password`, `[dashboard.oidc] client_secret` | swapped into the running dashboard; open streams and signed-in sessions are kept |
 
 | Needs a restart | Why |
 | --- | --- |
@@ -74,11 +77,15 @@ needs a restart.
 | `[engine] detector_timeout_ms` | the engine reads it once when built |
 | `[port-scan]`, `[smtp]`, `[ssh]`, `[ftp]`, `[telnet]` | the listeners are already bound |
 | `[syslog]` | the transport is opened at startup |
+| `[splunk]`, `[kafka]`, `[otel]` (all but the credentials above) | each sink and its queue are built at startup |
+| top-level `[[webhooks]]` (all but their credentials) | the dispatcher and its per-hook state are built at startup |
+| `[secrets]` | the providers and the refresh schedule are built at startup |
 | `[management]` (all but its keys) | the listener is already bound |
-| `[dashboard]` | the listener is already bound |
+| `[dashboard]` (all but its credentials) | the listener is already bound |
 | `[intel] enabled`, `enforce` | they decide how the blocklist is composed |
 | `[audit]` | its windows and timer are built at startup |
 | `[oplog]` | the operator log is opened at startup, and its chain continues in one file |
+| `[policy.change]`, `[policy.history]` | the policy change controller and its history are built at startup |
 | `[detectors.crawler-verification] published_ranges`, `ranges_refresh_hours` | the refresher is started at startup |
 
 The deciding principle: anything that holds **live state an attacker has accrued** (scores, blocks,
@@ -89,6 +96,27 @@ Every reload, applied, unchanged or failed, is also an entry in the
 [operator log](operator-log.md), with what changed: the policy before and after, allowlist
 entries added and removed, detectors switched on and off, management key names added and
 removed.
+
+### The policy and the file
+
+A policy applied at runtime, from the dashboard or the management API, stays live until the next
+SIGHUP that **changes `[policy]`** in the file. That reload puts the file's policy back, records it
+as a [policy version](../responses/policy-changes.md#versions) with source `file`, and raises a
+notice naming the runtime version it replaced:
+
+```json
+{"ts":"…","kind":"warning","detail":"[policy] changed in the file and the reload replaced runtime policy version 7 (dashboard, by alice@example.com) with version 8; to keep a runtime change, write it into the file."}
+```
+
+A reload that changes anything else leaves a runtime policy alone; before policy versions, any
+reload that applied something put the file's policy back. To keep a runtime change, write it into
+the file: `hackerpot policy show <id>` prints a version as `[policy]` TOML. What happens at a
+restart is in [the file and a runtime change](../responses/policy-changes.md#the-file-and-a-runtime-change).
+
+Secret references are read again on every `SIGHUP`. One that fails keeps the value in use for that
+key and logs `secret-refresh-failed`; `[secrets] refresh_seconds` repeats the same read on a
+schedule and applies what rotated through this same table. See
+[secrets and key rotation](secrets.md#when-references-are-read).
 
 `planReload(running, next)` is the pure function behind this, and it is exported: it returns
 `{ applied, requiresRestart, unchanged }` without applying anything.
@@ -121,7 +149,10 @@ this reason.
 
 ## Related
 
+- [Secrets and key rotation](secrets.md) — references re-read on SIGHUP, and the refresh schedule
+
 - [Configuration](../reference/configuration.md) — every key
 - [Shadow mode](../detection/shadow-mode.md) — the usual reason to reload
 - [Stores](stores.md) — why the store is fixed
 - [The operator log](operator-log.md) — the record of every reload and runtime change
+- [Controlled policy changes](../responses/policy-changes.md) — versions, approval and rollback of the policy

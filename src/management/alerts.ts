@@ -1,6 +1,7 @@
 import type { TrafficAnomaly } from "../audit.js";
 import type { Incident } from "./types.js";
 import type { OperatorLogEntry } from "../oplog.js";
+import { describeReputation } from "../reputation/index.js";
 
 /**
  * Alert rendering for the chat destinations.
@@ -83,6 +84,11 @@ function alertLines(incident: Incident, omitBody: boolean): string[] {
   const detectors = incident.detections.map((d) => d.detector).join(", ") || "hit";
   const lines = [
     `${marker(incident.totalScore)} hackerpot — ${detectors}`,
+    // A planted token being used is the line that matters, so it leads. By fingerprint: the
+    // material itself was scrubbed from the incident before it got here.
+    ...(incident.honeytoken !== undefined
+      ? [`token planted in ${incident.honeytoken.location} was used from ${incident.ip} (${incident.honeytoken.kind} ${incident.honeytoken.fingerprint}${incident.honeytoken.owner !== undefined ? `, owner ${incident.honeytoken.owner}` : ""})`]
+      : []),
     `source: ${incident.ip}  ·  score: ${incident.score} (total ${incident.totalScore})`,
     `request: ${incident.method} ${incident.path}`,
     `response: ${incident.respondedWith}  ·  ${incident.timestamp}`,
@@ -91,6 +97,7 @@ function alertLines(incident: Incident, omitBody: boolean): string[] {
   if (incident.sensor !== undefined) lines.push(`sensor: ${incident.sensor.id}${incident.sensor.site !== undefined ? ` (${incident.sensor.site})` : ""}`);
   const reason = incident.detections[0]?.summary;
   if (reason) lines.push(`reason: ${reason}`);
+  if (incident.reputation !== undefined) lines.push(`reputation: ${describeReputation(incident.reputation)}`);
   const ua = incident.headers["user-agent"];
   if (ua) lines.push(`agent: ${ua}`);
   if (!omitBody && incident.body !== undefined && incident.body !== "") {

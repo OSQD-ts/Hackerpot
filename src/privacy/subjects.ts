@@ -17,6 +17,18 @@
 import net from "node:net";
 import type { HitStore, SubjectErasure, SubjectExport } from "../types.js";
 import { canonicalAddress, type Pseudonymizer } from "./pseudonym.js";
+import { inTenantScope } from "../tenancy.js";
+import type { TriageRecord } from "../triage/types.js";
+
+/**
+ * Analysts' notes that can name an address: triage records and suppressions. `TriageService`
+ * fits. Handed every form the address may be stored under, since a record made from a
+ * pseudonymised incident holds the token.
+ */
+export interface SubjectNotes {
+  exportSubject(addresses: readonly string[]): Promise<TriageRecord[]>;
+  eraseSubject(addresses: readonly string[]): Promise<SubjectErasure>;
+}
 
 /** What `onPrivacyAction` is told. Never carries an address in clear when pseudonymisation is on. */
 export interface PrivacyActionEvent {
@@ -34,6 +46,8 @@ export interface PrivacyActionEvent {
   records: number;
   /** Failures reported by any part of the request. Empty means it all succeeded. */
   errors: string[];
+  /** The tenants a tenant-bound request was limited to. Absent for an unbound request. */
+  tenants?: string[];
 }
 
 /** In-memory state that can forget an address. The engine's `forgetAddress` fits. */
@@ -46,6 +60,8 @@ export interface SubjectRequestsOptions {
   pseudonymizer?: Pseudonymizer | undefined;
   /** In-memory state to clear on erasure, each reporting what it dropped: the engine, a verdict tracker. */
   forget?: Forgetter[];
+  /** Triage records and suppressions, erased and exported with the hits. See `SubjectNotes`. */
+  triage?: SubjectNotes | undefined;
   /** Told about every export and erasure. A throwing callback is swallowed. */
   onPrivacyAction?: (event: PrivacyActionEvent) => void;
   /** Where "now" comes from. Default `Date.now`. */
@@ -60,6 +76,8 @@ export interface SubjectExportReport {
   exportedAt: string;
   /** One entry per store searched. */
   stores: SubjectExport[];
+  /** Triage records about the address, when triage is configured. */
+  triage?: TriageRecord[];
 }
 
 /** The answer to an erasure request. */
@@ -80,11 +98,29 @@ export class SubjectError extends Error {
   override name = "SubjectError";
 }
 
+/**
+ * Thrown when a tenant-scoped erasure would reach records outside the requester's tenants, so a
+ * route can answer 403. An erasure removes every record of an address in one step, and the
+ * stores cannot remove one tenant's share of it, so the request is refused whole rather than
+ * done in part: the provider, who reads every tenant, decides.
+ */
+export class SubjectScopeError extends Error {
+  override name = "SubjectScopeError";
+}
+
+/** Who asked, and for a tenant-bound requester the tenants whose records it may reach. */
+export interface SubjectRequestOptions {
+  by?: string;
+  /** Set for a tenant-bound requester. Unset: every record, as before tenants existed. */
+  tenants?: readonly string[];
+}
+
 /** Runs access and erasure requests. See the module comment. */
 export class SubjectRequests {
   private readonly store: HitStore;
   private readonly pseudonymizer: Pseudonymizer | undefined;
   private readonly forgetters: Forgetter[];
+  private readonly triage: SubjectNotes | undefined;
   private readonly onPrivacyAction: ((event: PrivacyActionEvent) => void) | undefined;
   private readonly now: () => number;
 
@@ -92,6 +128,7 @@ export class SubjectRequests {
     this.store = options.store;
     this.pseudonymizer = options.pseudonymizer;
     this.forgetters = options.forget ?? [];
+    this.triage = options.triage;
     this.onPrivacyAction = options.onPrivacyAction;
     this.now = options.now ?? Date.now;
   }
@@ -103,23 +140,44 @@ export class SubjectRequests {
     return canonical;
   }
 
+  /** Every spelling the address may be stored under: itself, and its token when pseudonymising. */
+  private forms(ip: string): string[] {
+    return this.pseudonymizer ? [ip, this.pseudonymizer.pseudonym(ip)] : [ip];
+  }
+
   /** How the subject is named in reports and events. */
   private subject(ip: string): string {
     return this.pseudonymizer ? this.pseudonymizer.pseudonym(ip) : ip;
   }
 
-  /** Every record the configured stores hold about `address`. */
-  async export(address: string, options: { by?: string } = {}): Promise<SubjectExportReport> {
+  /** Every record the configured stores hold about `address`; for a tenant-bound requester, only its tenants' records. */
+  async export(address: string, options: SubjectRequestOptions = {}): Promise<SubjectExportReport> {
     const ip = SubjectRequests.address(address);
-    const stores = this.store.exportSubject ? await this.store.exportSubject(ip) : [];
+    const all = this.store.exportSubject ? await this.store.exportSubject(ip) : [];
+    const allowed = options.tenants === undefined ? undefined : new Set(options.tenants);
+    const stores = allowed === undefined ? all : all.map((part) => ({ ...part, hits: part.hits.filter((hit) => inTenantScope(hit, allowed)) }));
     const report: SubjectExportReport = { subject: this.subject(ip), pseudonymized: this.pseudonymizer !== undefined, exportedAt: new Date(this.now()).toISOString(), stores };
-    this.announce({ action: "export", records: stores.reduce((sum, part) => sum + part.hits.length, 0), errors: [], by: options.by ?? "unknown", subject: report.subject });
+    // Triage notes carry no tenant, so a tenant-bound export holds hits only; the provider exports notes.
+    if (this.triage && options.tenants === undefined) report.triage = await this.triage.exportSubject(this.forms(ip));
+    this.announce({ action: "export", records: stores.reduce((sum, part) => sum + part.hits.length, 0) + (report.triage?.length ?? 0), errors: [], by: options.by ?? "unknown", subject: report.subject, ...(options.tenants !== undefined ? { tenants: [...options.tenants] } : {}) });
     return report;
   }
 
-  /** Removes `address` from every configured store and from in-memory state, and reports what went. */
-  async erase(address: string, options: { by?: string } = {}): Promise<SubjectErasureReport> {
+  /**
+   * Removes `address` from every configured store and from in-memory state, and reports what
+   * went. For a tenant-bound requester the address's records are read first, and the erasure is
+   * refused with `SubjectScopeError` unless every one of them belongs to the requester's tenants.
+   */
+  async erase(address: string, options: SubjectRequestOptions = {}): Promise<SubjectErasureReport> {
     const ip = SubjectRequests.address(address);
+    if (options.tenants !== undefined) {
+      const allowed = new Set(options.tenants);
+      if (!this.store.exportSubject) throw new SubjectScopeError("the configured store cannot show whose records an address has, so a tenant-scoped erasure cannot be checked");
+      const held = await this.store.exportSubject(ip);
+      if (held.some((part) => part.truncated || part.hits.some((hit) => !inTenantScope(hit, allowed)))) {
+        throw new SubjectScopeError("this address also has records outside the tenants this request may reach; the erasure must be made by the provider");
+      }
+    }
     const errors: string[] = [];
     let stores: SubjectErasure[] = [];
     if (this.store.eraseSubject) {
@@ -130,6 +188,13 @@ export class SubjectRequests {
       }
     } else {
       errors.push("the configured store cannot erase by address");
+    }
+    if (this.triage) {
+      try {
+        stores = [...stores, await this.triage.eraseSubject(this.forms(ip))];
+      } catch (err) {
+        errors.push(`triage: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     for (const part of stores) for (const error of part.errors ?? []) errors.push(`${part.store}: ${error}`);
     const memory: Record<string, number> = {};
@@ -148,7 +213,7 @@ export class SubjectRequests {
       memory,
       errors,
     };
-    this.announce({ action: "erase", records: stores.reduce((sum, part) => sum + part.removed, 0), errors, by: options.by ?? "unknown", subject: report.subject });
+    this.announce({ action: "erase", records: stores.reduce((sum, part) => sum + part.removed, 0), errors, by: options.by ?? "unknown", subject: report.subject, ...(options.tenants !== undefined ? { tenants: [...options.tenants] } : {}) });
     return report;
   }
 

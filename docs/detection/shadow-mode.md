@@ -97,3 +97,4 @@ otherwise shadow nothing, silently. In code, an unknown id simply matches nothin
 - [The detectors](detectors.md) — what each one reads
 - [Replaying your logs](../testing/replay.md) — the same question, asked of the past
 - [Runtime changes](../operations/runtime-changes.md) — promoting without a restart
+- [Controlled policy changes](../responses/policy-changes.md#shadow-comparison-before-switching) — a candidate policy, rather than a detector, in shadow

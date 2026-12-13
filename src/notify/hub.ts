@@ -86,6 +86,7 @@ export class NotificationHub {
   private windowStart: number;
   private windowCount = 0;
   private suppressed = 0;
+  private withheldCount = 0;
 
   constructor(options: NotificationHubOptions = {}) {
     this.onError = options.onError;
@@ -102,6 +103,11 @@ export class NotificationHub {
 
   get size(): number {
     return this.sinks.length;
+  }
+
+  /** Incidents not delivered because they carried `alert: false` (a triage suppression). */
+  get withheld(): number {
+    return this.withheldCount;
   }
 
   /** Names of the attached sinks, for a startup log. */
@@ -189,6 +195,13 @@ export class NotificationHub {
     if (!this.types.has(event.type)) return false;
     const incident = event.incident;
     if ((event.type === "hit" || event.type === "downgrade") && incident !== undefined) {
+      // A suppression's whole effect on delivery: the incident was recorded and scored, and an
+      // analyst decided this pattern is not worth a page. Checked before dedupe and the window
+      // ceiling, so a suppressed flood neither uses up the window nor shows in its summary.
+      if (incident.alert === false) {
+        this.withheldCount += 1;
+        return false;
+      }
       const proven = incident.detections.some((detection) => detection.certain === true);
       if (this.certainOnly && !proven) return false;
       if (!proven && incident.totalScore < this.minScore) return false;

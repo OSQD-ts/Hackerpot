@@ -4,7 +4,8 @@ import { IpAllowlist } from "../allowlist.js";
 import type { Clock } from "../internal/clock.js";
 import { TtlLru } from "../internal/lru.js";
 import { OidcClient, OidcError, constantTimeEqual, resolveOidc, type PendingLogin, type ResolvedOidc } from "./oidc.js";
-import { claimAt, claimValues, isRole, mapRole, MAX_GROUPS } from "./roles.js";
+import { claimAt, claimValues, isRole, mapRole, mapTenants, MAX_GROUPS, tenantMapProblem } from "./roles.js";
+import { tenantListProblem } from "../tenancy.js";
 import { readCookie, SessionStore, type Session } from "./sessions.js";
 import type { DashboardAccessEvent, DashboardAuth, DashboardForwardAuthOptions, DashboardIdentity, DashboardRole, DashboardRoleMap } from "./types.js";
 
@@ -46,6 +47,21 @@ export interface AccessGate {
   /** For the page's header: where its sign-out button posts, when signing out means anything. */
   readonly signOutPath: string | undefined;
   close(): void;
+  /**
+   * Swaps a credential in place, for a rotation, keeping every signed-in session. Returns false
+   * when this mode has no such credential (a token for a basic-auth dashboard).
+   */
+  rotate?(credentials: DashboardCredentialRotation): boolean;
+}
+
+/** New credentials for a running dashboard. Only the ones this mode uses may be given. */
+export interface DashboardCredentialRotation {
+  /** The bearer token, for token auth. */
+  token?: string;
+  /** The password, for basic auth. */
+  password?: string;
+  /** The OIDC client secret, for single sign-on. */
+  clientSecret?: string;
 }
 
 export interface AccessDeps {
@@ -77,7 +93,7 @@ export function validateAccess(auth: DashboardAuth): string | undefined {
   if ("oidc" in auth) {
     const resolved = resolveOidc(auth.oidc);
     if (typeof resolved === "string") return resolved;
-    return checkRoleMap(auth.oidc.roles, "auth.oidc.roles");
+    return checkRoleMap(auth.oidc.roles, "auth.oidc.roles") ?? tenantMapProblem(auth.oidc.tenants, "auth.oidc.tenants");
   }
   if ("forwardAuth" in auth) {
     const options = auth.forwardAuth;
@@ -91,10 +107,15 @@ export function validateAccess(auth: DashboardAuth): string | undefined {
     for (const name of [options.userHeader, options.emailHeader, options.groupsHeader]) {
       if (name !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(name)) return `\`auth.forwardAuth\` header name ${JSON.stringify(name)} is not a header name.`;
     }
-    return checkRoleMap(options.roles, "auth.forwardAuth.roles");
+    return checkRoleMap(options.roles, "auth.forwardAuth.roles") ?? tenantMapProblem(options.tenants, "auth.forwardAuth.tenants");
   }
   if ("username" in auth || "token" in auth) {
     if (auth.role !== undefined && !isRole(auth.role)) return '`auth.role` must be "viewer", "analyst" or "admin".';
+    if (auth.tenants !== undefined) {
+      if (auth.tenants.length === 0) return "`auth.tenants` is empty, so the account would read nothing; leave it out for an account that reads every tenant.";
+      const problem = tenantListProblem(auth.tenants);
+      if (problem !== undefined) return `\`auth.tenants\` ${problem}.`;
+    }
   }
   return undefined;
 }
@@ -122,8 +143,10 @@ function sameSecret(presented: string, expected: string): boolean {
   return timingSafeEqual(createHash("sha256").update(presented).digest(), createHash("sha256").update(expected).digest());
 }
 
-function createCredentialGate(auth: DashboardAuth, deps: AccessDeps): AccessGate {
+function createCredentialGate(initial: DashboardAuth, deps: AccessDeps): AccessGate {
   const admit = (identity: DashboardIdentity): Admission => ({ identity });
+  // Replaced, never mutated, by `rotate`: the object may be the caller's options.
+  let auth = initial;
   return {
     loginPath: undefined,
     signOutPath: undefined,
@@ -131,6 +154,17 @@ function createCredentialGate(auth: DashboardAuth, deps: AccessDeps): AccessGate
     countsFailure: () => true,
     csrfOk: () => true,
     close: () => undefined,
+    rotate(credentials) {
+      if (credentials.clientSecret !== undefined || auth === false || "authorize" in auth) return false;
+      if ("token" in auth) {
+        if (credentials.password !== undefined || credentials.token === undefined || credentials.token.length < 16) return false;
+        auth = { ...auth, token: credentials.token };
+        return true;
+      }
+      if (!("username" in auth) || credentials.token !== undefined || credentials.password === undefined || credentials.password === "") return false;
+      auth = { ...auth, password: credentials.password };
+      return true;
+    },
     async authenticate(request, url, peer) {
       if (auth === false) return admit({ name: "", role: "admin", via: "none" });
       if ("authorize" in auth) {
@@ -143,13 +177,22 @@ function createCredentialGate(auth: DashboardAuth, deps: AccessDeps): AccessGate
         if (answer === true) return admit({ name: "", role: "admin", via: "authorize" });
         if (typeof answer === "string") return answer === "" ? undefined : admit({ name: answer, role: "admin", via: "authorize" });
         if (typeof answer === "object" && answer !== null) {
-          const { name, role } = answer as { name?: unknown; role?: unknown };
+          const { name, role, tenants } = answer as { name?: unknown; role?: unknown; tenants?: unknown };
           // An empty name or a role this dashboard does not know is a refusal, not an
           // anonymous admin: a lookup that returned "" or a typo has to fail closed.
           if (typeof name !== "string" || name === "") return undefined;
           if (role !== undefined && !isRole(role)) {
             deps.onError(new Error(`the dashboard's authorize hook returned role ${JSON.stringify(String(role)).slice(0, 40)}, which is not viewer, analyst or admin; refused`));
             return undefined;
+          }
+          // A tenant list that does not parse is a refusal too: admitting the person unbound
+          // would show them every tenant because their lookup returned something malformed.
+          if (tenants !== undefined) {
+            if (!Array.isArray(tenants) || tenants.length === 0 || tenants.some((entry) => typeof entry !== "string") || tenantListProblem(tenants as string[]) !== undefined) {
+              deps.onError(new Error("the dashboard's authorize hook returned a tenants list that is empty or not a list of tenant ids; refused"));
+              return undefined;
+            }
+            return admit({ name, role: (role as DashboardRole | undefined) ?? "admin", via: "authorize", tenants: [...(tenants as string[])] });
           }
           return admit({ name, role: (role as DashboardRole | undefined) ?? "admin", via: "authorize" });
         }
@@ -158,7 +201,7 @@ function createCredentialGate(auth: DashboardAuth, deps: AccessDeps): AccessGate
       const header = request.headers.authorization ?? "";
       if ("token" in auth) {
         const presented = header.startsWith("Bearer ") ? header.slice(7) : (url.searchParams.get("token") ?? "");
-        if (sameSecret(presented, auth.token)) return admit({ name: "", role: auth.role ?? "admin", via: "token" });
+        if (sameSecret(presented, auth.token)) return admit({ name: "", role: auth.role ?? "admin", via: "token", ...(auth.tenants !== undefined ? { tenants: [...auth.tenants] } : {}) });
         if (presented !== "") deps.emit({ kind: "login-failed", address: peer, reason: "a wrong token" });
         return undefined;
       }
@@ -169,7 +212,7 @@ function createCredentialGate(auth: DashboardAuth, deps: AccessDeps): AccessGate
       // Both halves are always compared, so a wrong username is not faster than a wrong password.
       const userOk = sameSecret(decoded.slice(0, separator), auth.username);
       const passOk = sameSecret(decoded.slice(separator + 1), auth.password);
-      if (userOk && passOk) return admit({ name: auth.username, role: auth.role ?? "admin", via: "basic" });
+      if (userOk && passOk) return admit({ name: auth.username, role: auth.role ?? "admin", via: "basic", ...(auth.tenants !== undefined ? { tenants: [...auth.tenants] } : {}) });
       deps.emit({ kind: "login-failed", address: peer, reason: "a wrong username or password" });
       return undefined;
     },
@@ -220,7 +263,12 @@ function createForwardAuthGate(options: DashboardForwardAuthOptions, deps: Acces
         deps.emit({ kind: "login-failed", address: peer, identity: { name, role: "viewer", via: "forward-auth" }, reason: "none of their groups maps to a dashboard role" });
         return undefined;
       }
-      return { identity: { name, role, via: "forward-auth" } };
+      const tenants = mapTenants(groups, options.tenants);
+      if (tenants === undefined) {
+        deps.emit({ kind: "login-failed", address: peer, identity: { name, role, via: "forward-auth" }, reason: "none of their groups maps to a tenant" });
+        return undefined;
+      }
+      return { identity: { name, role, via: "forward-auth", ...(tenants !== "all" ? { tenants } : {}) } };
     },
   };
 }
@@ -337,9 +385,12 @@ function createSsoGate(options: ResolvedOidc, deps: AccessDeps): AccessGate {
     const name = displayName(claims);
     const problem = claimProblem(claims, options);
     if (problem !== undefined) return fail(problem, { name, role: "viewer", via: "oidc" });
-    const role = mapRole(claimValues(claimAt(claims, options.roleClaim)), options.roles, options.defaultRole);
+    const groups = claimValues(claimAt(claims, options.roleClaim));
+    const role = mapRole(groups, options.roles, options.defaultRole);
     if (role === undefined) return fail(`none of their ${options.roleClaim} maps to a dashboard role`, { name, role: "viewer", via: "oidc" });
-    const identity: DashboardIdentity = { name, role, via: "oidc" };
+    const tenants = mapTenants(groups, options.tenants);
+    if (tenants === undefined) return fail(`none of their ${options.roleClaim} maps to a tenant`, { name, role, via: "oidc" });
+    const identity: DashboardIdentity = { name, role, via: "oidc", ...(tenants !== "all" ? { tenants } : {}) };
     const { id } = sessions.create(identity, idToken.length <= 8192 ? idToken : undefined);
     deps.emit({ kind: "login", address: peer, identity });
     send(response, 303, { location: home, "set-cookie": [`${sessionCookie}=${id}; ${attributes}; Max-Age=${Math.floor(options.sessionMaxMs / 1000)}`, clearLogin] });
@@ -384,6 +435,14 @@ function createSsoGate(options: ResolvedOidc, deps: AccessDeps): AccessGate {
     csrfOk(request, admission) {
       return admission.session === undefined || csrfMatches(request, admission.session);
     },
+    // Sessions are server-side random ids, signed by nothing, so a new client secret only
+    // changes what the next code exchange presents; nobody signed in is signed out.
+    rotate(credentials) {
+      if (credentials.token !== undefined || credentials.password !== undefined || options.tokenEndpointAuth === "none") return false;
+      if (credentials.clientSecret === undefined || credentials.clientSecret === "") return false;
+      options.clientSecret = credentials.clientSecret;
+      return true;
+    },
     close() {
       sessions.clear();
     },
@@ -406,6 +465,7 @@ export function dashboardAccessLine(event: DashboardAccessEvent): Record<string,
     line["identity"] = event.identity.name;
     line["role"] = event.identity.role;
     line["via"] = event.identity.via;
+    if (event.identity.tenants !== undefined) line["tenants"] = event.identity.tenants;
   }
   if (event.reason !== undefined) line["reason"] = event.reason;
   if (event.control !== undefined) line["control"] = event.control;

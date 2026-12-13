@@ -202,7 +202,7 @@ so re-importing updates in place.
 | --- | --- |
 | `manifest.json` | every event in the feed, keyed by uuid |
 | `<uuid>.json` | the event |
-| `hashes.csv` | `md5(value),event uuid` per attribute |
+| `hashes.csv` | `md5(value),event uuid` per attribute; because the format requires MD5, [FIPS mode](fips.md) refuses the feed (a single event still works) |
 
 Serve the directory over HTTPS (any static file server) and add it in MISP under *Sync Actions →
 Feeds* as a feed in *MISP Feed* format. Run the export from a timer: files are written through a

@@ -197,8 +197,14 @@ Rules worth keeping:
 `engine.reconfigure({ policy })` swaps the policy for the next request, and `[policy]` reloads on
 SIGHUP. See [runtime changes](../operations/runtime-changes.md).
 
+In the service, every applied policy (from the file, the dashboard or the management API) is
+recorded as a version you can diff and roll back to, and `[policy.change]` can require a second
+person to approve a change and run it in shadow first. See
+[controlled policy changes](policy-changes.md).
+
 ## Related
 
 - [Response actions](actions.md) — what a policy can return
 - [Scores and escalation](../concepts/scoring.md) — what `totalScore` is
 - [The proof guard](../concepts/the-guard.md) — what happens to `block` after the policy
+- [Controlled policy changes](policy-changes.md) — versions, approval, rollback and shadow runs

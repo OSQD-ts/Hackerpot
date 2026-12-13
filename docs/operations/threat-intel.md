@@ -88,6 +88,13 @@ Pass `onError` whenever `blocklist` is asynchronous (a `RedisBlocklist` under an
 opt-in): a rejected block is otherwise an unhandled rejection, which terminates the process on
 exactly the path you hardened.
 
+## Reputation services are context, not a feed
+
+AbuseIPDB and GreyNoise answer a different question: not "block this address" but "what is known
+about it". [Reputation lookups](reputation.md) attach their verdict to incidents and may add a
+capped number of points, and by construction can never block an address or count as proof. A
+feed is the tool for blocking; a reputation service is for the analyst reading the incident.
+
 ## Only subscribe to feeds you control
 
 Everything above makes a poisoned feed survivable. It does not make it harmless: a poisoned feed can
@@ -100,3 +107,4 @@ subscribe to should themselves have `trust_proxy` set correctly.
 - [The client IP](../integration/client-ip.md) — the setting the attack starts from
 - [Management API](management-api.md) — the feed you publish
 - [Intel export](intel-export.md) — publishing as STIX, TAXII and MISP, first-hand only
+- [Reputation lookups](reputation.md) — AbuseIPDB and GreyNoise as context on incidents, never a block

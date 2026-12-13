@@ -16,10 +16,14 @@ hackerpot explain [request] [--json] Which detectors fire on one request, and wh
 hackerpot detectors [options]        List the detectors the config installs
 hackerpot robots [options]           A robots.txt disallowing the decoys and trap paths
 hackerpot oplog verify [file…]       Check the operator log's hash chain (exit 1 if broken)
+hackerpot policy <command>           Diff two policy files; list, show or roll back policy versions
 hackerpot healthcheck [options]      Probe a running service; exits 0 when it is ready
 hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
 hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
 hackerpot store <command>            Decrypt or re-key the file store
+hackerpot report compliance [options] An evidence pack for auditors (read-only)
+hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
+hackerpot tokens <command>           Plant, list, retire and report on honeytokens
 hackerpot --help | --version
 ```
 
@@ -37,7 +41,7 @@ is missing is an error.
 | Code | Means |
 | --- | --- |
 | `0` | success |
-| `1` | `check` found a failing action; `oplog verify` found a broken chain; `healthcheck` found the service not ready or unreachable; an unknown command; a runtime failure |
+| `1` | `check` found a failing action; `oplog verify` found a broken chain; `policy diff` found the policies differ; a `policy` call the management API refused; `healthcheck` found the service not ready or unreachable; an unknown command; a runtime failure |
 | `2` | an invalid config or bad arguments, printed as `hackerpot: <path>: <message>` on stderr |
 
 A bad config is an operator mistake, not a crash, so it gets its own code.
@@ -144,6 +148,12 @@ password, the Elasticsearch password, the peer-feed key, dashboard secrets. Reda
 credential added to any section later is covered. Empty values are left as they are, so the output still
 distinguishes "configured" from "not configured". This is a command people run casually, in CI and over
 screen shares; validating a config should never be what copies its secrets somewhere they are kept.
+
+[Secret references](../operations/secrets.md) are printed as written (`"file:/run/secrets/key"`,
+`"vault:secret/hackerpot#api_key"`) and never read: `config` needs no network, and a reference says
+where a secret lives, which is what a reviewer checks. A `literal:` value is a secret and is redacted.
+Every other command that uses a credential reads the references first, and one that cannot be read
+is a config error naming the key (exit `2`).
 
 The fastest way to debug a config, and a good CI step.
 
@@ -262,6 +272,38 @@ wrong. With no file it reads the configured `[oplog] path` and its rotated files
 | --- | --- |
 | `--json` | the result as JSON: `ok`, `entries`, `head`, `anchor`, `problem` |
 
+## `policy`
+
+```bash
+hackerpot policy diff hackerpot.toml hackerpot.next.toml      # exit 1 when the policies differ
+hackerpot policy diff a.toml b.toml --json
+hackerpot policy history --limit 20
+hackerpot policy show 7 > policy-v7.toml
+hackerpot policy rollback 7 --reason "v8 blocked the uptime checker"
+```
+
+`diff` loads the `[policy]` of two config files (no environment variables applied, nothing started)
+and prints a rule-level diff on stdout: changed thresholds, rules added, removed or reordered, and
+for a changed rule each field before and after. A one-line summary goes to stderr. It exits `0`
+when the policies are the same and `1` when they differ, so a CI step can fail on an unreviewed
+policy change. `--json` prints the diff as JSON.
+
+`history`, `show` and `rollback` ask a running service through the management API.
+`history` lists the [policy versions](../responses/policy-changes.md#versions), newest first.
+`show <id>` prints one as `[policy]` TOML, ready to paste into the file. `rollback <id>` applies that
+version again as a new version, or files a proposal when `[policy.change] require_approval` is on.
+A refusal from the API is printed to stderr and exits `1`.
+
+| Flag | |
+| --- | --- |
+| `--management-url <url>` | the management API; also `MANAGEMENT_URL`. Default: this config's `[management]` listener |
+| `--api-key <key>` | a key with `policy:read`, or `policy:write` for `rollback`; also `MANAGEMENT_API_KEY`. Default: this config's first management key |
+| `--limit <n>` | `history`: how many versions |
+| `--reason <text>` | `rollback`: recorded on the version and in the operator log |
+| `--json` | the answer as JSON |
+
+See [controlled policy changes](../responses/policy-changes.md).
+
 ## `healthcheck`
 
 ```bash
@@ -330,6 +372,17 @@ which also clears its memory. `pseudonym` needs only `[privacy] key` (or `PRIVAC
 token can be looked up before pseudonymisation is turned on. Anything other than an IP address
 exits `2`. See [privacy and data governance](../operations/privacy.md).
 
+```bash
+hackerpot privacy rekey                                    # dry run (exit 1): what can be moved
+hackerpot privacy rekey --addresses known.txt --yes        # move tokens to the new key
+```
+
+`rekey` moves stored pseudonyms from `[privacy] previous_keys` to `key` for the addresses it can
+name: those inside a kept network prefix and those listed in `--addresses`. It prints a JSON report
+on stdout (tokens found, moved, not moved, and per store what changed) and is safe to run again.
+During a rotation `pseudonym` also prints each previous key's token on stderr. See
+[rotating the key](../operations/privacy.md#rotating-the-key).
+
 ## `store`
 
 ```bash
@@ -345,6 +398,65 @@ the current key, or with `--plain` decrypted; run it with the service stopped. B
 line could not be opened, and say how many. See
 [encryption at rest](../operations/privacy.md#encryption-at-rest).
 
+## `report compliance`
+
+```bash
+hackerpot report compliance --since 90d > evidence.md
+hackerpot report compliance --format html --out evidence.html
+hackerpot report compliance --format json --management-url https://sensor-1:9500 --api-key "$KEY"
+```
+
+An evidence pack for auditors: retention settings and sweeps, privacy requests, the operator log's
+chain and head hash, the key inventory, access and encryption per channel, the config hash and
+the SBOM, with a SOC 2 and ISO 27001 control mapping. Read-only. `--format` is `md` (default),
+`json` or `html`; `--since` takes an ISO-8601 instant or a duration such as `90d`. The report
+goes to stdout (or `--out`), a tally of controls with a gap to stderr, and the exit status is 0
+whenever the report was produced. Experimental. See
+[compliance evidence](../operations/compliance.md).
+
+## `secrets check`
+
+```bash
+hackerpot secrets check -c /etc/hackerpot/hackerpot.toml
+hackerpot secrets check --json
+```
+
+Reads every [secret reference](../operations/secrets.md) in the config once and lists each by key,
+with the reference and whether it could be read (and why not), never the value. Exits `1` when any
+fails, so it can gate a deploy; a malformed reference is a config error, exit `2`. Warnings, such as a
+secret file other users can read, go to stderr.
+
+## `tokens`
+
+```bash
+hackerpot tokens new aws --location "github.com/acme/billing/.env" --owner platform --tag prod
+hackerpot tokens new database --location "wiki/runbooks/db" --host db.example.com --engine mysql
+hackerpot tokens new document --location "share/finance" --format docx --title "Salaries 2026" --out salaries.docx
+hackerpot tokens list
+hackerpot tokens report --json
+hackerpot tokens retire ht_q7xj2m4tb5nr
+```
+
+Plants, lists and retires [registered honeytokens](../detection/honeytoken-registry.md), opening the
+registry `[honeytokens]` describes (the file, or Redis) directly, so no running service or
+management key is needed; a running service picks up the change within `refresh_seconds`.
+
+| Command | |
+| --- | --- |
+| `new <kind> --location <text>` | generate a token of `aws`, `database`, `bearer`, `url`, `hostname` or `document`, register it, and print what to plant on stdout, once |
+| `list` | every token: id, kind, state, fingerprint, uses and where it was planted |
+| `report` | only the tokens that were used, with first and last use |
+| `retire <id>` | stop watching a token; exit `1` for an unknown id |
+
+`new` takes `--owner`, `--system`, `--tag` (repeatable) and `--expires <date>` for every kind;
+`--host`, `--engine postgres|mysql` and `--database` for `database`; `--prefix` for `bearer`;
+`--public-url` for `url` and `document`; `--zone` for `hostname`; and `--format html|docx`,
+`--title` and `--out <file>` (required, written 0600) for `document`. Each falls back to the
+matching `[honeytokens]` key. `--json` prints the record, material and snippet (`new`) or the
+records (`list`, `report`) as JSON. Material is never printed by `list` or `report`, and nothing
+goes to stderr but notes. With `[honeytokens] enabled = false` the command still works and says
+that no service is watching yet.
+
 ## In code
 
 `@osqd/hackerpot/cli` exports `main(argv)`, which resolves to an exit code, and `readStdin()`.
@@ -357,3 +469,7 @@ line could not be opened, and say how many. See
 - [Environment variables](../reference/environment.md)
 - [Kubernetes](../integration/kubernetes.md) — the probes `healthcheck` mirrors
 - [Privacy and data governance](../operations/privacy.md) — what `privacy` and `store` act on
+- [Compliance evidence](../operations/compliance.md) — what `report compliance` collects
+- [Controlled policy changes](../responses/policy-changes.md) — what `policy` reads and rolls back
+- [Secrets and key rotation](../operations/secrets.md) — what `secrets check` reads
+- [The honeytoken registry](../detection/honeytoken-registry.md) — what `tokens` manages

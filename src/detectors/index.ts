@@ -91,7 +91,7 @@ import type { VerificationOutcome } from "../internal/dns.js";
 export type DnsVerification = VerificationOutcome;
 export { DEFAULT_TRAP_PATHS, renderTrapField, renderTrapLink, trapDetector, trapRobotsEntries } from "./trap.js";
 export type { TrapOptions } from "./trap.js";
-export { honeytokenDetector } from "./honeytoken.js";
+export { honeytokenDetector, honeytokenHitInfo } from "./honeytoken.js";
 export type { HoneytokenOptions, Honeytoken } from "./honeytoken.js";
 export { PortScanSentinel } from "./port-scan.js";
 export type { PortScanEvent, PortScanSentinelOptions } from "./port-scan.js";

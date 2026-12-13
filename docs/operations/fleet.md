@@ -18,12 +18,14 @@ you can tell whether the sensors are running the configuration you think they ar
 id = "web-eu-1"        # empty: the hostname
 site = "eu-west"       # empty: none
 tags = ["edge", "dmz"] # at most 16
+tenant = "acme"        # empty: none; the customer this sensor belongs to
 ```
 
-Or `SENSOR_ID`, `SENSOR_SITE` and `SENSOR_TAGS` (comma-separated) from the
+Or `SENSOR_ID`, `SENSOR_SITE`, `SENSOR_TAGS` (comma-separated) and `SENSOR_TENANT` from the
 [environment](../reference/environment.md). Names are letters, digits and `. _ : -`, starting with a
 letter or digit; an id or site is at most 64 characters, a tag at most 32. A bad value is a startup
-error naming the key. With nothing set the id is the machine's hostname, cleaned to the same
+error naming the key. A tenant follows the id's rules; it is what readers bound to tenants are
+filtered by, see [multiple customers on one installation](multi-tenancy.md). With nothing set the id is the machine's hostname, cleaned to the same
 alphabet, so even an unconfigured fleet has rows that say where they came from.
 
 The identity is set by the service, never read from a request: an attacker cannot make an incident
@@ -43,7 +45,7 @@ A config without `sensor` stamps nothing, and every shape stays exactly as befor
 
 ## Where the identity appears
 
-Every incident carries `sensor: { id, site?, tags? }`, from the HTTP engine and every protocol
+Every incident carries `sensor: { id, site?, tags?, tenant? }`, from the HTTP engine and every protocol
 honeypot alike. From there:
 
 | Destination | What it carries |
@@ -163,6 +165,10 @@ Give each source a key that can read incidents and statistics; the dashboard onl
   the indicator list is where addresses are deduplicated. Top offenders are merged from each sensor's
   own top ten.
 - **Metrics** are concatenated with a `sensor="<name>"` label on every series.
+- **Tenants.** A source may list the `tenants` it holds. For a viewer bound to tenants, the merge
+  skips sources holding none of theirs, reads sources holding only theirs as they are, narrows the
+  rest with `?tenant=`, and the Fleet screen lists only the sensors it read for them. See
+  [multiple customers on one installation](multi-tenancy.md#dashboard-sources).
 
 ### Status, drift and skew
 
@@ -187,3 +193,4 @@ which sensors are behind the newest.
 - [Configuration](../reference/configuration.md#sensor) — `[sensor]` and `[[dashboard.sources]]`
 - [Data shapes](../reference/data-shapes.md) — the stamp on an incident and the `/sensor` body
 - [Runtime changes](runtime-changes.md) — why the identity needs a restart
+- [Multiple customers on one installation](multi-tenancy.md) — the tenant in the stamp, and who reads it

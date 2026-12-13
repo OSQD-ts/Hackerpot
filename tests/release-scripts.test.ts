@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { baseVersion, bumpVersion, classify, declaredRelease, nextVersion } from "../scripts/next-version.mjs";
+import { baseVersion, bumpVersion, classify, declaredRelease, distTagFor, maintenanceMajor, maintenanceVersion, nextVersion } from "../scripts/next-version.mjs";
 import { setVersion } from "../scripts/set-version.mjs";
 import { cutChangelog } from "../scripts/cut-changelog.mjs";
 
@@ -104,5 +104,54 @@ describe("cut-changelog", () => {
     expect(() => cutChangelog(changelog, "next", "2026-11-25")).toThrow(/semver/);
     expect(() => cutChangelog(changelog, "0.2.0", "25.11.2026")).toThrow(/date/);
     expect(() => cutChangelog("# Changelog\n", "0.2.0", "2026-11-25")).toThrow(/Unreleased/);
+  });
+});
+
+describe("maintenance branches and dist-tags", () => {
+  it("recognises release/<major>.x and nothing else", () => {
+    expect(maintenanceMajor("release/1.x")).toBe(1);
+    expect(maintenanceMajor("refs/heads/release/12.x")).toBe(12);
+    expect(maintenanceMajor("main")).toBeUndefined();
+    expect(maintenanceMajor("release/1.2")).toBeUndefined();
+    expect(maintenanceMajor("release/01.x")).toBeUndefined();
+    expect(maintenanceMajor(undefined)).toBeUndefined();
+  });
+
+  it("releases a patch on the line for a fix", () => {
+    expect(maintenanceVersion("1.4.2", ["fix: backport the path fix"], 1)).toBe("1.4.3");
+    expect(maintenanceVersion("1.4.2", ["docs: a note"], 1)).toBeUndefined();
+    expect(maintenanceVersion("1.4.2", ["fix: x\n\nRelease-As: 1.4.5"], 1)).toBe("1.4.5");
+  });
+
+  it("refuses anything that would leave the line", () => {
+    expect(() => maintenanceVersion("1.4.2", ["feat!: drop the old option"], 1)).toThrow(/breaking change/);
+    expect(() => maintenanceVersion("1.4.2", ["fix: x\n\nBREAKING CHANGE: gone"], 1)).toThrow(/breaking change/);
+    expect(() => maintenanceVersion("1.4.2", ["fix: x\n\nRelease-As: minor"], 1)).toThrow(/patches only/);
+    expect(() => maintenanceVersion("1.4.2", ["fix: x\n\nRelease-As: 2.0.0"], 1)).toThrow(/outside the 1.x line/);
+    expect(() => maintenanceVersion("1.4.2", ["fix: x\n\nRelease-As: 1.5.0"], 1)).toThrow(/changes the minor/);
+    expect(() => maintenanceVersion("1.4.2", ["fix: x\n\nRelease-As: 1.4.3-rc.1"], 1)).toThrow(/stable versions only/);
+    expect(() => maintenanceVersion("2.0.1", ["fix: x"], 1)).toThrow(/not a 1.x version/);
+  });
+
+  it("publishes a maintenance release under v<major>-lts, never latest", () => {
+    expect(distTagFor("1.4.3", { branch: "release/1.x", latest: "2.0.1" })).toBe("v1-lts");
+    // Even when 1.x is still the newest line: the branch alone decides.
+    expect(distTagFor("1.4.3", { branch: "release/1.x", latest: "1.4.2" })).toBe("v1-lts");
+    expect(() => distTagFor("2.0.0", { branch: "release/1.x" })).toThrow(/outside the 1.x line/);
+    expect(() => distTagFor("1.5.0-rc.1", { branch: "release/1.x" })).toThrow(/stable versions only/);
+  });
+
+  it("never moves latest backwards for a tagged older version", () => {
+    expect(distTagFor("1.4.4", { latest: "2.0.1" })).toBe("v1-lts");
+    expect(distTagFor("2.0.0", { latest: "2.0.1" })).toBe("v2-lts");
+    expect(distTagFor("2.0.2", { latest: "2.0.1" })).toBe("latest");
+    expect(distTagFor("2.0.1", { latest: "2.0.1" })).toBe("latest");
+  });
+
+  it("sends prereleases to next and everything else from main to latest", () => {
+    expect(distTagFor("2.1.0-rc.1", { branch: "main", latest: "2.0.1" })).toBe("next");
+    expect(distTagFor("2.1.0", { branch: "main" })).toBe("latest");
+    expect(distTagFor("2.1.0", { branch: "main", latest: "" })).toBe("latest");
+    expect(() => distTagFor("two")).toThrow(/not a semver/);
   });
 });

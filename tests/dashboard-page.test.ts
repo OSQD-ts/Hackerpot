@@ -21,8 +21,8 @@ const bootstrap: DashboardBootstrap = {
   title: 'ops </script><script>alert("x")</script> $& honeypot',
   instance: "edge-1",
   version: "0.1.0",
-  sections: { overview: true, incidents: true, statistics: true, sessions: true, actors: true, intel: true, fleet: false },
-  controls: { testRequest: false, previewPolicy: false, editPolicy: false },
+  sections: { overview: true, incidents: true, statistics: true, sessions: true, actors: true, intel: true, fleet: false, honeytokens: false },
+  controls: { testRequest: false, previewPolicy: false, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false },
   links: [{ label: "Runbook", href: "https://runbook.example" }],
   source: "this process",
   redaction: { credentials: true, maskIp: false },
@@ -169,14 +169,15 @@ describe("dashboard page", () => {
   it("makes every tab a keyboard-reachable tab bound to its panel", () => {
     const tabs = DASHBOARD_MARKUP.match(/<button[^>]*role="tab"[^>]*>/g) ?? [];
     // One per screen: the six sections, Fleet (removed unless the source has sensors to describe),
-    // plus Policy and Reference, which the client removes when no policy control was granted and
-    // never, respectively.
-    expect(tabs).toHaveLength(9);
+    // Suppressions (removed unless triage is configured), Honeytokens (removed unless the source
+    // has a registry), plus Policy and Reference, which the client removes when no policy control
+    // was granted and never, respectively.
+    expect(tabs).toHaveLength(11);
     for (const tab of tabs) {
       expect(tab).toMatch(/aria-controls="pane-[a-z]+"/);
       expect(tab).toMatch(/type="button"/);
     }
     expect(DASHBOARD_MARKUP).toContain('role="tablist"');
-    expect(DASHBOARD_MARKUP.match(/role="tabpanel"/g)).toHaveLength(9);
+    expect(DASHBOARD_MARKUP.match(/role="tabpanel"/g)).toHaveLength(11);
   });
 });

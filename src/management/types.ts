@@ -90,6 +90,13 @@ export interface WebhookConfig {
    * channel. Bounded at the source, so dedupe, the throttle and `minScore` do not apply.
    */
   oplog?: boolean;
+  /**
+   * Deliver only incidents stamped with one of these tenants: one customer's alert channel
+   * receives that customer's incidents and nobody else's. Unset: every incident, as before.
+   * A hook limited to tenants receives no traffic anomalies and no operator log entries,
+   * because both describe the whole process rather than one tenant.
+   */
+  tenants?: string[];
 }
 
 export interface ManagementConfig {

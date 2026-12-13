@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { tenantListProblem } from "../tenancy.js";
 
 /**
  * Named, scoped, expiring management API keys, and the table saying which scope each route
@@ -20,9 +21,17 @@ import { createHash, timingSafeEqual } from "node:crypto";
  * - `stats:read` — aggregate counts: `/stats`.
  * - `ioc:read` — indicators for a blocklist or a sharing feed: `/ioc`, `/ioc.txt`.
  * - `metrics:read` — the Prometheus exposition: `/metrics`.
+ * - `triage:write` — working incidents: status, owner and comments on an incident or a case.
+ *   Reading triage needs `incidents:read`, like the incidents it is about. The one write
+ *   among the scopes, and deliberately narrow: it changes the analysts' notes and nothing the
+ *   honeypot does. Creating or removing a suppression, which changes what alerts, is `admin`.
+ * - `policy:read` — the policy's versions, diffs and proposals: `GET /policy/…`.
+ * - `policy:write` — propose, approve, reject and roll back: `POST /policy/…`. The key's name
+ *   is the identity four-eyes approval compares, so each person needs a key of their own.
+ * - `honeytokens:read` — the planted-token inventory, without material: `/honeytokens`.
  * - `admin` — everything, including the operator log and any route not mapped to a scope.
  */
-export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "admin"] as const;
+export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "triage:write", "policy:read", "policy:write", "honeytokens:read", "admin"] as const;
 export type ManagementScope = (typeof MANAGEMENT_SCOPES)[number];
 
 /** A structured key, as `[[management.keys]]` describes it. */
@@ -40,6 +49,12 @@ export interface ManagementKey {
   scopes: ManagementScope[];
   /** ISO-8601 instant after which the key is refused. A bare date is midnight UTC at its start. */
   expires?: string;
+  /**
+   * The tenants this key may read. Unset: every tenant, as before tenants existed. Set: every
+   * read answers only incidents stamped with one of these tenants, and a route that cannot be
+   * filtered that way refuses the key. See `src/tenancy.ts`.
+   */
+  tenants?: string[];
 }
 
 /** A key as the server holds it: the digest only, never the secret. */
@@ -49,12 +64,15 @@ interface HeldKey {
   scopes: ReadonlySet<ManagementScope>;
   /** Epoch ms, or undefined for a key that never expires. */
   expiresAt: number | undefined;
+  tenants: ReadonlySet<string> | undefined;
 }
 
 /** Who a request authenticated as. */
 export interface AuthenticatedKey {
   name: string;
   scopes: ReadonlySet<ManagementScope>;
+  /** The tenants this key is bound to, or undefined for a key that reads every tenant. */
+  tenants?: ReadonlySet<string> | undefined;
 }
 
 export type KeyCheck =
@@ -87,7 +105,7 @@ export class KeyRing {
   private readonly keys: HeldKey[];
 
   constructor(apiKeys: readonly string[] = [], keys: readonly ManagementKey[] = []) {
-    const held: HeldKey[] = apiKeys.map((secret, i) => ({ name: legacyKeyName(i), digest: sha256(secret), scopes: new Set(["admin"]), expiresAt: undefined }));
+    const held: HeldKey[] = apiKeys.map((secret, i) => ({ name: legacyKeyName(i), digest: sha256(secret), scopes: new Set(["admin"]), expiresAt: undefined, tenants: undefined }));
     for (const key of keys) {
       let digest: Buffer;
       if (key.key !== undefined && key.key !== "") digest = sha256(key.key);
@@ -100,7 +118,16 @@ export class KeyRing {
         expiresAt = parseExpiry(key.expires);
         if (expiresAt === undefined) throw new Error(`management key "${key.name}": expires "${key.expires}" is not a date`);
       }
-      held.push({ name: key.name, digest, scopes: new Set(key.scopes), expiresAt });
+      let tenants: ReadonlySet<string> | undefined;
+      if (key.tenants !== undefined) {
+        // An empty list would bind the key to nothing: it authenticates and every read is empty,
+        // which looks like a quiet sensor rather than a mistake.
+        if (key.tenants.length === 0) throw new Error(`management key "${key.name}": tenants is empty; leave it out for a key that reads every tenant`);
+        const problem = tenantListProblem(key.tenants);
+        if (problem !== undefined) throw new Error(`management key "${key.name}": tenants ${problem}`);
+        tenants = new Set(key.tenants);
+      }
+      held.push({ name: key.name, digest, scopes: new Set(key.scopes), expiresAt, tenants });
     }
     this.keys = held;
   }
@@ -121,12 +148,19 @@ export class KeyRing {
     }
     if (found === undefined) return { ok: false, reason: "invalid" };
     if (found.expiresAt !== undefined && now >= found.expiresAt) return { ok: false, reason: "expired", name: found.name };
-    return { ok: true, key: { name: found.name, scopes: found.scopes } };
+    return { ok: true, key: { name: found.name, scopes: found.scopes, ...(found.tenants !== undefined ? { tenants: found.tenants } : {}) } };
   }
 
   /** Names of the keys already past their date. */
   expired(now: number = Date.now()): string[] {
     return this.keys.filter((key) => key.expiresAt !== undefined && now >= key.expiresAt).map((key) => key.name);
+  }
+
+  /** Every key with an expiry, by name, for the expiry gauge. Names only: no digest leaves here. */
+  expiries(): { name: string; expiresAt: number }[] {
+    const out: { name: string; expiresAt: number }[] = [];
+    for (const key of this.keys) if (key.expiresAt !== undefined) out.push({ name: key.name, expiresAt: key.expiresAt });
+    return out;
   }
 
   /** Names of the keys that expire within `withinMs`, not counting those already expired. */
@@ -143,12 +177,26 @@ export function hasScope(key: AuthenticatedKey, scope: ManagementScope): boolean
 /** What a route needs: a scope, or nothing at all (`public`, like `/health`). */
 export type RouteAccess = ManagementScope | "public";
 
+/**
+ * What a route does for a key bound to tenants. `filtered`: the handler reads only through the
+ * request's tenant-scoped view (the store, the live feed, the per-tenant counters), so a bound
+ * key is admitted and sees its own tenants' data. `refused`: the route has no way to tell one
+ * tenant's data from another's, so a bound key gets 403. Unset means `refused`.
+ */
+export type RouteTenancy = "filtered" | "refused";
+
 export interface RouteScope {
   /** HTTP method, upper case. `GET` also covers `HEAD`. */
   method: string;
   /** The exact pathname, or a pattern tested against it. */
   path: string | RegExp;
   access: RouteAccess;
+  /**
+   * How the route treats a tenant-bound key. Unset is `refused`, for the same reason an
+   * unmapped route needs `admin`: a handler added without saying it filters by tenant must not
+   * hand a tenant's key every tenant's data.
+   */
+  tenants?: RouteTenancy;
 }
 
 /**
@@ -176,12 +224,20 @@ export class RouteScopes {
 
   /** The access a request needs. Unmapped routes need `admin`. */
   accessFor(method: string, pathname: string): RouteAccess {
+    return this.lookup(method, pathname).access;
+  }
+
+  /**
+   * The access a request needs and how it treats a tenant-bound key. An unmapped route needs
+   * `admin` and refuses tenant-bound keys.
+   */
+  lookup(method: string, pathname: string): { access: RouteAccess; tenants: RouteTenancy } {
     const verb = method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase();
     for (const route of this.routes) {
       if (route.method !== verb) continue;
-      if (typeof route.path === "string" ? route.path === pathname : route.path.test(pathname)) return route.access;
+      if (typeof route.path === "string" ? route.path === pathname : route.path.test(pathname)) return { access: route.access, tenants: route.tenants ?? "refused" };
     }
-    return "admin";
+    return { access: "admin", tenants: "refused" };
   }
 
   /** Every entry, most recently registered first. */
@@ -190,28 +246,62 @@ export class RouteScopes {
   }
 }
 
-/** The built-in routes and their scopes. `/stream` is the WebSocket feed's upgrade request. */
+/**
+ * The built-in routes and their scopes. `/stream` is the WebSocket feed's upgrade request.
+ *
+ * `tenants: "filtered"` marks the routes whose handler reads only through the request's
+ * tenant-scoped view; every other route refuses a tenant-bound key. The operator log is the one
+ * built-in read left refused: its entries describe operators and the process, not one tenant.
+ */
 export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
   { method: "GET", path: "/health", access: "public" },
-  { method: "GET", path: "/incidents", access: "incidents:read" },
-  { method: "GET", path: /^\/incidents\/[^/]+$/, access: "incidents:read" },
-  { method: "GET", path: "/sessions", access: "incidents:read" },
-  { method: "GET", path: /^\/sessions\/[^/]+$/, access: "incidents:read" },
-  { method: "GET", path: "/actors", access: "incidents:read" },
-  { method: "GET", path: /^\/actors\/[^/]+$/, access: "incidents:read" },
-  { method: "GET", path: "/stream", access: "incidents:read" },
-  { method: "GET", path: "/stats", access: "stats:read" },
-  { method: "GET", path: "/ioc", access: "ioc:read" },
-  { method: "GET", path: "/ioc.txt", access: "ioc:read" },
-  { method: "GET", path: "/metrics", access: "metrics:read" },
+  { method: "GET", path: "/incidents", access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: /^\/incidents\/[^/]+$/, access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: "/sessions", access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: /^\/sessions\/[^/]+$/, access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: "/actors", access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: /^\/actors\/[^/]+$/, access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: "/stream", access: "incidents:read", tenants: "filtered" },
+  { method: "GET", path: "/stats", access: "stats:read", tenants: "filtered" },
+  { method: "GET", path: "/ioc", access: "ioc:read", tenants: "filtered" },
+  { method: "GET", path: "/ioc.txt", access: "ioc:read", tenants: "filtered" },
+  // Per-tenant counters for a bound key: only the incident counters, none of the process's own.
+  { method: "GET", path: "/metrics", access: "metrics:read", tenants: "filtered" },
   { method: "GET", path: "/oplog", access: "admin" },
   { method: "GET", path: "/ready", access: "public" },
-  { method: "GET", path: "/sensor", access: "stats:read" },
+  // A bound key sees the summary only of a sensor stamped with one of its tenants.
+  { method: "GET", path: "/sensor", access: "stats:read", tenants: "filtered" },
   // Threat-intel exports publish the same first-hand addresses as /ioc (INTEL_EXPORT_SCOPE).
-  { method: "GET", path: "/misp/event.json", access: "ioc:read" },
-  { method: "GET", path: /^\/taxii2(\/.*)?$/, access: "ioc:read" },
+  { method: "GET", path: "/misp/event.json", access: "ioc:read", tenants: "filtered" },
+  { method: "GET", path: /^\/taxii2(\/.*)?$/, access: "ioc:read", tenants: "filtered" },
   // Data-subject requests act on personal data, so they stay admin (ADMIN_ROUTES); listed so
-  // the table says so rather than relying on the unmapped default.
-  { method: "GET", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin" },
-  { method: "DELETE", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin" },
+  // the table says so rather than relying on the unmapped default. A bound key exports only its
+  // tenants' records, and erases only an address whose records are all its tenants'.
+  { method: "GET", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin", tenants: "filtered" },
+  { method: "DELETE", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin", tenants: "filtered" },
+  // Triage: reads go with the incidents they describe; status, owner and comments are
+  // `triage:write`; suppressions change what alerts, so creating and removing them is admin.
+  { method: "GET", path: "/triage", access: "incidents:read" },
+  { method: "POST", path: "/triage/bulk", access: "triage:write" },
+  { method: "GET", path: /^\/(incidents|cases)\/[^/]+\/triage$/, access: "incidents:read" },
+  { method: "PATCH", path: /^\/(incidents|cases)\/[^/]+\/triage$/, access: "triage:write" },
+  { method: "POST", path: /^\/(incidents|cases)\/[^/]+\/comments$/, access: "triage:write" },
+  { method: "GET", path: "/suppressions", access: "incidents:read" },
+  { method: "POST", path: "/suppressions", access: "admin" },
+  { method: "DELETE", path: /^\/suppressions\/[^/]+$/, access: "admin" },
+  // Controlled policy changes (see src/management/policy-routes.ts). Reading the rules is its
+  // own scope rather than stats:read: a rule can name the operator's own address ranges.
+  { method: "GET", path: "/policy/versions", access: "policy:read" },
+  { method: "GET", path: /^\/policy\/versions\/[^/]+$/, access: "policy:read" },
+  { method: "GET", path: "/policy/diff", access: "policy:read" },
+  { method: "GET", path: "/policy/proposals", access: "policy:read" },
+  { method: "GET", path: /^\/policy\/proposals\/[^/]+$/, access: "policy:read" },
+  { method: "POST", path: "/policy/proposals", access: "policy:write" },
+  { method: "POST", path: /^\/policy\/proposals\/[^/]+\/(approve|reject)$/, access: "policy:write" },
+  { method: "POST", path: /^\/policy\/rollback\/[^/]+$/, access: "policy:write" },
+  // Where bait is planted, without the bait itself. Planting and retiring change what is watched.
+  { method: "GET", path: "/honeytokens", access: "honeytokens:read" },
+  { method: "GET", path: /^\/honeytokens\/[^/]+$/, access: "honeytokens:read" },
+  { method: "POST", path: "/honeytokens", access: "admin" },
+  { method: "POST", path: /^\/honeytokens\/[^/]+\/retire$/, access: "admin" },
 ];

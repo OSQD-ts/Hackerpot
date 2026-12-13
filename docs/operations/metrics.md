@@ -1,6 +1,6 @@
 # Metrics
 
-The Prometheus exposition, and the two series worth alerting on.
+The Prometheus exposition, the series worth alerting on, and the shipped monitoring pack.
 
 ← [Documentation](../index.md) · [Operations](index.md)
 
@@ -112,9 +112,21 @@ without TLS the listener starts and warns. In the library, pass `tls: { cert, ke
 | `hackerpot_evaluation_duration_ms` | histogram | time spent evaluating a request, per evaluation (a request whose body is inspected is evaluated twice), bucketed at bothandlerjs's own bounds from 0.05 to 100 ms |
 | `hackerpot_stream_dropped_total` | counter | live-feed incidents dropped for viewers that stopped reading |
 | `hackerpot_management_refused_total{reason}` | counter | management API requests refused: `unauthenticated` (no or wrong key), `expired`, `forbidden` (a valid key outside its [scopes](management-api.md#scoped-keys)), `throttled` (the failed-auth backoff). Management API only; every reason is present from the first scrape |
-| `hackerpot_sink_sent_total{sink}` | counter | events a [SIEM sink](alert-sinks.md#the-bounds-every-siem-sink-holds) delivered (`splunk`, `kafka`, `otel`); present once any sink is configured |
-| `hackerpot_sink_dropped_total{sink,reason}` | counter | events a sink dropped: `queue_full` before sending (for `syslog`, the collector unavailable or not draining), `failed` after every retry |
+| `hackerpot_sink_sent_total{sink}` | counter | events a [SIEM sink](alert-sinks.md#the-bounds-every-siem-sink-holds) delivered (`splunk`, `kafka`, `otel`, and the [paging sinks](paging.md) `pagerduty`, `opsgenie`, `servicenow`, `jira`); present once any sink is configured |
+| `hackerpot_sink_dropped_total{sink,reason}` | counter | events a sink dropped: `queue_full` before sending (for `syslog`, the collector unavailable or not draining), `failed` after every retry, `rate_capped` (paging sinks) not sent because the sink was over its `max_per_hour` |
 | `hackerpot_sink_queued{sink}` | gauge | events waiting in a sink's queue |
+| `hackerpot_triage_total{detector,status}` | counter | [triage](triage.md) status changes by the incident's detector; with `[triage]` on |
+| `hackerpot_triage_open` | gauge | triage records that are `new` or `acknowledged` |
+| `hackerpot_triage_suppressed_total` | counter | hits a [suppression](triage.md#suppressions) covered: recorded and scored, not alerted |
+| `hackerpot_triage_suppressions` | gauge | live suppressions |
+| `hackerpot_build_info{version,config_hash,sensor,site}` | gauge | always 1: the running version, the [configuration hash](fleet.md#status-drift-and-skew), the sensor id and its site, for joining any series to a sensor and spotting version skew and configuration drift. Standalone; an embedded `ManagementServer` reports its own version and sensor id with an empty hash |
+| `hackerpot_ready` | gauge | 1 while `/ready` would answer 200, 0 otherwise; on the management API, the metrics listener and the OTLP push |
+| `hackerpot_readiness_check{check}` | gauge | each [readiness](management-api.md#readiness) check, 1 passing and 0 failing, by the same coarse names `/ready` shows (`store`, `listener:http`, `shutdown`) |
+| `hackerpot_management_key_expiry_seconds{key}` | gauge | seconds until each `[[management.keys]]` entry with `expires` stops working, negative once it has; by key name, never a secret or digest. Keys that never expire have no series. Management API only |
+| `hackerpot_webhook_dropped_total{source}` | counter | webhook deliveries dropped at a hook's in-flight cap: `webhooks` for top-level `[[webhooks]]`, `management` for `[[management.webhooks]]` |
+| `hackerpot_store_errors_total` | counter | store operations that failed: a hit not recorded, a prior score not read, a connection lost. Standalone; present from the first scrape |
+| `hackerpot_retention_sweep_failures_total` | counter | [retention](privacy.md#retention) sweeps that failed and will be retried next tick. Standalone |
+| `hackerpot_oplog_write_errors_total` | counter | [operator-log](operator-log.md) entries that could not be written; present when `[oplog] path` is set |
 | `hackerpot_active_blocks` | gauge | standalone: current blocklist size |
 | `hackerpot_tracked_ips` | gauge | standalone: addresses with an activity window |
 
@@ -166,6 +178,25 @@ a sink that drops rather than queues is only safe if the drops are watched.
   expr: sum by (sink, reason) (increase(hackerpot_sink_dropped_total[15m])) > 0
 ```
 
+## The monitoring pack
+
+These three, and fifteen more, ship ready to load: a Prometheus rule file with `promtool` unit
+tests, three Grafana dashboards (overview, operations, fleet), and both again as optional Helm
+templates. Every series an alert reads exists from the first scrape, at zero, so a rule has
+something to evaluate before the first failure rather than only after it. Each rule links its
+runbook; [alerts](alerts.md) has the rules, the dashboards and every runbook.
+
+| Alert | Reads |
+| --- | --- |
+| `HackerpotSensorDown`, `HackerpotSensorsAbsent` | `up` |
+| `HackerpotNotReady`, `HackerpotReadinessCheckFailing` | `hackerpot_ready`, `hackerpot_readiness_check` |
+| `HackerpotBlocksWithoutProof`, `HackerpotDetectorFailing` | `hackerpot_downgrades_total`, `hackerpot_detector_failures_total` |
+| `HackerpotSinkDropping`, `HackerpotWebhookDropping`, `HackerpotLiveFeedDropping` | `hackerpot_sink_dropped_total`, `hackerpot_webhook_dropped_total`, `hackerpot_stream_dropped_total` |
+| `HackerpotManagementRefusalsSpiking`, `HackerpotManagementKeyBruteForce` | `hackerpot_management_refused_total` |
+| `HackerpotManagementKeyExpiringSoon`, `HackerpotManagementKeyExpired` | `hackerpot_management_key_expiry_seconds` |
+| `HackerpotStoreErrors`, `HackerpotRetentionSweepFailing`, `HackerpotOperatorLogWriteErrors` | `hackerpot_store_errors_total`, `hackerpot_retention_sweep_failures_total`, `hackerpot_oplog_write_errors_total` |
+| `HackerpotVersionSkew`, `HackerpotConfigDrift` | `hackerpot_build_info` |
+
 ## Pushed over OTLP
 
 ```toml
@@ -187,16 +218,29 @@ whichever way it is collected.
 | labels | data-point attributes |
 
 Metric names are kept as they are (`hackerpot_incidents_total`), so a dashboard written against the
-scrape reads the push too. The resource carries `service.name = "hackerpot"` and `service.version`,
+scrape reads the push too, readiness gauges included. The resource carries `service.name = "hackerpot"` and `service.version`,
 plus `resource_attributes`. A push still running when the next is due is skipped rather than
 doubled; a failed push is reported once per outage and not retried, since the next carries the same
 cumulative totals. Incidents themselves go to `/v1/logs`; see
 [alert sinks](alert-sinks.md#opentelemetry).
 
+## Traces
+
+With `[otel] traces = true`, spans go to `<endpoint>/v1/traces` beside the metrics: one tree per
+evaluated request (detectors, policy, the proof guard, the action), one span per protocol session,
+per sink delivery and per management request. Proof incidents and failed deliveries are always
+kept, the rest at `trace_sample_ratio` (default 0.05), and an attacker's `traceparent` is never
+adopted. The span catalogue and the trust rules are on [alert sinks](alert-sinks.md#traces); what
+it costs is on [performance](performance.md#tracing-cost). The span queue's own counters appear
+here as `sink="otel_traces"`.
+
 ## Related
 
+- [Alerts](alerts.md) — the shipped rules, dashboards and runbooks
+- [Performance](performance.md) — measured throughput, latency and sizing
 - [The audit](audit.md) — anomalies rather than counts
 - [Alert sinks](alert-sinks.md#opentelemetry) — incidents over OTLP, and the sinks whose drops are counted here
 - [Management API](management-api.md) — the other place `/metrics` lives
 - [Edge bans](edge-bans.md) — turning `verdict` lines into firewall bans
 - [The proof guard](../concepts/the-guard.md) — what `downgrades_total` counts
+- [Incident triage](triage.md) — the triage and suppression series

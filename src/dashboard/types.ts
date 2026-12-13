@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Clock } from "../internal/clock.js";
 import type { OperatorLog } from "../oplog.js";
+import type { TriageService } from "../triage/service.js";
+import type { PolicyChanges } from "../policy/changes.js";
 
 /**
  * How a viewer proves they may read the dashboard.
@@ -17,14 +19,15 @@ export type DashboardAuth =
    * HTTP Basic. Both halves are compared in constant time. `role` is what the one account may
    * do; default `"admin"`, which is what this mode always meant: every granted control.
    */
-  | { username: string; password: string; role?: DashboardRole }
+  | { username: string; password: string; role?: DashboardRole; tenants?: readonly string[] }
   /**
    * A shared secret, accepted as `Authorization: Bearer <token>` or as `?token=<token>` so a
    * link can be opened directly. The query form lands in browser history and proxy logs:
    * fine for a laptop, a poor idea for a shared deployment. `role` as for Basic, default
-   * `"admin"`.
+   * `"admin"`. `tenants`, for either, limits the account to those tenants' data; see
+   * {@link DashboardIdentity.tenants}.
    */
-  | { token: string; role?: DashboardRole }
+  | { token: string; role?: DashboardRole; tenants?: readonly string[] }
   /**
    * Your own check: a session cookie, an SSO header your gateway sets, an mTLS subject.
    * Return `true` or a non-empty string (such as the viewer's name) to admit, and anything
@@ -47,7 +50,15 @@ export type DashboardAuth =
   | false;
 
 /** What an `authorize` hook may answer: refuse, admit, admit by name, or admit with a role. */
-export type DashboardAuthorizeAnswer = boolean | string | { name: string; role?: DashboardRole };
+export type DashboardAuthorizeAnswer = boolean | string | { name: string; role?: DashboardRole; tenants?: readonly string[] };
+
+/**
+ * Tenant id → the group names whose members may read that tenant's data, for single sign-on
+ * and forward auth. The key `"*"` names the provider's own staff, who read every tenant. With a
+ * map set, somebody in none of its groups is refused: a person the provider forgot to map must
+ * not fall through to seeing every customer.
+ */
+export type DashboardTenantMap = Readonly<Record<string, readonly string[]>>;
 
 /**
  * What a signed-in person may do, within the controls the deployment granted.
@@ -107,6 +118,8 @@ export interface DashboardOidcOptions {
   roles?: DashboardRoleMap;
   /** The role of somebody whose groups match nothing. Default `"none"`: refused. */
   defaultRole?: DashboardRole | "none";
+  /** Groups per tenant, from the same claim as the roles. Unset: nobody is tenant-bound. See {@link DashboardTenantMap}. */
+  tenants?: DashboardTenantMap;
   /** Admit only these email domains (from a verified `email` claim). Empty admits any. */
   allowedDomains?: readonly string[];
   /** Claims that must hold a value: `{ "email_verified": "true" }`. An array claim must contain it. */
@@ -146,6 +159,8 @@ export interface DashboardForwardAuthOptions {
   roles?: DashboardRoleMap;
   /** The role of somebody whose groups match nothing. Default `"none"`: refused. */
   defaultRole?: DashboardRole | "none";
+  /** Groups per tenant, from the groups header. Unset: nobody is tenant-bound. See {@link DashboardTenantMap}. */
+  tenants?: DashboardTenantMap;
 }
 
 /** Who is looking at the dashboard, as far as the configured authentication can say. */
@@ -155,6 +170,12 @@ export interface DashboardIdentity {
   role: DashboardRole;
   /** How they got in. */
   via: "none" | "basic" | "token" | "authorize" | "oidc" | "forward-auth";
+  /**
+   * The tenants this person may read, when they are bound to some. Absent: every tenant, as
+   * before tenants existed. Present: every read, every aggregate, the live feed and the Fleet
+   * screen hold only these tenants' data.
+   */
+  tenants?: readonly string[];
 }
 
 /**
@@ -226,6 +247,13 @@ export interface DashboardSections {
    * or several of them — since an engine in this process has no fleet to describe.
    */
   fleet?: boolean;
+  /**
+   * The planted-token inventory: each registered honeytoken, where it was planted, whether it
+   * has been used and how often. Never the token material. Shown only when the source has a
+   * registry: an engine in this process with `honeytokens`, or a management API serving
+   * `/honeytokens` to this dashboard's key.
+   */
+  honeytokens?: boolean;
 }
 
 /**
@@ -267,6 +295,25 @@ export interface DashboardControls {
    * captured data that page already shows.
    */
   editPolicy?: boolean;
+  /**
+   * Work incidents from the page: set a status, take or assign one, comment, and acknowledge a
+   * page of them at once. Needs {@link DashboardOptions.triage}. Changes the analysts' notes and
+   * nothing the honeypot does; an `analyst` may use it.
+   */
+  triage?: boolean;
+  /**
+   * Create and remove suppressions: rules that stop matching new incidents alerting. Needs
+   * {@link DashboardOptions.triage} and authentication. A suppression never changes detection,
+   * scoring or the proof guard, but it does decide what pages somebody, so it is `admin` only.
+   */
+  suppress?: boolean;
+  /**
+   * Retire a planted honeytoken from the Honeytokens screen, so it is no longer watched. Like
+   * `editPolicy` it changes what the honeypot does to later requests, so it needs
+   * authentication and is an `admin` power. Planting stays off the page: a new token's material
+   * would have to be shown, and the page never shows material.
+   */
+  retireHoneytokens?: boolean;
 }
 
 /** What is removed from incidents before they reach a browser. */
@@ -354,10 +401,25 @@ export interface DashboardOptions {
    */
   operatorLog?: OperatorLog;
   /**
+   * Controlled policy changes for the engine this dashboard shows: the Policy screen's history,
+   * diffs, rollback and proposals, and what `editPolicy` does (a version, or a proposal when
+   * approval is required). Only for an engine in this process: a dashboard reading another
+   * process's management API would attribute every approval to its own key, so it leaves
+   * these to that API and the `hackerpot policy` commands. See `PolicyChanges`.
+   */
+  policyChanges?: PolicyChanges;
+  /**
    * Called with every sign-in, sign-out, refused sign-in and refused control, naming who when
    * the authentication can. For an audit trail. A throwing callback is ignored.
    */
   onAccess?: (event: DashboardAccessEvent) => void;
+  /**
+   * Incident triage: statuses, owners and comment threads on the Incidents screen, the
+   * Suppressions screen, and the noisy-detectors panel. Reading needs only this; changing
+   * anything also needs the `triage` or `suppress` control. Share one service with the
+   * management API so both surfaces see the same records. See `TriageService`.
+   */
+  triage?: TriageService;
 }
 
 /**
@@ -383,6 +445,11 @@ export interface DashboardServer {
   readonly port: number;
   readonly host: string;
   readonly clients: number;
+  /**
+   * Swaps the token, the basic-auth password or the OIDC client secret in place, keeping every
+   * open stream and signed-in session. False when this auth mode has no such credential.
+   */
+  rotateCredentials(credentials: { token?: string; password?: string; clientSecret?: string }): boolean;
   /** Stops listening, drops every stream, unsubscribes. Idempotent. */
   close(): Promise<void>;
 }
@@ -401,11 +468,13 @@ export interface DashboardBootstrap {
   links: Array<{ label: string; href: string }>;
   /** Where the data comes from, e.g. `"this process"` or `"management API at http://10.0.0.5:9500"`. */
   source: string;
+  /** True when triage is configured, so the page shows statuses and the Suppressions screen. */
+  triage?: boolean;
   redaction: Required<DashboardRedaction>;
   /**
    * Who is looking, when the authentication names them, and how to sign out. Absent when the
    * mode names nobody. `csrf` is the token a single sign-on session's writes must carry in
    * `x-hackerpot-csrf`.
    */
-  viewer?: { name: string; role: DashboardRole; signOut?: string; csrf?: string };
+  viewer?: { name: string; role: DashboardRole; signOut?: string; csrf?: string; tenants?: string[] };
 }

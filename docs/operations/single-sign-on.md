@@ -69,7 +69,7 @@ sign-in, and the client secret presented with `client_secret_basic` (the default
 | --- | --- |
 | The `state` in the callback is the one this browser was given (a short-lived `hackerpot-login` cookie), and is used once | otherwise somebody could finish *their* sign-in in your browser by sending you their callback link, and you would be using the dashboard as them |
 | Signature against the provider's JWKS, found by discovery from `issuer` | the key comes from the provider, never from the token |
-| Algorithm is RS256/384/512, PS256/384/512, ES256/384/512 or EdDSA, and the key's type fits it | `alg: none` is an unsigned token; an HMAC "signed" with the provider's *public* key would let anybody holding that key sign |
+| Algorithm is RS256/384/512, PS256/384/512, ES256/384/512 or EdDSA (not in [FIPS mode](fips.md)), and the key's type fits it | `alg: none` is an unsigned token; an HMAC "signed" with the provider's *public* key would let anybody holding that key sign |
 | `iss` equals the issuer the provider publishes | a token from another provider, or another authentik application, is not one for this dashboard |
 | `aud` contains `client_id`; `azp` is `client_id` when present, and present when there are several audiences | a token minted for another client of the same provider is refused |
 | `exp`, `iat`, `nbf`, with `clock_skew_ms` (60 s) of tolerance | an expired or future token is refused |
@@ -131,6 +131,28 @@ wins, so a person in both `staff` and `hackerpot-admins` is an admin. `default_r
 somebody whose groups match nothing, which is the safe answer for a provider shared with other
 applications; set `"viewer"` to let everybody the provider admits read.
 
+### Tenants
+
+On an installation serving several customers (see
+[multiple customers on one installation](multi-tenancy.md)), the same claim also says which
+customers' incidents a person reads:
+
+```toml
+[dashboard.oidc.tenants]
+"*" = ["soc-analysts"]          # the provider's own staff: every tenant
+acme = ["acme-security"]
+globex = ["globex-security"]
+```
+
+A person is bound to every tenant one of their groups maps to; `"*"` lifts the binding. With any
+entry in the table, a person in none of its groups is refused (`"none of their groups maps to a
+tenant"`) rather than shown every tenant. Without the table nobody is bound, as before. Forward auth
+takes the same table as `[dashboard.forward_auth.tenants]`, read from its groups header, and an
+`authorize` hook may answer `{ name, role, tenants }`.
+
+A bound person sees only their tenants' incidents, statistics and sensors; the engine's own
+controls, its notices and the shared saved filters are not offered to them, whatever their role.
+
 ### Every key
 
 | Key | Default | |
@@ -144,6 +166,7 @@ applications; set `"viewer"` to let everybody the provider admits read.
 | `token_endpoint_auth` | automatic | `client_secret_basic`, `client_secret_post` or `none` |
 | `role_claim` | `"groups"` | dotted path |
 | `default_role` | `"none"` | |
+| `tenants` | `{}` | tenant id (or `"*"`) to the groups that read it; see [tenants](#tenants) |
 | `allowed_domains` | `[]` | verified email domains admitted |
 | `required_claims` | `{}` | `{ email_verified = "true" }`; an array claim must contain the value |
 | `post_logout_redirect_uri` | the dashboard | where the provider returns the browser after signing out; register it there |
@@ -406,3 +429,5 @@ The shape is in [data shapes](../reference/data-shapes.md#dashboard-access-event
 - [Configuration](../reference/configuration.md#dashboardoidc): every key in `[dashboard.oidc]` and `[dashboard.forward_auth]`
 - [Environment](../reference/environment.md): `DASHBOARD_OIDC_CLIENT_SECRET`
 - [Design decisions](../design/decisions.md#roles-narrow-controls-and-come-from-the-identity-provider): why roles, and what they cost
+- [Multiple customers on one installation](multi-tenancy.md): binding people to tenants
+- [Integration tests](../testing/integration.md): the sign-in run against a real Keycloak

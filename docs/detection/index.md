@@ -52,7 +52,8 @@ client-anomaly  rate-spike  repeat-actor  honeytoken
 
 The `honeytoken` here watches only the secrets the built-in decoys hand out
 ([seeded secrets](decoys.md#seeded-secrets)). Tokens you planted yourself need a `honeytokenDetector`
-of your own, which replaces it.
+of your own, which replaces it, or the [honeytoken registry](honeytoken-registry.md), which the
+standalone service wires into it.
 
 Three more ship and are **opt-in**, each for a reason (as are `path-novelty` and `marker-drift`, which
 need middleware mode):
@@ -116,5 +117,6 @@ synchronous except `crawler-verification`.
 
 - [The detectors](detectors.md) — every one, in detail
 - [Decoys](decoys.md) · [Traps and honeytokens](traps-and-honeytokens.md) · [Verification](verification.md)
+- [The honeytoken registry](honeytoken-registry.md) — planting, tracking and retiring tokens across your own systems
 - [Shadow mode](shadow-mode.md) — trial a detector before it counts
 - [Writing a detector](writing-a-detector.md)

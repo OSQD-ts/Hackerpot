@@ -38,6 +38,12 @@ jobs:
       - name: The committed dashboard client bundle is current
         run: npm run client:check
 
+      # The TypeScript API, config keys, CLI and management API, as committed in api/. A
+      # surface change without its report fails here with the command that fixes it, so every
+      # change to what 1.0 freezes reaches review as a diff (docs/start/stability.md).
+      - name: The public surface reports are current
+        run: npm run api:check
+
       - name: Lint
         run: npm run lint
 

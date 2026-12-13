@@ -1,0 +1,10 @@
+# Shown on the "New issue" page. A security report in a public issue is disclosed to everyone
+# the moment it is filed, so the first link sends it to a private advisory instead.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/OSQD-ts/Hackerpot/security/advisories/new
+    about: Privately, through GitHub's vulnerability reporting. Never in a public issue. See SECURITY.md.
+  - name: Security policy and supported versions
+    url: https://github.com/OSQD-ts/Hackerpot/blob/main/SECURITY.md
+    about: Response targets, disclosure, and which versions get fixes.

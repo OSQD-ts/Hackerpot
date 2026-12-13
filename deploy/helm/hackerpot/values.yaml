@@ -96,6 +96,19 @@ secrets:
   dashboardPassword: ""
   redisUrl: ""
 
+# Secrets mounted as files, for `file:` references in the config ([secrets] in
+# docs/operations/secrets.md). Each entry mounts one existing Secret read-only at
+# /run/secrets/<name>/<key>, mode 0440, group-readable through fsGroup. Then point a key at
+# it in `config`, e.g.  [privacy] key = "file:/run/secrets/hackerpot-privacy/key".
+# A rotated Secret reaches the mounted file within the kubelet sync period (unless the
+# mount uses subPath, which this chart never does); [secrets] refresh_seconds picks it up
+# without a restart for the keys that can be swapped live.
+#   secretFiles:
+#     - name: hackerpot-privacy      # mounted at /run/secrets/hackerpot-privacy
+#       secretName: hackerpot-privacy
+#       items: []                     # optional: [{key: key, path: key}]
+secretFiles: []
+
 # A shared Redis for scores and blocks ([store.redis]); required for replicaCount > 1.
 # The URL comes from the Secret (redis-url), since it usually carries a password.
 redis:
@@ -171,6 +184,28 @@ serviceMonitor:
   interval: 30s
   scrapeTimeout: 10s
   labels: {}
+
+# The alert rules from deploy/monitoring/prometheus as a PrometheusRule, for the Prometheus
+# Operator. Each rule links its runbook in docs/operations/alerts.md.
+prometheusRule:
+  enabled: false
+  # Regex for the scrape job the rules watch. Empty: the internal Service's name, which is the
+  # job the ServiceMonitor above produces.
+  jobSelector: ""
+  labels: {}
+
+# The Grafana dashboards from deploy/monitoring/grafana (overview, operations, fleet) as a
+# ConfigMap the Grafana sidecar loads. They pick their data source from a variable, so no UID
+# needs editing.
+grafanaDashboards:
+  enabled: false
+  # What the sidecar watches for; kube-prometheus-stack's default is grafana_dashboard: "1".
+  labels:
+    grafana_dashboard: "1"
+  # e.g. grafana_folder: HackerPot, for a sidecar configured to read folders from an annotation.
+  annotations: {}
+  # Where the ConfigMap goes, when the sidecar only watches its own namespace. Empty: the release's.
+  namespace: ""
 
 podDisruptionBudget:
   enabled: false

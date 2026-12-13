@@ -1,13 +1,89 @@
 # Security
 
+How to report a vulnerability in hackerpot, what happens after you do, and which versions get
+fixes. The second half of this file is the threat model: what hackerpot defends against and
+what it does not.
+
 ## Reporting a vulnerability
 
-Email **platosz.michal@gmail.com** with `[hackerpot]` in the subject. Please do not open a
-public issue for anything exploitable. Include a reproduction if you can; you will get an
-acknowledgement within a few days.
+**Do not open a public issue, discussion or pull request for anything exploitable.** Report it
+privately, by either of:
 
-Supported versions: the latest published release of `@osqd/hackerpot` and the
-`ghcr.io/osqd-ts/hackerpot` image built from it.
+1. **GitHub private vulnerability reporting** (preferred): the repository's
+   [Security tab → Report a vulnerability](https://github.com/OSQD-ts/Hackerpot/security/advisories/new).
+   The report, the discussion and the fix are kept in a private advisory until disclosure.
+2. **Email** to **platosz.michal@gmail.com** with `[hackerpot security]` in the subject, if you
+   cannot use GitHub. Ask for a key in the first message if you want to encrypt the details.
+
+Please include what you can of: the affected version (`hackerpot --version`) and how it runs
+(middleware, standalone, container), the configuration that matters (with secrets removed), a
+reproduction, and what an attacker gains. A report without a reproduction is still welcome.
+
+In scope: the published package `@osqd/hackerpot`, the `ghcr.io/osqd-ts/hackerpot` image, the
+Helm chart and manifests in `deploy/`, and the release pipeline. Out of scope: the threat model's
+[out-of-scope list](#out-of-scope), the local demo and `simulate` scripts, and findings that need
+an attacker who already controls the host, the config file or a management key with `admin`.
+
+## Supported versions
+
+| Version | Supported | Gets |
+| --- | --- | --- |
+| 0.4.x (latest release) | Yes | All fixes |
+| Older 0.x | No | Upgrade to the latest release |
+
+From 1.0 on, the newest minor of the current major gets every fix, and the previous major is
+supported for twelve months after the next major ships: bug and security fixes for six months,
+security fixes only for the remaining six. The full policy, and how a long-term-support line is
+released under the npm dist-tag `v<major>-lts`, is in
+[stability and support](docs/start/stability.md#support-windows). This table is updated with
+every major release.
+
+## What happens after you report
+
+| Step | Target |
+| --- | --- |
+| Acknowledgement that the report arrived and is being read | 3 working days |
+| Triage: reproduced or not, severity assigned (CVSS v4.0), affected versions named, and told to you | 7 days |
+| Fix released, by severity | **Critical** 7 days · **High** 30 days · **Medium** 90 days · **Low** next scheduled release |
+
+These are targets for a project maintained by one person, not a contract; you will be told if one
+is going to be missed, and why. Severity accounts for how hackerpot is deployed: a flaw that lets
+an attacker block a real visitor in middleware mode, read captured data, or reach the management
+API is rated as the harm it does to the protected application, not as a bug in a honeypot.
+
+You will be kept informed at each step, and asked to check the fix if you are willing.
+
+## Advisories, CVEs and disclosure
+
+- **A GitHub Security Advisory is opened for every confirmed vulnerability**, in draft, with you
+  invited as a collaborator. The fix is developed in the advisory's private fork, so nothing
+  public shows it before the release.
+- **A CVE is requested through GitHub**, which is a CVE Numbering Authority, for every
+  vulnerability of low severity or above in a released version.
+- **Coordinated disclosure.** The advisory is published, and the details made public, when the
+  fixed release is out, or 90 days after the report, whichever comes first. The date can move by
+  agreement: earlier if the issue is already public or exploited, later if a fix needs more time
+  and you agree. If it is being exploited in the wild, the fix and the advisory go out as soon as
+  the fix exists.
+- **Embargo.** Until publication, please keep the details to yourself and the advisory. Downstream
+  users with a large deployment may be told in advance under the same embargo, only with your
+  agreement.
+- **Credit.** You are credited by name or handle in the advisory and the changelog, unless you ask
+  not to be. There is no bug bounty.
+
+## How fixes are released and announced
+
+A security fix is released like any other fix, through the automated
+[publish workflow](.github/workflows/publish.yml), as a patch release of every supported line:
+on `main`, and on each `release/<major>.x` maintenance branch still in its support window. Then:
+
+- the GitHub Security Advisory is published with the CVE, the affected and fixed versions, the
+  severity, workarounds if any, and credit; GitHub sends it to everyone watching the repository
+  and Dependabot raises it in dependent projects;
+- `npm audit` reports it for every affected version once the advisory is in the GitHub Advisory
+  Database;
+- the changelog entry for the fixed version names the advisory under **Security**;
+- the release notes link the advisory.
 
 Every release is verifiable: the npm package carries npm provenance (`npm audit signatures`),
 each image is signed by digest with cosign keyless signing and carries a signed CycloneDX SBOM

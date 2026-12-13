@@ -13,7 +13,7 @@
  */
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildDashboardOptions, buildDashboardSource, buildDetectors, ConfigError, configuredDecoys, createStore, loadConfig } from "./config/index.js";
+import { buildDashboardOptions, buildDashboardSource, buildDetectors, ConfigError, configuredDecoys, createStore, createTriageService, loadConfig } from "./config/index.js";
 import { buildMispEvent, buildMispFeed, buildStixBundle, collectObservations } from "./intel/index.js";
 import { dashboardAccessLine, startDashboard } from "./dashboard/index.js";
 import { DEFAULT_TRAP_PATHS } from "./detectors/index.js";
@@ -22,8 +22,20 @@ import { generateRobotsTxt } from "./robots.js";
 import { readStdin, runService, SERVICE_USAGE } from "./service.js";
 import type { HoneypotHit } from "./types.js";
 import { PRIVACY_USAGE, STORE_USAGE, privacyCommand, storeCommand } from "./data-cli.js";
+import { TOKENS_USAGE, tokensCommand } from "./tokens-cli.js";
 import { VERSION } from "./version.js";
 import { GENESIS_HASH, rotatedOperatorLogs, verifyOperatorLog } from "./oplog.js";
+import { applySecurityConfig } from "./config/security.js";
+import { fipsMode } from "./internal/fips.js";
+import { buildComplianceReport, renderComplianceHtml, renderComplianceMarkdown } from "./compliance.js";
+import { parseDuration } from "./config/reader.js";
+import { POLICY_USAGE, policyCommand } from "./policy-cli.js";
+import { checkSecretReferences, loadResolvedConfig } from "./config/secrets.js";
+
+/** Commands that use credentials run on the resolved config; a provider's warnings go to stderr. */
+function loadForUse(path: string | undefined): ReturnType<typeof loadResolvedConfig> {
+  return loadResolvedConfig({ path, onWarning: (message) => process.stderr.write(`hackerpot: warning: ${message}\n`) });
+}
 
 const USAGE = `hackerpot ${VERSION} — a honeypot for TypeScript servers
 
@@ -36,10 +48,14 @@ const USAGE = `hackerpot ${VERSION} — a honeypot for TypeScript servers
   hackerpot detectors [options]        List the detectors the config installs
   hackerpot robots [options]           A robots.txt disallowing the decoys and trap paths
   hackerpot oplog verify [file…]       Check the operator log's hash chain (exit 1 if broken)
+  hackerpot policy <command>           Diff two files' policies; list, show or roll back versions
   hackerpot healthcheck [options]      Probe a running service; exits 0 when it is ready
   hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
   hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
   hackerpot store <command>            Decrypt or re-key the file store
+  hackerpot report compliance [options] An evidence pack for auditors (read-only)
+  hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
+  hackerpot tokens <command>           Plant, list, retire and report on honeytokens
   hackerpot --help | --version
 
 Every command takes -c, --config <path> (env: HACKERPOT_CONFIG).
@@ -85,9 +101,22 @@ export options
   --out <file|dir>               Where to write. stix and misp default to stdout; misp-feed
                                  needs a directory, created if missing
 
+report compliance options
+  --since <when>          Only records at or after this: an ISO-8601 instant, or a
+                          duration back from now such as 90d. Default: every record.
+  --format json|md|html   Default md.
+  --out <file>            Write here instead of stdout.
+  --management-url <url>  Also read a running service's /ready and /sensor, to show
+                          that what runs matches this config.
+  --api-key <key>         A key with stats:read for it (env: HACKERPOT_MANAGEMENT_API_KEY).
+  Not legal advice. See docs/operations/compliance.md.
+
 ${PRIVACY_USAGE}
 
 ${STORE_USAGE}
+
+${POLICY_USAGE}
+${TOKENS_USAGE}
 
 ${SERVICE_USAGE.split("\n").slice(3).join("\n")}`;
 
@@ -145,14 +174,26 @@ export async function main(argv: readonly string[]): Promise<number> {
       return 0;
     }
     if (first === "dashboard") return await dashboard(rest);
-    if (first === "detectors") return detectors(rest);
-    if (first === "robots") return robots(rest);
+    if (first === "detectors") return await detectors(rest);
+    if (first === "robots") return await robots(rest);
+    if (first === "secrets") return await secrets(rest);
     if (first === "oplog") return oplog(rest);
     if (first === "healthcheck") return await healthcheck(rest);
     if (first === "export") return await exportIntel(rest);
+    if (first === "report") return await report(rest);
+    if (first === "policy") {
+      const args = [...rest];
+      const configPath = configPathOf(args);
+      return await policyCommand(args, () => loadConfig({ path: configPath }));
+    }
+    if (first === "tokens") {
+      const args = [...rest];
+      return await tokensCommand(loadConfig({ path: configPathOf(args) }), args);
+    }
     if (first === "privacy" || first === "store") {
       const args = [...rest];
-      const config = loadConfig({ path: configPathOf(args) });
+      const config = await loadForUse(configPathOf(args));
+      applySecurityConfig(config);
       return first === "privacy" ? await privacyCommand(config, args) : await storeCommand(config, args);
     }
 
@@ -202,7 +243,8 @@ async function dashboard(argv: string[]): Promise<number> {
   }
   if (args.length > 0) throw new ConfigError(`dashboard: unexpected argument "${args[0]}"`);
 
-  const config = loadConfig({ path: configPath });
+  const config = await loadForUse(configPath);
+  applySecurityConfig(config);
   const source = buildDashboardSource(config, {
     managementUrl,
     apiKey,
@@ -219,10 +261,22 @@ async function dashboard(argv: string[]): Promise<number> {
     if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65_535) throw new ConfigError(`--port: "${port}" is not a port`);
     options.port = parsed;
   }
+  // Triage from this dashboard reaches the sensors through the shared store: Redis, or a file
+  // the sensor reads too. The operator log belongs to the sensor process (one writer per hash
+  // chain), so changes made here go to this process's own log, one line each.
+  const triage = createTriageService(config, {
+    operatorLog: { record: (action) => log({ kind: "operator", actor: action.actor, action: action.action, target: action.target, ...(action.detail ? { detail: action.detail } : {}) }) },
+    onError: (error) => log({ kind: "triage-error", error: error.message }),
+  });
+  if (triage) {
+    await triage.service.start();
+    if (config.triage.store === "memory") log({ kind: "warning", what: "triage", detail: '[triage] store = "memory" in a separate dashboard: triage made here is not seen by any sensor, and suppressions made here never apply; use "redis"' });
+  }
   let server: Awaited<ReturnType<typeof startDashboard>>;
   try {
     server = await startDashboard(source, {
       ...options,
+      ...(triage ? { triage: triage.service } : {}),
       onError: (error) => log({ kind: "dashboard-error", error: error instanceof Error ? error.message : String(error) }),
       onAccess: (event) => log(dashboardAccessLine(event)),
     });
@@ -235,7 +289,10 @@ async function dashboard(argv: string[]): Promise<number> {
 
   const stop = (signal: string): void => {
     log({ kind: "shutdown", signal });
-    server.close().then(
+    server
+      .close()
+      .then(() => triage?.close())
+      .then(
       () => process.exit(0),
       () => process.exit(1),
     );
@@ -245,9 +302,10 @@ async function dashboard(argv: string[]): Promise<number> {
   return 0;
 }
 
-function detectors(argv: string[]): number {
+async function detectors(argv: string[]): Promise<number> {
   const args = [...argv];
-  const config = loadConfig({ path: configPathOf(args) });
+  // Resolved: a decoy seed or a honeytoken may be a reference, and the detectors use the value.
+  const config = await loadForUse(configPathOf(args));
   if (args.length > 0) throw new ConfigError(`detectors: unexpected argument "${args[0]}"`);
   const installed = buildDetectors(config);
   const shadowed = new Set(config.engine.shadowDetectors);
@@ -258,9 +316,9 @@ function detectors(argv: string[]): number {
   return 0;
 }
 
-function robots(argv: string[]): number {
+async function robots(argv: string[]): Promise<number> {
   const args = [...argv];
-  const config = loadConfig({ path: configPathOf(args) });
+  const config = await loadForUse(configPathOf(args));
   const sitemap = takeFlag(args, "sitemap");
   if (args.length > 0) throw new ConfigError(`robots: unexpected argument "${args[0]}"`);
   const trap = config.detectors.trap;
@@ -344,7 +402,8 @@ async function writeAtomically(path: string, content: string): Promise<void> {
  */
 async function exportIntel(argv: string[]): Promise<number> {
   const args = [...argv];
-  const config = loadConfig({ path: configPathOf(args) });
+  const config = await loadForUse(configPathOf(args));
+  applySecurityConfig(config);
   const format = takeFlag(args, "format");
   const minScoreRaw = takeFlag(args, "min-score");
   const out = takeFlag(args, "out");
@@ -358,6 +417,8 @@ async function exportIntel(argv: string[]): Promise<number> {
     minScore = parsed;
   }
   if (format === "misp-feed" && out === undefined) throw new ConfigError("export: --format misp-feed writes a directory, so --out <dir> is required");
+  // Refused before the store is read, with the reason, rather than as a crash part-way through.
+  if (format === "misp-feed" && fipsMode()) throw new ConfigError("export: the MISP feed format indexes values with MD5, which FIPS mode does not allow; use --format misp or --format stix");
 
   if (!config.store.file.enabled && !config.store.redis.enabled && !config.store.elastic.enabled) {
     process.stderr.write("note: the configured store is memory-only, so a separate process has nothing to export; configure [store.file], [store.redis] or [store.elastic]\n");
@@ -389,6 +450,73 @@ async function exportIntel(argv: string[]): Promise<number> {
   else await writeAtomically(out, text);
   process.stderr.write(`${sources.length} source address${sources.length === 1 ? "" : "es"} exported as ${format}${out !== undefined ? ` to ${out}` : ""}\n`);
   return 0;
+}
+
+const REPORT_FORMATS = ["json", "md", "html"] as const;
+
+/**
+ * `hackerpot report compliance`: the evidence pack (src/compliance.ts). Read-only: it reads the
+ * config and the files it names, and with --management-url a running service's /ready and
+ * /sensor. The report is the artifact, so it alone goes to stdout.
+ */
+async function report(argv: string[]): Promise<number> {
+  const args = [...argv];
+  const configPath = configPathOf(args);
+  const [kind, ...rest] = args;
+  if (kind !== "compliance") throw new ConfigError(`report: expected "compliance", got ${kind === undefined ? "nothing" : `"${kind}"`}`);
+  const sinceRaw = takeFlag(rest, "since");
+  const format = takeFlag(rest, "format") ?? "md";
+  const out = takeFlag(rest, "out");
+  const managementUrl = takeFlag(rest, "management-url");
+  const apiKey = takeFlag(rest, "api-key") ?? (process.env["HACKERPOT_MANAGEMENT_API_KEY"]?.trim() || undefined);
+  if (rest.length > 0) throw new ConfigError(`report compliance: unexpected argument "${rest[0]}"`);
+  if (!(REPORT_FORMATS as readonly string[]).includes(format)) throw new ConfigError(`--format: "${format}" is not one of ${REPORT_FORMATS.join(", ")}`);
+  let since: string | undefined;
+  if (sinceRaw !== undefined) {
+    const seconds = /^\d/.test(sinceRaw) && !sinceRaw.includes("-") ? parseDuration(sinceRaw) : undefined;
+    const instant = seconds !== undefined ? Date.now() - seconds * 1000 : Date.parse(sinceRaw);
+    if (!Number.isFinite(instant)) throw new ConfigError(`--since: "${sinceRaw}" is neither an ISO-8601 instant nor a duration such as 90d`);
+    since = new Date(instant).toISOString();
+  }
+  if (managementUrl !== undefined && !/^https?:\/\//i.test(managementUrl)) throw new ConfigError(`--management-url: "${managementUrl}" is not an http(s) URL`);
+  const config = loadConfig({ path: configPath });
+  const evidence = await buildComplianceReport(config, {
+    ...(since !== undefined ? { since } : {}),
+    ...(managementUrl !== undefined ? { managementUrl } : {}),
+    ...(apiKey !== undefined ? { apiKey } : {}),
+  });
+  const text = format === "json" ? `${JSON.stringify(evidence, null, 2)}\n` : format === "html" ? renderComplianceHtml(evidence) : renderComplianceMarkdown(evidence);
+  if (out === undefined) process.stdout.write(text);
+  else await writeAtomically(out, text);
+  const gaps = evidence.controls.filter((control) => control.status === "gap");
+  process.stderr.write(`${evidence.controls.length} controls mapped, ${gaps.length} with a gap${gaps.length > 0 ? `: ${gaps.map((control) => control.id).join(", ")}` : ""}${out !== undefined ? `; written to ${out}` : ""}\n`);
+  return 0;
+}
+
+/**
+ * `hackerpot secrets check`: reads every secret reference the config holds, once, and lists each
+ * by key with whether it could be read. Values never reach the output. Exit 1 when any fails,
+ * so it can gate a deploy.
+ */
+async function secrets(argv: string[]): Promise<number> {
+  const args = [...argv];
+  const configPath = configPathOf(args);
+  const json = args.includes("--json");
+  const rest = args.filter((arg) => arg !== "--json");
+  const [verb, ...extra] = rest;
+  if (verb !== "check") throw new ConfigError(`secrets: expected "check", got ${verb === undefined ? "nothing" : `"${verb}"`}`);
+  if (extra.length > 0) throw new ConfigError(`secrets check: unexpected argument "${extra[0]}"`);
+  const config = loadConfig({ path: configPath });
+  const { checks, warnings } = await checkSecretReferences(config);
+  for (const warning of warnings) process.stderr.write(`hackerpot: warning: ${warning}\n`);
+  const failed = checks.filter((check) => !check.ok).length;
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ checks, warnings }, null, 2)}\n`);
+  } else {
+    for (const check of checks) process.stdout.write(`${(check.ok ? "ok" : "FAILED").padEnd(7)} ${check.key.padEnd(36)} ${check.reference || "literal:…"}${check.error ? ` — ${check.error}` : ""}\n`);
+    process.stdout.write(checks.length === 0 ? "no secret references in this configuration\n" : `\n${checks.length - failed} of ${checks.length} reference(s) resolved\n`);
+  }
+  return failed > 0 ? 1 : 0;
 }
 
 function log(event: Record<string, unknown>): void {

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import tls from "node:tls";
+import { fipsTlsOptions } from "./fips.js";
 
 /**
  * Certificate handling shared by every listener and client that speaks TLS.
@@ -96,6 +97,8 @@ export function secureContextOptions(options: ListenerTls): tls.SecureContextOpt
     key: options.key,
     ...(options.ca !== undefined ? { ca: options.ca } : {}),
     minVersion: MIN_TLS_VERSION,
+    // FIPS mode narrows ciphers and curves on every context built here (see internal/fips.ts).
+    ...fipsTlsOptions(),
   };
 }
 

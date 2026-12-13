@@ -43,6 +43,7 @@ export type {
   OtelConfig,
   SiemSinkFormat,
   StoreConfig,
+  TriageConfig,
   Toggle,
 } from "./schema.js";
 export {
@@ -51,10 +52,14 @@ export {
   buildAudit,
   buildDashboardOptions,
   buildDashboardSource,
+  createTriageService,
   buildSensorStamp,
   buildDetectors,
   buildHoneypotConfig,
   buildPolicy,
+  policyFromSpec,
+  createPolicyChanges,
+  policyApprovalNotices,
   policyNotices,
   configuredDecoys,
   buildResponseActions,
@@ -70,9 +75,16 @@ export {
   createSplunkSink,
   createKafkaSink,
   createOtelExporter,
+  createPagerDutySink,
+  createOpsgenieSink,
+  createServiceNowSink,
+  createJiraSink,
+  createPagingSinks,
+  createTracer,
+  deliverySpans,
   createStore,
 } from "./build.js";
-export type { BuiltBlocklist, BuiltEngineConfig, BuiltErrorSource, BuiltStore, DashboardSourceOverrides, SharedDetectorState } from "./build.js";
+export type { BuiltBlocklist, BuiltEngineConfig, BuiltErrorSource, BuiltStore, BuiltTriage, DashboardSourceOverrides, SharedDetectorState } from "./build.js";
 export { applyEnvOverrides, dashboardSourceKeyEnv } from "./env.js";
 export { planReload } from "./reload.js";
 export type { ReloadPlan } from "./reload.js";
@@ -88,6 +100,18 @@ export {
 } from "./load.js";
 export type { LoadConfigOptions } from "./load.js";
 export type { PrivacyConfig } from "./schema.js";
+export type { JiraConfig, OpsgenieConfig, PagerDutyConfig, PagingCommonConfig, ServiceNowConfig } from "./paging.js";
 export { buildPseudonymizer, fileEncryption } from "./build.js";
 export type { StoreHooks } from "./build.js";
+// The honeytoken registry and the reputation service as the configuration builds them.
+export { buildReputationService, createHoneytokenRegistry, honeytokenDefaults } from "./build.js";
+export type { AbuseIpdbConfig, GreyNoiseConfig, HoneytokenRegistryConfig, ReputationConfig } from "./schema.js";
 export { parseDuration } from "./reader.js";
+// Deprecated config keys, and FIPS mode. See docs/start/stability.md and docs/operations/fips.md.
+export { DEPRECATED_CONFIG_KEYS, applyConfigDeprecations } from "./deprecations.js";
+export type { ConfigDeprecation, DeprecatedConfigKey } from "./deprecations.js";
+export { FIPS_MIN_HMAC_KEY_BYTES, applySecurityConfig, fipsConfigProblems } from "./security.js";
+export type { SecurityConfig } from "./schema.js";
+export { MAX_SECRET_REFERENCES } from "./secret-sites.js";
+export { SecretResolver, checkSecretReferences, loadResolvedConfig, resolveConfigSecrets } from "./secrets.js";
+export type { ResolveSecretsOptions, SecretCheck, SecretResolution } from "./secrets.js";

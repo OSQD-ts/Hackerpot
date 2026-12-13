@@ -66,6 +66,8 @@ import type { IncidentBroker } from "../management/broker.js";
 import type { EngineCounters, ManagementServerOptions } from "../management/index.js";
 import type { Readiness } from "../management/readiness.js";
 import { readFileSync } from "node:fs";
+import { FileHoneytokenRegistry, RedisHoneytokenRegistry, type HoneytokenRegistry } from "../honeytokens/registry.js";
+import { ReputationService, abuseIpdbProvider, greyNoiseProvider, type ReputationProvider, type ReputationProviderId } from "../reputation/index.js";
 import { CompositeBlocklist, MemoryBlocklist, RedisBlocklist, type Blocklist } from "../blocklist.js";
 import { EnforcingBlocklist, commandEnforcer, webhookEnforcer, type BlockEnforcer } from "../firewall.js";
 import { SmtpHoneypot } from "../protocols/smtp/index.js";
@@ -83,6 +85,14 @@ import { readTlsFiles, type TlsMaterial } from "../internal/tls.js";
 import { SplunkHecSink, type SplunkHecSinkOptions } from "../notify/splunk.js";
 import { KafkaSink, type KafkaSinkOptions } from "../notify/kafka.js";
 import { OtlpExporter, type OtlpExporterOptions } from "../notify/otel.js";
+import { PagerDutySink } from "../notify/pagerduty.js";
+import { OpsgenieSink, parseOpsgenieResponder, type OpsgenieResponder } from "../notify/opsgenie.js";
+import { ServiceNowSink, type ServiceNowSinkOptions } from "../notify/servicenow.js";
+import { JiraSink, type JiraSinkOptions } from "../notify/jira.js";
+import type { PagingSink, PagingSinkOptions } from "../notify/paging.js";
+import type { PagingCommonConfig } from "./paging.js";
+import { type FinishedSpan, SpanKind, Tracer } from "../notify/trace.js";
+import type { DeliveryObserver } from "../notify/batch.js";
 import { ConfigError, toRegExp } from "./reader.js";
 import { ActorLabels } from "../labels.js";
 import { MarkerCookie } from "../marker.js";
@@ -91,11 +101,20 @@ import { cachingResolver, nodeDnsResolver } from "../internal/dns.js";
 import { CompositeStore, ElasticStore, FileStore, MemoryStore, RedisStore } from "../stores/index.js";
 import type { HitStore, HoneypotConfig, HoneypotHit } from "../types.js";
 import type { RetentionSweep } from "../stores/retention.js";
-import type { RecordCipherOptions } from "../stores/cipher.js";
+import { RecordCipher, type RecordCipherOptions } from "../stores/cipher.js";
 import { Pseudonymizer } from "../privacy/pseudonym.js";
 import { PseudonymizingStore } from "../privacy/store.js";
-import { dashboardForwardAuthOptions, dashboardOidcOptions } from "./schema.js";
-import { MAX_DASHBOARD_SOURCES, type ActorLabelConfig, type DashboardSourceConfig, type HackerpotConfig, type PolicyRuleConfig } from "./schema.js";
+import { dashboardForwardAuthOptions, dashboardOidcOptions, tenantSettingsProblem } from "./schema.js";
+import { expandTenantTemplate } from "../tenancy.js";
+import { FileTriageStore } from "../triage/file.js";
+import { MemoryTriageStore } from "../triage/memory.js";
+import { RedisTriageStore } from "../triage/redis.js";
+import { TriageService } from "../triage/service.js";
+import type { TriageStore } from "../triage/types.js";
+import type { OperatorLog } from "../oplog.js";
+import { MAX_DASHBOARD_SOURCES, type ActorLabelConfig, type DashboardSourceConfig, type HackerpotConfig, type PolicyConfig, type PolicyRuleConfig } from "./schema.js";
+import { PolicyChanges, type PolicyChangesOptions } from "../policy/changes.js";
+import { FilePolicyHistory, MemoryPolicyHistory, RedisPolicyHistory, type PolicyHistoryBackend } from "../policy/history.js";
 
 const stamps = new WeakMap<object, Readonly<SensorStamp>>();
 
@@ -122,6 +141,8 @@ export function buildSensorStamp(config: HackerpotConfig): Readonly<SensorStamp>
 export interface SharedDetectorState {
   /** Published crawler ranges, filled by the refresher `standalone` starts. */
   crawlerRanges?: CrawlerRanges;
+  /** The honeytoken registry, so a rebuilt honeytoken detector watches the same live set. */
+  honeytokens?: HoneytokenRegistry;
 }
 
 /** In the same order as `defaultDetectors()`, minus anything switched off. */
@@ -170,7 +191,12 @@ export function buildDetectors(config: HackerpotConfig, shared: SharedDetectorSt
   // decoys hand out, so one coming back is somebody using what they harvested.
   const planted = plantedHoneytokens(config);
   const tokens = [...(d.honeytoken.enabled ? d.honeytoken.options.tokens : []), ...planted];
-  if (tokens.length > 0) detectors.push(honeytokenDetector({ ...d.honeytoken.options, tokens }));
+  // The registry is watched whenever it is on, even while it is still empty: a token planted
+  // later through the API or the command line must be watched without a rebuild.
+  const registry = config.honeytokens.enabled ? shared.honeytokens : undefined;
+  if (tokens.length > 0 || registry !== undefined) {
+    detectors.push(honeytokenDetector({ ...d.honeytoken.options, tokens, ...(registry !== undefined ? { registry, registryScore: config.honeytokens.score } : {}) }));
+  }
 
   return detectors;
 }
@@ -298,23 +324,32 @@ function plantedHoneytokens(config: HackerpotConfig): Array<{ value: string; lab
 }
 
 export function buildPolicy(config: HackerpotConfig): ResponsePolicy {
-  const ladder = ladderPolicy(config.policy.blockThreshold, config.policy.tarpitThreshold);
-  const own = config.policy.rules.map(toRule);
+  return policyFromSpec(config.policy);
+}
+
+/**
+ * The policy one `[policy]` describes. `buildPolicy` is this over a whole configuration; a
+ * policy version (see `PolicyHistory`) is rebuilt through it too, so a version applied from
+ * the dashboard and the same rules in the file decide every request alike.
+ */
+export function policyFromSpec(policy: PolicyConfig): ResponsePolicy {
+  const ladder = ladderPolicy(policy.blockThreshold, policy.tarpitThreshold);
+  const own = policy.rules.map(toRule);
   // The operator's own rules come first, and a rule sharing an id with one of the preset's
   // replaces it rather than colliding with it: a preset is a starting point you can override
   // one rule at a time. Anything neither covers falls through to the shipped ladder.
   const ownIds = new Set(own.map((rule) => rule.id));
-  const fromPreset = config.policy.preset ? PRESETS[config.policy.preset](presetThresholds(config)).filter((rule) => !ownIds.has(rule.id)) : [];
+  const fromPreset = policy.preset ? PRESETS[policy.preset](presetThresholds(policy)).filter((rule) => !ownIds.has(rule.id)) : [];
   const rules = [...own, ...fromPreset];
   return rules.length === 0 ? ladder : rulePolicy(rules, { fallback: ladder });
 }
 
 /** The thresholds the file set, in the shape a preset takes. Unset ones keep the preset's own default. */
-function presetThresholds(config: HackerpotConfig): PresetThresholds {
-  const set = config.policy.explicitThresholds ?? [];
+function presetThresholds(policy: PolicyConfig): PresetThresholds {
+  const set = policy.explicitThresholds ?? [];
   return {
-    ...(set.includes("block_threshold") ? { blockThreshold: config.policy.blockThreshold } : {}),
-    ...(set.includes("tarpit_threshold") ? { tarpitThreshold: config.policy.tarpitThreshold } : {}),
+    ...(set.includes("block_threshold") ? { blockThreshold: policy.blockThreshold } : {}),
+    ...(set.includes("tarpit_threshold") ? { tarpitThreshold: policy.tarpitThreshold } : {}),
   };
 }
 
@@ -405,10 +440,39 @@ export function buildPseudonymizer(config: HackerpotConfig): Pseudonymizer | und
   const p = config.privacy;
   if (!p.pseudonymize) return undefined;
   if (p.key === "") throw new ConfigError("[privacy] pseudonymize is on but no key is set: set PRIVACY_KEY or [privacy] key");
-  return new Pseudonymizer({ key: p.key, keepPrefixV4: p.keepPrefixV4, keepPrefixV6: p.keepPrefixV6 });
+  return new Pseudonymizer({ key: p.key, keepPrefixV4: p.keepPrefixV4, keepPrefixV6: p.keepPrefixV6, previousKeys: p.previousKeys });
+}
+
+/**
+ * The key prefix the Redis store writes under: `[store.redis] key_prefix`, followed by the
+ * tenant and a colon when `tenant_namespacing` is on, so each tenant's hits and scores sit
+ * under a prefix of their own and a Redis ACL can be written per tenant.
+ */
+export function effectiveRedisPrefix(config: HackerpotConfig): string {
+  const settings = config.store.redis;
+  return settings.tenantNamespacing && config.sensor.tenant !== "" ? `${settings.keyPrefix}${config.sensor.tenant}:` : settings.keyPrefix;
+}
+
+/** `[store.file] path` with `{tenant}` replaced by `[sensor] tenant`. */
+export function effectiveFilePath(config: HackerpotConfig): string {
+  return expandTenantTemplate(config.store.file.path, config.sensor.tenant === "" ? undefined : config.sensor.tenant);
+}
+
+/**
+ * The retention every store uses on this sensor: `[tenants.<tenant>] retention` when this
+ * sensor's tenant sets one, else the store's own `retention`.
+ */
+export function effectiveRetentionSeconds(config: HackerpotConfig, own: number): number {
+  const tenant = config.sensor.tenant;
+  const override = tenant === "" ? 0 : (config.tenants[tenant]?.retentionSeconds ?? 0);
+  return override > 0 ? override : own;
 }
 
 export function createStore(config: HackerpotConfig, onError?: (error: Error) => void, hooks: StoreHooks = {}): BuiltStore {
+  // Refused before any connection opens: a prefix or path meant for one tenant must never be
+  // written as everybody's.
+  const tenantProblem = tenantSettingsProblem(config);
+  if (tenantProblem !== undefined) throw new ConfigError(tenantProblem);
   const backends: HitStore[] = [];
   const names: string[] = [];
   let redis: Redis | undefined;
@@ -438,17 +502,18 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
       maxRetriesPerRequest: settings.maxRetriesPerRequest > 0 ? settings.maxRetriesPerRequest : null,
       ...(settings.commandTimeoutMs > 0 ? { commandTimeout: settings.commandTimeoutMs } : {}),
     });
-    const options: ConstructorParameters<typeof RedisStore>[0] = { client: redis, keyPrefix: settings.keyPrefix, maxHits: settings.maxHits };
+    const retentionSeconds = effectiveRetentionSeconds(config, settings.retentionSeconds);
+    const options: ConstructorParameters<typeof RedisStore>[0] = { client: redis, keyPrefix: effectiveRedisPrefix(config), maxHits: settings.maxHits };
     if (settings.scoreTtlSeconds > 0) options.scoreTtlSeconds = settings.scoreTtlSeconds;
-    if (settings.retentionSeconds > 0) {
-      options.retentionSeconds = settings.retentionSeconds;
+    if (retentionSeconds > 0) {
+      options.retentionSeconds = retentionSeconds;
       if (hooks.onSweep) options.onSweep = hooks.onSweep;
       if (onError) options.onError = onError;
     }
     const store = new RedisStore(options);
     closers.push(store);
     backends.push(store);
-    names.push(`redis(${settings.url}${settings.scoreTtlSeconds > 0 ? `, ttl=${settings.scoreTtlSeconds}s` : ""}${settings.retentionSeconds > 0 ? `, retention=${settings.retentionSeconds}s` : ""})`);
+    names.push(`redis(${settings.url}${settings.tenantNamespacing ? `, prefix ${effectiveRedisPrefix(config)}` : ""}${settings.scoreTtlSeconds > 0 ? `, ttl=${settings.scoreTtlSeconds}s` : ""}${retentionSeconds > 0 ? `, retention=${retentionSeconds}s` : ""})`);
   }
   if (config.store.elastic.enabled) {
     const settings = config.store.elastic;
@@ -461,21 +526,25 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
       options.password = settings.password;
     }
     if (onError) options.onError = onError;
-    if (settings.retentionSeconds > 0) {
-      options.retentionSeconds = settings.retentionSeconds;
+    const retentionSeconds = effectiveRetentionSeconds(config, settings.retentionSeconds);
+    if (retentionSeconds > 0) {
+      options.retentionSeconds = retentionSeconds;
       options.retentionMode = settings.ilm ? "ilm" : "delete_by_query";
       if (hooks.onSweep) options.onSweep = hooks.onSweep;
+      // Several tenants' sensors may share an index, each with its own retention: a sensor
+      // with a tenant sweeps only that tenant's documents.
+      if (config.sensor.tenant !== "") options.retentionTenant = config.sensor.tenant;
     }
     const store = new ElasticStore(options);
     closers.push(store);
     backends.push(store);
-    names.push(`elastic(${settings.node}/${settings.index}${settings.schema === "ecs" ? ", ecs" : ""}${settings.retentionSeconds > 0 ? `, retention=${settings.retentionSeconds}s${settings.ilm ? " via ILM" : ""}` : ""})`);
+    names.push(`elastic(${settings.node}/${settings.index}${settings.schema === "ecs" ? ", ecs" : ""}${retentionSeconds > 0 ? `, retention=${retentionSeconds}s${settings.ilm ? " via ILM" : ""}` : ""})`);
   }
   let file: FileStore | undefined;
   if (config.store.file.enabled) {
     const settings = config.store.file;
     const options: ConstructorParameters<typeof FileStore>[0] = {
-      path: settings.path,
+      path: effectiveFilePath(config),
       loadOnStart: settings.loadOnStart,
       maxBytes: settings.maxBytes,
       maxArchives: settings.maxArchives,
@@ -491,7 +560,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     if (encryption) options.encryption = encryption;
     file = new FileStore(options);
     backends.push(file);
-    names.push(`file(${settings.path}${settings.maxBytes > 0 ? `, roll at ${Math.round(settings.maxBytes / 1024 / 1024)}MB x${settings.maxArchives}` : ""}${settings.redact ? ", redacted" : ", UNREDACTED"}${file.encrypted ? ", encrypted" : ", plain"})`);
+    names.push(`file(${options.path}${settings.maxBytes > 0 ? `, roll at ${Math.round(settings.maxBytes / 1024 / 1024)}MB x${settings.maxArchives}` : ""}${settings.redact ? ", redacted" : ", UNREDACTED"}${file.encrypted ? ", encrypted" : ", plain"})`);
   }
 
   const close = async (): Promise<void> => {
@@ -506,13 +575,14 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
   if (backends.length === 0) {
     const memory = config.store.memory;
     const options: ConstructorParameters<typeof MemoryStore>[0] = { maxHits: memory.maxHits, maxScoreEntries: memory.maxScoreEntries };
-    if (memory.retentionSeconds > 0) {
-      options.retentionMs = memory.retentionSeconds * 1000;
+    const retentionSeconds = effectiveRetentionSeconds(config, memory.retentionSeconds);
+    if (retentionSeconds > 0) {
+      options.retentionMs = retentionSeconds * 1000;
       if (hooks.onSweep) options.onSweep = hooks.onSweep;
     }
     const store = new MemoryStore(options);
     closers.push(store);
-    built = { store, describe: `memory(max ${memory.maxHits}${memory.retentionSeconds > 0 ? `, retention=${memory.retentionSeconds}s` : ""})`, close };
+    built = { store, describe: `memory(max ${memory.maxHits}${retentionSeconds > 0 ? `, retention=${retentionSeconds}s` : ""})`, close };
   } else {
     built =
       backends.length === 1
@@ -636,7 +706,7 @@ export function createPortScanSentinel(config: HackerpotConfig, onEvent: (event:
  * mail-side incidents accumulate against the same per-IP score and surface in the
  * management API alongside HTTP hits.
  */
-export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean): SmtpHoneypot | undefined {
+export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): SmtpHoneypot | undefined {
   const settings = config.smtp;
   if (!settings.enabled) return undefined;
   const options: SmtpHoneypotOptions = {
@@ -656,6 +726,7 @@ export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onH
   if (onError) options.onError = onError;
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
+  if (tracer) options.tracer = tracer;
   return new SmtpHoneypot(options);
 }
 
@@ -667,7 +738,7 @@ export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onH
  * Host keys are read here rather than at parse time, so validating a config never
  * touches private key material on disk.
  */
-export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean): SshHoneypot | undefined {
+export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): SshHoneypot | undefined {
   const settings = config.ssh;
   if (!settings.enabled) return undefined;
 
@@ -702,6 +773,7 @@ export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHi
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (onError) options.onError = onError;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
+  if (tracer) options.tracer = tracer;
   return new SshHoneypot(options);
 }
 
@@ -710,7 +782,7 @@ export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHi
  * listener, so an IP brute-forcing FTP credentials stacks onto the same score it is
  * accruing over HTTP.
  */
-export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean): FtpHoneypot | undefined {
+export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): FtpHoneypot | undefined {
   const settings = config.ftp;
   if (!settings.enabled) return undefined;
   const options: FtpHoneypotOptions = {
@@ -731,6 +803,7 @@ export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHi
   if (onError) options.onError = onError;
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
+  if (tracer) options.tracer = tracer;
   return new FtpHoneypot(options);
 }
 
@@ -739,7 +812,7 @@ export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHi
  * listeners in practice — port 23 is swept continuously by IoT botnets — and it
  * shares the store like the rest.
  */
-export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean): TelnetHoneypot | undefined {
+export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): TelnetHoneypot | undefined {
   const settings = config.telnet;
   if (!settings.enabled) return undefined;
   const options: TelnetHoneypotOptions = {
@@ -761,6 +834,7 @@ export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, o
   if (onError) options.onError = onError;
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
+  if (tracer) options.tracer = tracer;
   return new TelnetHoneypot(options);
 }
 
@@ -807,7 +881,7 @@ function readCa(key: string, path: string): Buffer | undefined {
 }
 
 /** The Splunk HEC sink, if the config turns it on. */
-export function createSplunkSink(config: HackerpotConfig, onError?: (error: Error) => void): SplunkHecSink | undefined {
+export function createSplunkSink(config: HackerpotConfig, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): SplunkHecSink | undefined {
   const s = config.splunk;
   if (!s.enabled) return undefined;
   const options: SplunkHecSinkOptions = {
@@ -831,14 +905,121 @@ export function createSplunkSink(config: HackerpotConfig, onError?: (error: Erro
   const ca = readCa("[splunk] ca", s.ca);
   if (ca !== undefined) options.ca = ca;
   if (onError) options.onError = onError;
+  if (onDelivery) options.onDelivery = onDelivery;
   return new SplunkHecSink(options);
+}
+
+/** The options every paging sink takes from its section's shared keys. */
+function pagingOptions(config: HackerpotConfig, key: string, c: PagingCommonConfig, onError?: (error: Error) => void): PagingSinkOptions & { ca?: Buffer } {
+  const options: PagingSinkOptions & { ca?: Buffer } = {
+    proofOnly: c.proofOnly,
+    minScore: c.minScore,
+    highScore: c.highScore,
+    redact: c.redact,
+    maskIp: c.maskIp,
+    groupBy: c.groupBy,
+    maxPerHour: c.maxPerHour,
+    maxUpdates: c.maxUpdates,
+    updateWindowMs: c.updateWindowSeconds * 1000,
+    resolveAfterMs: c.resolveAfterSeconds * 1000,
+    groupTtlMs: c.groupTtlSeconds * 1000,
+    maxGroups: c.maxGroups,
+    maxQueued: c.maxQueued,
+    timeoutMs: c.timeoutMs,
+    maxRetries: c.maxRetries,
+  };
+  if (config.dashboard.publicUrl !== "") options.dashboardUrl = config.dashboard.publicUrl;
+  const ca = readCa(`[${key}] ca`, c.ca);
+  if (ca !== undefined) options.ca = ca;
+  if (onError) options.onError = onError;
+  return options;
+}
+
+/** The PagerDuty sink, if the config turns it on. */
+export function createPagerDutySink(config: HackerpotConfig, onError?: (error: Error) => void): PagerDutySink | undefined {
+  const c = config.pagerduty;
+  if (!c.enabled) return undefined;
+  return new PagerDutySink({ ...pagingOptions(config, "pagerduty", c, onError), routingKey: c.routingKey, url: c.url, severity: c.severity, component: c.component, group: c.group });
+}
+
+/** The Opsgenie sink, if the config turns it on. */
+export function createOpsgenieSink(config: HackerpotConfig, onError?: (error: Error) => void): OpsgenieSink | undefined {
+  const c = config.opsgenie;
+  if (!c.enabled) return undefined;
+  const responders = c.responders.map(parseOpsgenieResponder).filter((r): r is OpsgenieResponder => r !== undefined);
+  return new OpsgenieSink({ ...pagingOptions(config, "opsgenie", c, onError), apiKey: c.apiKey, region: c.region, ...(c.url !== "" ? { url: c.url } : {}), responders, tags: c.tags, priority: c.priority });
+}
+
+/** The ServiceNow sink, if the config turns it on. */
+export function createServiceNowSink(config: HackerpotConfig, onError?: (error: Error) => void): ServiceNowSink | undefined {
+  const c = config.servicenow;
+  if (!c.enabled) return undefined;
+  const options: ServiceNowSinkOptions = {
+    ...pagingOptions(config, "servicenow", c, onError),
+    instance: c.instance,
+    table: c.table,
+    category: c.category,
+    urgency: c.urgency,
+    impact: c.impact,
+    autoClose: c.autoClose,
+    closeCode: c.closeCode,
+  };
+  if (c.clientId !== "") {
+    options.clientId = c.clientId;
+    options.clientSecret = c.clientSecret;
+  } else {
+    options.username = c.username;
+    options.password = c.password;
+  }
+  if (c.assignmentGroup !== "") options.assignmentGroup = c.assignmentGroup;
+  if (c.caller !== "") options.caller = c.caller;
+  return new ServiceNowSink(options);
+}
+
+/** The Jira sink, if the config turns it on. */
+export function createJiraSink(config: HackerpotConfig, onError?: (error: Error) => void): JiraSink | undefined {
+  const c = config.jira;
+  if (!c.enabled) return undefined;
+  const options: JiraSinkOptions = {
+    ...pagingOptions(config, "jira", c, onError),
+    baseUrl: c.baseUrl,
+    deployment: c.deployment,
+    project: c.project,
+    issueType: c.issueType,
+    labels: c.labels,
+    priority: c.priority,
+    fields: c.fields,
+    autoClose: c.autoClose,
+    closeTransition: c.closeTransition,
+  };
+  if (c.pat !== "") options.pat = c.pat;
+  else {
+    options.email = c.email;
+    options.apiToken = c.apiToken;
+  }
+  return new JiraSink(options);
+}
+
+/**
+ * Every paging and ticketing sink the config turns on, each reporting under its own name.
+ * Built here rather than at the first incident, so a bad CA path or a missing credential is a
+ * startup error.
+ */
+export function createPagingSinks(config: HackerpotConfig, onError?: (sink: string, error: Error) => void): PagingSink[] {
+  const report = (sink: string) => (onError ? (error: Error) => onError(sink, error) : undefined);
+  return [
+    createPagerDutySink(config, report("pagerduty")),
+    createOpsgenieSink(config, report("opsgenie")),
+    createServiceNowSink(config, report("servicenow")),
+    createJiraSink(config, report("jira")),
+  ].filter((sink): sink is PagerDutySink | OpsgenieSink | ServiceNowSink | JiraSink => sink !== undefined);
 }
 
 /**
  * The Kafka sink, if the config turns it on. Call `start()` on it before traffic: that is
  * where a missing `kafkajs` is reported.
  */
-export function createKafkaSink(config: HackerpotConfig, onError?: (error: Error) => void): KafkaSink | undefined {
+export function createKafkaSink(config: HackerpotConfig, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): KafkaSink | undefined {
   const k = config.kafka;
   if (!k.enabled) return undefined;
   const options: KafkaSinkOptions = {
@@ -862,14 +1043,17 @@ export function createKafkaSink(config: HackerpotConfig, onError?: (error: Error
     options.ssl = ca === undefined && k.ssl.rejectUnauthorized ? true : { ...(ca !== undefined ? { ca } : {}), rejectUnauthorized: k.ssl.rejectUnauthorized };
   }
   if (onError) options.onError = onError;
+  if (onDelivery) options.onDelivery = onDelivery;
   return new KafkaSink(options);
 }
 
 /**
  * The OTLP exporter, if the config turns it on. `metricsSource` is the Prometheus exposition
  * to push; without it only log records are exported.
+ *
+ * @experimental
  */
-export function createOtelExporter(config: HackerpotConfig, metricsSource?: () => string | Promise<string>, onError?: (error: Error) => void): OtlpExporter | undefined {
+export function createOtelExporter(config: HackerpotConfig, metricsSource?: () => string | Promise<string>, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): OtlpExporter | undefined {
   const o = config.otel;
   if (!o.enabled) return undefined;
   const options: OtlpExporterOptions = {
@@ -877,6 +1061,7 @@ export function createOtelExporter(config: HackerpotConfig, metricsSource?: () =
     headers: o.headers,
     logs: o.logs,
     metrics: o.metrics,
+    traces: o.traces,
     intervalMs: o.intervalMs,
     // The sensor's identity as OpenTelemetry resource attributes; the file's own win.
     resourceAttributes: (() => {
@@ -895,7 +1080,33 @@ export function createOtelExporter(config: HackerpotConfig, metricsSource?: () =
   if (ca !== undefined) options.ca = ca;
   if (metricsSource) options.metricsSource = metricsSource;
   if (onError) options.onError = onError;
+  if (onDelivery) options.onDelivery = onDelivery;
   return new OtlpExporter(options);
+}
+
+/**
+ * The span recorder, if `[otel]` is on with `traces = true`. `exporter` receives kept spans;
+ * pass the exporter's `exportSpans` (read late, since the tracer is built before the exporter).
+ */
+export function createTracer(config: HackerpotConfig, exporter: (spans: FinishedSpan[]) => void): Tracer | undefined {
+  const o = config.otel;
+  if (!o.enabled || !o.traces) return undefined;
+  return new Tracer({ exporter, sampleRatio: o.traceSampleRatio, trustedSources: o.trustTraceparentFrom });
+}
+
+/** Delivery spans for a sink's batches: failures always kept, successes at the tracer's ratio. */
+export function deliverySpans(tracer: Tracer | undefined): DeliveryObserver | undefined {
+  if (tracer === undefined) return undefined;
+  return (attempt) => {
+    tracer.record(
+      "hackerpot.sink.deliver",
+      SpanKind.CLIENT,
+      attempt.startMs,
+      attempt.endMs,
+      { "hackerpot.sink": attempt.sink, "hackerpot.sink.batch_size": attempt.size, "hackerpot.sink.attempt": attempt.attempt, "hackerpot.sink.outcome": attempt.outcome },
+      attempt.outcome === "sent" ? {} : { force: true, error: attempt.error ?? attempt.outcome },
+    );
+  };
 }
 
 /**
@@ -921,6 +1132,12 @@ export function createManagementServer(
   privacy?: Pick<ManagementServerOptions, "privacy" | "revealAddress" | "outgoing">,
   /** What `GET /sensor` answers. See `ManagementServerOptions.sensor`. */
   sensor?: ManagementServerOptions["sensor"],
+  /** Incident triage, when `[triage]` is on. See `createTriageService`. */
+  triage?: TriageService,
+  /** Spans per management request. See `createTracer`. */
+  tracer?: Tracer,
+  /** The honeytoken routes. See `ManagementServerOptions.honeytokens`. */
+  extras?: Pick<ManagementServerOptions, "honeytokens">,
 ): ManagementServer | undefined {
   const settings = config.management;
   if (!settings.enabled) return undefined;
@@ -948,6 +1165,9 @@ export function createManagementServer(
   if (privacy?.revealAddress) options.revealAddress = privacy.revealAddress;
   if (privacy?.outgoing) options.outgoing = privacy.outgoing;
   if (sensor) options.sensor = sensor;
+  if (triage) options.triage = triage;
+  if (tracer) options.tracer = tracer;
+  if (extras?.honeytokens) options.honeytokens = extras.honeytokens;
   return new ManagementServer(options);
 }
 
@@ -1009,6 +1229,8 @@ export interface BuiltEngineConfig extends BuiltStore {
   blocklistDescribe: string;
   /** Where IOC ingest must write — see `BuiltBlocklist.ingestTarget`. */
   ingestTarget?: Blocklist;
+  /** The honeytoken registry, when `[honeytokens]` is on. Closed by `close()`. */
+  honeytokens?: HoneytokenRegistry;
 }
 
 /**
@@ -1017,7 +1239,72 @@ export interface BuiltEngineConfig extends BuiltStore {
  * deployment rather than of the config file.
  */
 /** Where a background failure came from, so it can be reported as itself. */
-export type BuiltErrorSource = "store" | "enforce";
+export type BuiltErrorSource = "store" | "enforce" | "honeytokens";
+
+/** What `[honeytokens]` supplies to every token generated from this config. */
+export function honeytokenDefaults(config: HackerpotConfig): { publicUrl: string; urlPrefix: string; dnsZone: string; databaseHost: string } {
+  const h = config.honeytokens;
+  return { publicUrl: h.publicUrl, urlPrefix: h.urlPrefix, dnsZone: h.dnsZone, databaseHost: h.databaseHost };
+}
+
+/**
+ * The honeytoken registry `[honeytokens]` describes, or undefined when it is off. The file
+ * backing is sealed with the `[store.file]` key whenever one is configured, since the registry
+ * holds token material and is as much a secret as the hit log.
+ */
+export function createHoneytokenRegistry(config: HackerpotConfig, redis?: Redis, onError?: (error: Error) => void): HoneytokenRegistry | undefined {
+  const settings = config.honeytokens;
+  if (!settings.enabled) return undefined;
+  const encryption = fileEncryption(config);
+  const cipher = encryption ? new RecordCipher(encryption) : undefined;
+  const common = { urlPrefix: settings.urlPrefix, maxTokens: settings.maxTokens, refreshMs: settings.refreshSeconds * 1000, ...(onError ? { onError } : {}), ...(cipher ? { cipher } : {}) };
+  if (settings.backend === "redis") {
+    if (!redis) throw new ConfigError('[honeytokens] backend = "redis" requires a configured [store.redis] connection');
+    return new RedisHoneytokenRegistry({ ...common, client: redis, keyPrefix: config.store.redis.keyPrefix });
+  }
+  try {
+    return new FileHoneytokenRegistry({ ...common, path: settings.path });
+  } catch (err) {
+    throw new ConfigError(`[honeytokens] path "${settings.path}" could not be read: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * The reputation service `[reputation]` describes, or undefined when it is off. Built by the
+ * caller rather than inside `buildHoneypotConfig`, because what it says (a quota spent, a
+ * provider failing) goes to the caller's log.
+ */
+export function buildReputationService(
+  config: HackerpotConfig,
+  hooks: { onError?: (error: Error, provider: ReputationProviderId) => void; onNotice?: (message: string) => void; fetch?: Parameters<typeof abuseIpdbProvider>[0]["fetch"] } = {},
+): ReputationService | undefined {
+  const r = config.reputation;
+  if (!r.enabled) return undefined;
+  const providers: Array<{ provider: ReputationProvider; limits: { requestsPerMinute: number; dailyQuota: number } }> = [];
+  if (r.abuseipdb.enabled) {
+    providers.push({
+      provider: abuseIpdbProvider({ apiKey: r.abuseipdb.apiKey, maxAgeDays: r.abuseipdb.maxAgeDays, maliciousAt: r.abuseipdb.maliciousAt, suspiciousAt: r.abuseipdb.suspiciousAt, ...(hooks.fetch ? { fetch: hooks.fetch } : {}) }),
+      limits: { requestsPerMinute: r.abuseipdb.requestsPerMinute, dailyQuota: r.abuseipdb.dailyQuota },
+    });
+  }
+  if (r.greynoise.enabled) {
+    providers.push({
+      provider: greyNoiseProvider({ edition: r.greynoise.edition, ...(r.greynoise.apiKey ? { apiKey: r.greynoise.apiKey } : {}), ...(hooks.fetch ? { fetch: hooks.fetch } : {}) }),
+      limits: { requestsPerMinute: r.greynoise.requestsPerMinute, dailyQuota: r.greynoise.dailyQuota },
+    });
+  }
+  return new ReputationService({
+    providers,
+    scoreBump: r.scoreBump,
+    cacheSize: r.cacheSize,
+    ttlMs: r.ttlSeconds * 1000,
+    negativeTtlMs: r.negativeTtlSeconds * 1000,
+    timeoutMs: r.timeoutMs,
+    maxPending: r.maxPending,
+    ...(hooks.onError ? { onError: hooks.onError } : {}),
+    ...(hooks.onNotice ? { onNotice: hooks.onNotice } : {}),
+  });
+}
 
 export function buildHoneypotConfig(
   config: HackerpotConfig,
@@ -1038,6 +1325,9 @@ export function buildHoneypotConfig(
     built.redis,
     onError && ((error) => onError(error, "enforce")),
   );
+  // Before the detectors, which watch it. Kept on `shared` so a reload's rebuild watches the same set.
+  const honeytokens = createHoneytokenRegistry(config, built.redis, onError && ((error) => onError(error, "honeytokens")));
+  if (honeytokens) shared.honeytokens = honeytokens;
   const honeypot: HoneypotConfig = {
     detectors: buildDetectors(config, shared),
     responseActions: buildResponseActions(config),
@@ -1074,7 +1364,14 @@ export function buildHoneypotConfig(
   const markers = buildMarkerCookie(config);
   if (markers) honeypot.markers = markers;
   if (onHit) honeypot.onHit = onHit;
-  const result: BuiltEngineConfig = { ...built, config: honeypot, blocklistDescribe };
+  if (honeytokens) honeypot.honeytokens = honeytokens;
+  const close = honeytokens
+    ? async (): Promise<void> => {
+        await honeytokens.close();
+        await built.close();
+      }
+    : built.close;
+  const result: BuiltEngineConfig = { ...built, close, config: honeypot, blocklistDescribe, ...(honeytokens ? { honeytokens } : {}) };
   if (ingestTarget) result.ingestTarget = ingestTarget;
   return result;
 }
@@ -1087,6 +1384,7 @@ function resolveDashboardSources(config: HackerpotConfig, overrides: DashboardSo
     name: source.name,
     managementUrl: source.managementUrl,
     apiKey: source.apiKey !== undefined && source.apiKey !== "" ? source.apiKey : fromEnv(source.name),
+    tenants: "tenants" in source && source.tenants !== undefined ? [...source.tenants] : [],
   }));
   if (listed.length > MAX_DASHBOARD_SOURCES) throw new ConfigError(`${listed.length} dashboard sources given; at most ${MAX_DASHBOARD_SOURCES} are read`);
   const seen = new Set<string>();
@@ -1112,6 +1410,73 @@ export function buildAudit(config: HackerpotConfig): TrafficAudit {
   });
 }
 
+/** What `createTriageService` built, and how to describe and release it. */
+export interface BuiltTriage {
+  service: TriageService;
+  /** One line for the startup log, e.g. `file(data/triage.jsonl, encrypted)`. */
+  describe: string;
+  /** Stops the timer, waits for queued writes, and closes a Redis connection this opened. */
+  close(): Promise<void>;
+}
+
+/**
+ * The triage service `[triage]` describes, or undefined when it is off. Not started: the caller
+ * awaits `service.start()` once it is ready to match suppressions.
+ *
+ * `redis` is the `[store.redis]` connection when the caller already has one (the standalone
+ * service does); without it, a Redis-backed triage store opens its own from `[store.redis]`,
+ * which is what `hackerpot dashboard` does, having no hit store of its own.
+ */
+export function createTriageService(config: HackerpotConfig, options: { redis?: Redis | undefined; operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void } = {}): BuiltTriage | undefined {
+  const t = config.triage;
+  if (!t.enabled) return undefined;
+  let store: TriageStore;
+  let describe: string;
+  let ownRedis: Redis | undefined;
+  if (t.store === "file") {
+    const encryption = fileEncryption(config);
+    store = new FileTriageStore({ path: t.path, maxRecords: t.maxRecords, ...(encryption ? { encryption } : {}), ...(options.onError ? { onError: options.onError } : {}) });
+    describe = `file(${t.path}${encryption?.key !== undefined ? ", encrypted" : ""})`;
+  } else if (t.store === "redis") {
+    const settings = config.store.redis;
+    let client = options.redis;
+    if (client === undefined) {
+      // The same bounded-failure settings as the hit store's connection: a Redis that stops
+      // answering fails a triage call rather than hanging it.
+      ownRedis = new Redis(settings.url, {
+        lazyConnect: false,
+        maxRetriesPerRequest: settings.maxRetriesPerRequest > 0 ? settings.maxRetriesPerRequest : null,
+        ...(settings.commandTimeoutMs > 0 ? { commandTimeout: settings.commandTimeoutMs } : {}),
+      });
+      client = ownRedis;
+    }
+    store = new RedisTriageStore({ client, keyPrefix: settings.keyPrefix, maxRecords: t.maxRecords });
+    describe = `redis(${settings.keyPrefix}triage:*)`;
+  } else {
+    store = new MemoryTriageStore({ maxRecords: t.maxRecords });
+    describe = "memory";
+  }
+  const service = new TriageService({
+    store,
+    ...(options.operatorLog ? { operatorLog: options.operatorLog } : {}),
+    ...(options.onError ? { onError: options.onError } : {}),
+    maxComments: t.maxComments,
+    maxCommentChars: t.maxCommentChars,
+    maxSuppressions: t.maxSuppressions,
+    maxSuppressionDays: t.maxSuppressionDays,
+    retentionMs: t.retentionSeconds * 1000,
+    refreshMs: t.refreshSeconds * 1000,
+  });
+  return {
+    service,
+    describe,
+    async close() {
+      await service.close();
+      if (ownRedis) await ownRedis.quit().catch(() => ownRedis?.disconnect());
+    },
+  };
+}
+
 /** The dashboard listener `[dashboard]` describes, for `startDashboard`. */
 export function buildDashboardOptions(config: HackerpotConfig): DashboardOptions {
   const d = config.dashboard;
@@ -1134,7 +1499,13 @@ export function buildDashboardOptions(config: HackerpotConfig): DashboardOptions
   else if (d.auth.kind === "forward_auth") options.auth = { forwardAuth: dashboardForwardAuthOptions(d.forwardAuth) };
   // Only written when it says something: the default is what these modes always meant.
   if (options.auth !== undefined && options.auth !== false && ("username" in options.auth || "token" in options.auth) && d.role !== "admin") options.auth.role = d.role;
-  if (d.controls.testRequest || d.controls.previewPolicy || d.controls.editPolicy) options.controls = { ...d.controls };
+  if (options.auth !== undefined && options.auth !== false && ("username" in options.auth || "token" in options.auth) && d.tenants.length > 0) options.auth.tenants = [...d.tenants];
+  if (d.controls.testRequest || d.controls.previewPolicy || d.controls.editPolicy || d.controls.triage || d.controls.suppress || d.controls.retireHoneytokens) {
+    // retireHoneytokens only when granted, so a deployment without the registry hands the
+    // dashboard the same controls object it always did.
+    const { retireHoneytokens, ...rest } = d.controls;
+    options.controls = retireHoneytokens ? { ...rest, retireHoneytokens } : rest;
+  }
   return options;
 }
 
@@ -1149,7 +1520,7 @@ export interface DashboardSourceOverrides {
    * Sources named on the command line (`--source name=url`). Replace `[[dashboard.sources]]` when
    * given. A source without a key reads `DASHBOARD_SOURCE_<NAME>_API_KEY` from `env`.
    */
-  sources?: ReadonlyArray<{ name: string; managementUrl: string; apiKey?: string }> | undefined;
+  sources?: ReadonlyArray<{ name: string; managementUrl: string; apiKey?: string; tenants?: readonly string[] }> | undefined;
   /** Where per-source keys are read for `sources`. Default `process.env`. */
   env?: NodeJS.ProcessEnv;
   onError?: (error: unknown) => void;
@@ -1170,6 +1541,7 @@ export function buildDashboardSource(config: HackerpotConfig, overrides: Dashboa
         name: source.name,
         endpoint: new URL(source.managementUrl).host,
         source: managementApiSource({ url: source.managementUrl, apiKey: source.apiKey, timeoutMs: config.dashboard.sourceTimeoutMs, ...(onError ? { onError } : {}) }),
+        ...(source.tenants.length > 0 ? { tenants: source.tenants } : {}),
       })),
       timeoutMs: config.dashboard.sourceTimeoutMs,
       maxConcurrency: config.dashboard.maxConcurrentSources,
@@ -1194,5 +1566,66 @@ export function buildDashboardSource(config: HackerpotConfig, overrides: Dashboa
     throw new ConfigError(`the dashboard has a CA or client certificate for the management API, but ${url} is not https, so neither would be used`);
   }
   const tls = hasTls ? tlsFiles("dashboard", { ca: { key: "management_ca", path: caPath }, cert: { key: "management_cert", path: certPath }, key: { key: "management_key", path: keyPath } }) : undefined;
-  return managementApiSource({ url, apiKey, ...(tls ? { tls } : {}), ...(overrides.onError ? { onError: overrides.onError } : {}) });
+  return managementApiSource({ url, apiKey, ...(tls ? { tls } : {}), ...(config.honeytokens.enabled ? { honeytokens: true } : {}), ...(overrides.onError ? { onError: overrides.onError } : {}) });
+}
+
+/**
+ * The policy change controller `[policy.change]` and `[policy.history]` describe, for an
+ * engine of this configuration. The history is shared through `redis` (the store's own
+ * connection) when `store = "redis"`; the schema refuses that without `[store.redis]`.
+ */
+export function createPolicyChanges(
+  config: HackerpotConfig,
+  deps: Pick<PolicyChangesOptions, "apply" | "hits" | "operatorLog" | "onNotice" | "onError" | "clock" | "blockRequiresProof"> & { redis?: Redis | undefined },
+): PolicyChanges {
+  const settings = config.policyChange;
+  let history: PolicyHistoryBackend;
+  if (settings.history.store === "file") history = new FilePolicyHistory(settings.history.path, settings.history.maxVersions, deps.onError);
+  else if (settings.history.store === "redis") {
+    if (!deps.redis) throw new ConfigError('[policy.history] store = "redis" requires a configured [store.redis] connection');
+    history = new RedisPolicyHistory(deps.redis, config.store.redis.keyPrefix, settings.history.maxVersions);
+  } else history = new MemoryPolicyHistory(settings.history.maxVersions);
+  const { redis: _redis, ...rest } = deps;
+  return new PolicyChanges({
+    ...rest,
+    history,
+    build: policyFromSpec,
+    requireApproval: settings.requireApproval,
+    approversMin: settings.approversMin,
+    proposalTtlMs: settings.proposalTtlSeconds * 1000,
+    shadowMs: settings.shadowSeconds * 1000,
+    shadowSampleRate: settings.shadowSampleRate,
+  });
+}
+
+/**
+ * Why four-eyes approval cannot work in this deployment, in words for the startup log.
+ *
+ * Approval compares names, and a name only proves a person where nobody else can hold it: a
+ * single sign-on or forward-auth identity, a named management key. A dashboard behind one
+ * password or one token admits everybody under one name, so it can neither propose nor
+ * approve; a deployment where at most one key may write the policy has nobody to approve
+ * that key's proposals. Empty when approval is off or can work.
+ */
+export function policyApprovalNotices(config: HackerpotConfig): string[] {
+  const settings = config.policyChange;
+  if (!settings.requireApproval) return [];
+  const notices: string[] = [];
+  const d = config.dashboard;
+  const dashboardEdits = d.enabled && d.controls.editPolicy;
+  const dashboardDistinct = d.auth.kind === "oidc" || d.auth.kind === "forward_auth";
+  if (dashboardEdits && !dashboardDistinct) {
+    const why = d.auth.kind === "basic" ? "one username and password admits everybody under one name" : d.auth.kind === "token" ? "one shared token admits everybody under no name at all" : "the dashboard does not authenticate anybody by name";
+    notices.push(`[policy.change] require_approval: the dashboard cannot propose or approve policy changes, because ${why}. Use auth = "oidc" or "forward_auth" for the dashboard, or named [[management.keys]] with policy:write.`);
+  }
+  const m = config.management;
+  const writers = m.enabled ? m.apiKeys.length + m.keys.filter((key) => key.scopes.includes("admin") || key.scopes.includes("policy:write")).length : 0;
+  const people = writers + (dashboardEdits && dashboardDistinct ? 2 : 0);
+  if (people < 2) {
+    notices.push(
+      `[policy.change] require_approval is on, but ${writers === 0 ? "no management key may write the policy" : "only one management key may write the policy"}${dashboardEdits && dashboardDistinct ? "" : " and the dashboard cannot name its viewers"}, so no proposal can ever be approved by a second person.`,
+    );
+  }
+  if (m.enabled && m.clientCertAuthOnly) notices.push("[policy.change] require_approval: [management] client_cert_auth_only admits every certificate under one name, so management API callers cannot approve policy changes.");
+  return notices;
 }

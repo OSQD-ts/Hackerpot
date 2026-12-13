@@ -68,7 +68,11 @@ expires = "2027-06-30"
 | `stats:read` | `/stats` |
 | `ioc:read` | `/ioc`, `/ioc.txt` |
 | `metrics:read` | `/metrics` |
-| `admin` | everything above, `/oplog`, and any route not mapped to a scope |
+| `triage:write` | changing [triage](triage.md): `PATCH /incidents/:id/triage`, `PATCH /cases/:case/triage`, `POST …/comments`, `POST /triage/bulk`. Reading triage needs `incidents:read` |
+| `policy:read` | `GET /policy/versions`, `/policy/versions/:id`, `/policy/diff`, `/policy/proposals`, `/policy/proposals/:id` |
+| `policy:write` | `POST /policy/proposals`, `/policy/proposals/:id/approve`, `/policy/proposals/:id/reject`, `/policy/rollback/:id` |
+| `honeytokens:read` | `GET /honeytokens`, `GET /honeytokens/:id` |
+| `admin` | everything above, `/oplog`, creating and removing suppressions, planting and retiring honeytokens, and any route not mapped to a scope |
 | (none) | `/health` |
 
 - **The secret.** Give it as `key`, or as `key_sha256` (`printf %s "$KEY" | sha256sum`) so the
@@ -179,6 +183,19 @@ curl --cacert ca.pem --cert client.pem --key client.key \
 | `GET /taxii2/…` | the read-only [TAXII 2.1 server](intel-export.md#taxii-21), when `[intel.export] taxii = true`; `404` otherwise |
 | `GET /privacy/subjects/:ip` | every stored record from one address, per store, for an access request; `400` for a value that is not an address. Admin |
 | `DELETE /privacy/subjects/:ip` | erases one address from every store and from memory; `200` with a report, `207` when part of it failed. `?by=` names who asked. Admin |
+| `GET /triage`, `GET`/`PATCH /incidents/:id/triage`, `/cases/:case/triage`, `POST …/comments`, `POST /triage/bulk` | [incident triage](triage.md#management-api): status, owner and comments. `404` when `[triage]` is off |
+| `GET /suppressions`, `POST /suppressions`, `DELETE /suppressions/:id` | [suppressions](triage.md#suppressions); writes are admin |
+| `GET /policy/versions` | `{ versions, live, backend }`: the [policy's versions](#policy-changes), newest first, without their rules. `?limit=` (default 100, max 500). `policy:read` |
+| `GET /policy/versions/:id` | `{ version }` with its rules (`spec`), or `404`. `policy:read` |
+| `GET /policy/diff?from=&to=` | `{ diff }`: rule-level, `to` defaulting to the live version. `policy:read` |
+| `GET /policy/proposals`, `GET /policy/proposals/:id` | `{ proposals, settings }` newest first, or `{ proposal }`, each with its status, approvals, diff and shadow report. `policy:read` |
+| `POST /policy/proposals` | `{ rules, blockThreshold?, tarpitThreshold?, preset?, reason? }`: `200 { version }` when applied, `202 { proposal }` when approval is required. `policy:write` |
+| `POST /policy/proposals/:id/approve`, `…/reject` | `{ note? }`: `200 { proposal }`; `403` for the proposer approving their own, `409` when already decided or expired. `policy:write` |
+| `POST /policy/rollback/:id` | `{ reason? }`: a new version with that version's rules, or a proposal. `policy:write` |
+| `GET /honeytokens` | `{ honeytokens: [...] }`: every [registered token](../detection/honeytoken-registry.md), without material. Scope `honeytokens:read`; `404` when `[honeytokens]` is off |
+| `GET /honeytokens/:id` | `{ honeytoken }`, or `404`. Scope `honeytokens:read` |
+| `POST /honeytokens` | plant a token: a JSON body `{ kind, location, owner?, system?, tags?, expires?, format?, title?, engine?, database?, prefix? }`; `201` with `{ honeytoken, material, snippet, file? }`, the only time the material is sent. Admin |
+| `POST /honeytokens/:id/retire` | stop watching a token; `{ honeytoken }`, or `404`. Admin |
 
 ```bash
 curl -H "Authorization: Bearer $KEY" "http://127.0.0.1:9500/incidents?detector=honeytoken&limit=20"
@@ -244,6 +261,63 @@ With `[privacy] pseudonymize` on, the reads return what the store holds, which i
 `?ip=` and `/sessions/:ip` accept either an address or a token. `/ioc` and `/ioc.txt` translate
 tokens back to addresses that this process recorded since it started, because their consumers
 are firewalls; see [what pseudonymisation does not cover](privacy.md#what-pseudonymisation-does-not-cover).
+
+## Tenants
+
+A key may be bound to tenants, the customers whose sensors stamp `[sensor] tenant` on their
+incidents (see [multiple customers on one installation](multi-tenancy.md)):
+
+```toml
+[[management.keys]]
+name = "acme-soc"
+key_sha256 = "<64 hex digits>"
+scopes = ["incidents:read", "stats:read", "ioc:read"]
+tenants = ["acme"]
+```
+
+- **Bound keys read only their tenants.** Every read, aggregate, indicator feed and the `/stream`
+  feed is computed from incidents stamped with one of the key's tenants. Another tenant's incident
+  id or address answers `404`; an incident with no tenant is never shown to a bound key.
+- **`?tenant=acme,globex`** narrows any read. For an unbound key it is a filter. For a bound key it
+  must name only the key's own tenants, or the request is refused with `403`. A malformed list is
+  a `400`.
+- **The route table decides.** Each entry in `DEFAULT_ROUTE_SCOPES` says `tenants: "filtered"` when
+  its handler reads through the tenant filter. Every other route, including `/oplog` and any route
+  registered without it, refuses a bound key with `403`, and answers `?tenant=` with `400`. The
+  check runs in the same place as the scope check, for REST and the WebSocket upgrade alike.
+- **`/metrics`** gives a bound key only its tenants' incident counters (with a `tenant` label when
+  there are several), none of the process-wide series. **`/sensor`** answers `404` unless the
+  sensor's own tenant is one of the key's.
+- **Privacy requests** are scoped: an export holds only the key's tenants' records, and an erasure
+  is refused with `403` when the address also has records outside them. See
+  [privacy](privacy.md#tenants).
+
+Refusals are recorded as `auth.forbidden` in the [operator log](operator-log.md) and counted under
+`reason="forbidden"`.
+
+### Policy changes
+
+The `/policy/…` routes are the API half of [controlled policy changes](../responses/policy-changes.md):
+every applied policy as a version, rollback, and four-eyes approval. The admitted key's **name** is
+who a change is attributed to, and with `[policy.change] require_approval` on it is the identity
+the approval rule compares, so each person who proposes or approves needs a key of their own with
+`policy:write`. A key admitted by a client certificate alone (`client_cert_auth_only`) is one name
+for every holder, and cannot approve. Without a policy history (a library deployment that did not
+pass `policyChanges`) the routes answer `404`.
+
+```bash
+# Propose (or, without approval, apply) a rule list, with a reason:
+curl -s -H "Authorization: Bearer $ALICE_KEY" -H "content-type: application/json" \
+  -d '{"rules":[{"id":"block-proven","match":{"certain":true},"respondWith":"block"}],"reason":"proof only"}' \
+  http://127.0.0.1:9500/policy/proposals
+# Somebody else approves it:
+curl -s -X POST -H "Authorization: Bearer $BOB_KEY" http://127.0.0.1:9500/policy/proposals/p-3f9a0c12de/approve
+# What changed between two versions:
+curl -s -H "Authorization: Bearer $READ_KEY" "http://127.0.0.1:9500/policy/diff?from=4&to=7"
+```
+
+A posted rule uses the dashboard editor's keys (`respondWith`, `match.path` or `match.pathPrefix`,
+`match.pathPattern`, `minScore`…); an unknown key is refused by name rather than dropped.
 
 ## WebSocket: the live feed
 
@@ -311,6 +385,7 @@ app.use(createMiddleware(engine));
 | `privacy` | — | a `SubjectRequests`, for the `/privacy/subjects/:ip` routes |
 | `revealAddress` | — | `(token) => address`, so the IOC feed lists addresses when pseudonymising |
 | `outgoing` | — | `(incident) => incident`, applied before `[[management.webhooks]]` delivery |
+| `policyChanges` | — | a `PolicyChanges`, for the `/policy/…` routes; or attach one later with `usePolicyChanges(changes)` |
 
 `publish(hit)` sends an incident to the live feed, the webhooks and the metrics counters;
 `announce(anomaly)` sends a traffic anomaly to the webhooks; `forwardOperatorEntry(entry)` sends
@@ -330,3 +405,6 @@ without re-binding, and `secure` says whether the listener serves TLS. The serve
 - [Data shapes](../reference/data-shapes.md) — every response body
 - [Kubernetes](../integration/kubernetes.md) — `/health` and `/ready` as liveness and readiness probes
 - [Privacy and data governance](privacy.md) — the subject routes, and pseudonymised reads
+- [Multiple customers on one installation](multi-tenancy.md) — keys bound to tenants
+- [Incident triage](triage.md) — the triage and suppression routes, and `triage:write`
+- [Controlled policy changes](../responses/policy-changes.md) — the `/policy/…` routes

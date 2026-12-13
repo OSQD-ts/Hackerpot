@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, constants, randomBytes, verify as verifySignature, type KeyObject, type JsonWebKeyInput } from "node:crypto";
+import { FIPS_ID_TOKEN_ALGORITHMS, fipsMode } from "../internal/fips.js";
 import { systemClock, type Clock } from "../internal/clock.js";
 import { isRole } from "./roles.js";
-import type { DashboardOidcOptions, DashboardRole, DashboardRoleMap } from "./types.js";
+import type { DashboardOidcOptions, DashboardRole, DashboardRoleMap, DashboardTenantMap } from "./types.js";
 
 /**
  * OpenID Connect for the dashboard, with `node:crypto` and the global `fetch` and nothing else.
@@ -56,6 +57,8 @@ export interface ResolvedOidc {
   roleClaim: string;
   roles: DashboardRoleMap;
   defaultRole: DashboardRole | "none";
+  /** Groups per tenant; undefined when nobody is tenant-bound. */
+  tenants: DashboardTenantMap | undefined;
   allowedDomains: string[];
   requiredClaims: Record<string, string>;
   postLogoutRedirectUri: string;
@@ -121,6 +124,7 @@ export function resolveOidc(options: DashboardOidcOptions): ResolvedOidc | strin
     roleClaim: options.roleClaim ?? presetRoleClaim,
     roles: options.roles ?? {},
     defaultRole,
+    tenants: options.tenants,
     allowedDomains: (options.allowedDomains ?? []).map((domain) => domain.trim().toLowerCase().replace(/^@/, "")).filter((domain) => domain !== ""),
     requiredClaims: { ...(options.requiredClaims ?? {}) },
     postLogoutRedirectUri: options.postLogoutRedirectUri ?? "",
@@ -264,6 +268,10 @@ export class OidcClient {
     const alg = header["alg"];
     if (typeof alg !== "string" || !(ID_TOKEN_ALGORITHMS as readonly string[]).includes(alg)) {
       throw new OidcError(`the ID token is signed with ${JSON.stringify(String(alg).slice(0, 20))}, which is not an accepted asymmetric algorithm`);
+    }
+    // EdDSA is outside what a validated FIPS provider performs today (internal/fips.ts).
+    if (fipsMode() && !(FIPS_ID_TOKEN_ALGORITHMS as readonly string[]).includes(alg)) {
+      throw new OidcError(`the ID token is signed with ${alg}, which FIPS mode does not accept; configure the identity provider to sign with RS256, PS256 or ES256`);
     }
     if (header["crit"] !== undefined) throw new OidcError("the ID token names critical header parameters this client does not implement");
     const kid = typeof header["kid"] === "string" ? header["kid"] : undefined;

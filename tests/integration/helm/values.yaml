@@ -1,0 +1,38 @@
+# Values for the chart's install test (scripts/helm-it.sh): the image built from this checkout,
+# the management API and metrics on, a shared Redis, and a NetworkPolicy that admits the
+# operator ports from the `monitoring` namespace only.
+image:
+  repository: hackerpot
+  tag: it
+  pullPolicy: Never
+
+metrics:
+  enabled: true
+management:
+  enabled: true
+
+secrets:
+  managementApiKeys: "helm-it-management-key-0123456789"
+  redisUrl: "redis://redis.hackerpot-it.svc.cluster.local:6379"
+
+redis:
+  enabled: true
+  scoreTtlSeconds: "3600"
+  maxHits: "1000"
+
+service:
+  public:
+    # kind has no load balancer; the public Service is reached from inside the cluster.
+    type: ClusterIP
+
+networkPolicy:
+  enabled: true
+  internalFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi

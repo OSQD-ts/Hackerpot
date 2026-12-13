@@ -21,7 +21,7 @@ export interface SplunkHecSinkOptions extends OutgoingOptions {
   url: string;
   /** The HEC token. Sent as `Authorization: Splunk <token>`. */
   token: string;
-  /** Index to write to. Empty leaves it to the token's default index. */
+  /** Index to write to. Empty leaves it to the token's default index. `{tenant}` is filled per incident; see `splunkIndexFor`. */
   index?: string;
   /** `source` on every event. Default "hackerpot". */
   source?: string;
@@ -55,11 +55,14 @@ export class SplunkHecSink implements NotifySink {
   private readonly opts: SplunkHecSinkOptions;
   private readonly endpoint: string;
   private readonly queue: BatchQueue<string>;
+  /** Read on every send, so a rotated token takes effect on the next batch. See `setToken`. */
+  private token: string;
 
   constructor(options: SplunkHecSinkOptions) {
     if (!/^https?:\/\//i.test(options.url)) throw new Error(`SplunkHecSink: url must be an http(s) URL, got "${options.url}"`);
     if (options.token === "") throw new Error("SplunkHecSink: a HEC token is required");
     this.opts = options;
+    this.token = options.token;
     // A URL already naming the endpoint is accepted as it is, so both spellings work.
     const base = options.url.replace(/\/+$/, "");
     this.endpoint = base.endsWith(HEC_PATH) ? base : `${base}${HEC_PATH}`;
@@ -70,15 +73,26 @@ export class SplunkHecSink implements NotifySink {
       flushMs: Math.max(1, options.flushMs ?? 2000),
       ...(options.maxQueued !== undefined ? { maxQueued: options.maxQueued } : {}),
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
+      ...(options.onDelivery !== undefined ? { onDelivery: options.onDelivery } : {}),
       send: async (batch) => {
         const response = await postBody(this.endpoint, batch.join("\n"), {
-          headers: { "content-type": "application/json", authorization: `Splunk ${options.token}` },
+          headers: { "content-type": "application/json", authorization: `Splunk ${this.token}` },
           timeoutMs,
           ca: options.ca,
         });
         if (response.status < 200 || response.status >= 300) throw new Error(hecRefusal(response.status, response.text));
       },
     });
+  }
+
+  /**
+   * Swaps the HEC token in place, for a rotation (a SIGHUP or a secrets refresh). The queue is
+   * kept: rebuilding the sink would drop the events it holds, which is why the rest of
+   * `[splunk]` needs a restart and the token does not.
+   */
+  setToken(token: string): void {
+    if (token === "") throw new Error("SplunkHecSink: a HEC token is required");
+    this.token = token;
   }
 
   notify(event: NotifyEvent): void {
@@ -99,7 +113,10 @@ export class SplunkHecSink implements NotifySink {
         sourcetype: this.opts.sourcetype ?? "hackerpot:incident",
         event: siemRecord(this.opts.format ?? "json", outgoing, { includeBody: this.opts.includeBody === true }),
       };
-      if (this.opts.index) envelope["index"] = this.opts.index;
+      if (this.opts.index) {
+        const index = splunkIndexFor(this.opts.index, hit.sensor?.tenant);
+        if (index !== "") envelope["index"] = index;
+      }
       if (this.opts.host) envelope["host"] = this.opts.host;
       this.queue.push(JSON.stringify(envelope));
     } catch (error) {
@@ -129,4 +146,17 @@ function hecRefusal(status: number, text: string): string {
   if (status === 503 || code === 9) return "Splunk HEC is busy (server queue full)";
   if (status === 400) return `Splunk HEC rejected the batch as malformed (code ${code ?? "?"})`;
   return `Splunk HEC answered ${status}`;
+}
+
+/**
+ * The HEC index for one incident: `index` with `{tenant}` replaced by the incident's tenant,
+ * so one sink can route each customer's incidents to an index of their own (`hp-{tenant}`).
+ * The tenant is lowercased and anything Splunk does not allow in an index name becomes `_`.
+ * An incident with no tenant gets `""`, which leaves it to the token's default index rather
+ * than writing it into some tenant's.
+ */
+export function splunkIndexFor(index: string, tenant: string | undefined): string {
+  if (!index.includes("{tenant}")) return index;
+  if (tenant === undefined) return "";
+  return index.split("{tenant}").join(tenant.toLowerCase().replace(/[^a-z0-9_-]/g, "_"));
 }

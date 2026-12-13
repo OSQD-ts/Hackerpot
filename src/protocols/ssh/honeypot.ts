@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 // ssh2 is CJS: Node's ESM loader cannot statically detect `Server`/`utils`, so
 // take the default export and destructure at runtime.
 import ssh2 from "ssh2";
-import type { Connection, Server as ServerType } from "ssh2";
+import type { Algorithms, Connection, Server as ServerType } from "ssh2";
+import { FIPS_SSH_ALGORITHMS, fipsMode } from "../../internal/fips.js";
+import { traceSession } from "../session-trace.js";
 
 const { Server, utils } = ssh2;
 import type { HoneypotHit } from "../../types.js";
@@ -68,7 +70,9 @@ export class SshHoneypot {
       // Ephemeral host key — a honeypot doesn't need a stable identity.
       this.hostKeys = [utils.generateKeyPairSync("rsa", { bits: 2048 }).private];
     }
-    this.server = new Server({ hostKeys: this.hostKeys, ident: this.ident }, (client, info) => this.handleClient(client, info.ip, info.header?.identRaw));
+    // FIPS mode negotiates only approved algorithms; see internal/fips.ts for the list.
+    const algorithms = fipsMode() ? { algorithms: FIPS_SSH_ALGORITHMS as unknown as Algorithms } : {};
+    this.server = new Server({ hostKeys: this.hostKeys, ident: this.ident, ...algorithms }, (client, info) => this.handleClient(client, info.ip, info.header?.identRaw));
     return new Promise((resolve, reject) => {
       this.server!.on("error", reject);
       this.server!.listen(this.opts.port, this.opts.host, () => {
@@ -106,6 +110,7 @@ export class SshHoneypot {
     client.on("error", () => undefined);
     this.clients.add(client);
     client.once("close", () => this.clients.delete(client));
+    traceSession(this.opts.tracer, "ssh", ip, client);
 
     // Allowlisted sources are exempt from all detection — see `isAllowlisted`.
     if (this.opts.isAllowlisted?.(ip)) {

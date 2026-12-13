@@ -14,6 +14,7 @@ import { type FeedGroup, type FeedOrder, state } from "./store.js";
 import { toast } from "./toast.js";
 import { download } from "./transfer.js";
 import type { Incident } from "./types.js";
+import { bulkAcknowledge, canTriage, initTriage, passesTriage, statusChip, statusOf, triageFilterActive, triageOn } from "./triage.js";
 
 /**
  * The Incidents screen, with bothandlerjs's feed controls: outcome chips, a search box that
@@ -66,6 +67,11 @@ export function initIncidents(): void {
   initSavedFilters(query);
   initTimeframe();
   initArrangement();
+  initTriage(() => {
+    state.feed.page = 0;
+    renderIncidentRows();
+  });
+  initBulkAcknowledge();
 
   $("f-export").addEventListener("click", () => {
     const visible = arranged();
@@ -107,6 +113,42 @@ export function initIncidents(): void {
     event.preventDefault();
     const toggles = Array.from(body.querySelectorAll<HTMLButtonElement>("tr.row button.row-toggle"));
     toggles[toggles.indexOf(current as HTMLButtonElement) + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+  });
+}
+
+/** The rows on the page being shown, for the page-at-a-time acknowledge. */
+let shownPage: Incident[] = [];
+
+/**
+ * "Acknowledge this page": every still-new incident among the rows showing. A bulk change states
+ * how many it will touch and waits for a second click, rather than opening a dialog.
+ */
+function initBulkAcknowledge(): void {
+  const button = maybe<HTMLButtonElement>("f-ack-page");
+  if (button === null || !canTriage()) return;
+  button.hidden = false;
+  let armed: ReturnType<typeof setTimeout> | undefined;
+  const reset = (): void => {
+    if (armed !== undefined) clearTimeout(armed);
+    armed = undefined;
+    button.textContent = "Acknowledge this page";
+  };
+  button.addEventListener("click", () => {
+    const fresh = shownPage.filter((incident) => statusOf(incident) === "new");
+    if (armed === undefined) {
+      if (fresh.length === 0) {
+        toast("warn", "Nothing to acknowledge", "Every incident on this page is already triaged.");
+        return;
+      }
+      button.textContent = `Acknowledge ${fmtInt(fresh.length)} new incident${fresh.length === 1 ? "" : "s"}? Click again`;
+      armed = setTimeout(reset, 5000);
+      return;
+    }
+    reset();
+    button.disabled = true;
+    void bulkAcknowledge(fresh).finally(() => {
+      button.disabled = false;
+    });
   });
 }
 
@@ -170,6 +212,7 @@ function arranged(): Incident[] {
   const expression = state.filter.query.trim() === "" ? undefined : queryMatcher(state.filter.query);
   const visible = state.incidents.filter((incident) => {
     if (outcome !== "" && classOf(incident.respondedWith) !== outcome) return false;
+    if (!passesTriage(incident)) return false;
     const at = Date.parse(incident.timestamp);
     if (from !== undefined && at < from) return false;
     if (to !== undefined && at > to) return false;
@@ -292,6 +335,11 @@ function buildRow(incident: Incident, flash: boolean): HTMLTableRowElement {
     sensor.title = incident.sensor.site === undefined ? `sensor ${incident.sensor.id}` : `sensor ${incident.sensor.id}, site ${incident.sensor.site}`;
     sub.append(sensor, " · ");
   }
+  // Where it stands, as words in a chip: colour is never the only signal.
+  if (triageOn()) {
+    sub.append(statusChip(statusOf(incident)));
+    if (incident.suppressed !== undefined) sub.append(el("span", "tri-supp", "suppressed"), " · ");
+  }
   if (incident.actor !== undefined) sub.append(el("span", "actor", incident.actor.name), " · ");
   sub.append(el("span", "ip", incident.ip));
   const agent = headerValue(incident, "user-agent");
@@ -334,11 +382,21 @@ export function renderIncidentRows(): void {
   state.feed.page = Math.min(state.feed.page, pages - 1);
   const start = state.feed.page * size;
   const page = visible.slice(start, start + size);
+  shownPage = page;
   renderPagers(visible.length, start, page.length, pages);
 
   if (page.length === 0) {
-    const filtered = state.filter.query.trim() !== "" || (state.filter.outcome ?? "") !== "" || state.feed.from !== undefined || state.feed.to !== undefined;
-    body.append(emptyRow(filtered ? "No incidents match this filter." : "No incidents yet. Run `npm run simulate` against the demo to see some."));
+    const filtered = state.filter.query.trim() !== "" || (state.filter.outcome ?? "") !== "" || state.feed.from !== undefined || state.feed.to !== undefined || triageFilterActive();
+    const hiddenSuppressed = triageOn() && !state.triageFilter.showSuppressed && state.incidents.some((incident) => incident.suppressed !== undefined);
+    body.append(
+      emptyRow(
+        hiddenSuppressed
+          ? "No unsuppressed incidents match. Suppressed incidents are hidden by default; Show suppressed lists them."
+          : filtered
+            ? "No incidents match this filter."
+            : "No incidents yet. Run `npm run simulate` against the demo to see some.",
+      ),
+    );
     return;
   }
 

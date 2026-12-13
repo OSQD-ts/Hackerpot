@@ -12,6 +12,8 @@
  * is exactly the export.
  */
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import net from "node:net";
 import { ConfigError } from "./config/reader.js";
 import { buildPseudonymizer, createStore, fileEncryption } from "./config/build.js";
 import type { HackerpotConfig } from "./config/schema.js";
@@ -19,11 +21,18 @@ import { SubjectError, SubjectRequests } from "./privacy/subjects.js";
 import { RecordCipher } from "./stores/cipher.js";
 import { listArchives } from "./stores/archive.js";
 import { forEachLine, rewriteSegment } from "./stores/rewrite.js";
+import { buildRekeyMapping, collectTokens, MAX_REKEY_CANDIDATES, MAX_REKEY_TOKENS, remapPseudonymText } from "./privacy/rekey.js";
+import { canonicalAddress } from "./privacy/pseudonym.js";
+import type { RedisStore } from "./stores/redis.js";
+import type { ElasticStore } from "./stores/elastic.js";
 
 export const PRIVACY_USAGE = `privacy commands
   hackerpot privacy pseudonym <ip>       The token [privacy] key gives this address
   hackerpot privacy export <ip>          Every stored record from this address, as JSON
-  hackerpot privacy erase <ip> [--yes]   Remove this address from every configured store`;
+  hackerpot privacy erase <ip> [--yes]   Remove this address from every configured store
+  hackerpot privacy rekey [--addresses <file>] [--yes]
+                                         Move stored tokens from [privacy] previous_keys to key,
+                                         for the addresses it can name (see docs/operations/privacy.md)`;
 
 export const STORE_USAGE = `store commands
   hackerpot store decrypt <file>         A hit log or archive (.jsonl or .jsonl.gz) as plain JSONL
@@ -62,8 +71,12 @@ export async function privacyCommand(config: HackerpotConfig, argv: string[], io
     // still off, to check what turning it on will write.
     const pseudonymizer = buildPseudonymizer({ ...config, privacy: { ...config.privacy, pseudonymize: true } });
     io.out(`${pseudonymizer!.pseudonym(address)}\n`);
+    // stderr, so the token alone is still the artifact: during a rotation the same address may
+    // also be stored under these.
+    pseudonymizer!.previousPseudonyms(address).forEach((token, index) => io.err(`previous key ${pseudonymizer!.previous[index]!.keyId}: ${token}\n`));
     return 0;
   }
+  if (verb === "rekey") return rekeyCommand(config, rest, io);
   if (verb === "export" || verb === "erase") {
     const yes = rest.includes("--yes");
     const args = rest.filter((arg) => arg !== "--yes");
@@ -114,6 +127,126 @@ async function eraseSubject(config: HackerpotConfig, address: string, yes: boole
     io.err("note: this erased the stores only; a running service still holds the address in memory until it restarts or the management API's erasure is used\n");
     return report.errors.length > 0 ? 1 : 0;
   });
+}
+
+/** Reads `--name value` / `--name=value` out of `args`. */
+function takeOption(args: string[], name: string): string | undefined {
+  const at = args.findIndex((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
+  if (at === -1) return undefined;
+  const arg = args[at]!;
+  if (arg.includes("=")) {
+    args.splice(at, 1);
+    return arg.slice(name.length + 3);
+  }
+  const value = args[at + 1];
+  if (value === undefined || value.startsWith("-")) throw new ConfigError(`--${name}: expects a value`);
+  args.splice(at, 2);
+  return value;
+}
+
+/** The addresses in a list file: one per line, `#` comments and blank lines skipped, at most the candidate cap. */
+async function readAddressList(path: string): Promise<{ addresses: string[]; skipped: number }> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    throw new ConfigError(`privacy rekey: --addresses "${path}" cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+  }
+  const addresses: string[] = [];
+  let skipped = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/#.*/, "").trim();
+    if (line === "") continue;
+    if (net.isIP(line) === 0) skipped += 1;
+    else if (addresses.length < MAX_REKEY_CANDIDATES) addresses.push(canonicalAddress(line));
+  }
+  return { addresses, skipped };
+}
+
+/**
+ * `hackerpot privacy rekey`: collects the tokens every configured store holds, works out which
+ * it can move from a previous key to the current one (see privacy/rekey.ts), and with `--yes`
+ * moves them. A dry run first, as erasure does. Each store's move is idempotent, so a run that
+ * stops part-way (a timeout, a kill) is finished by running it again.
+ */
+async function rekeyCommand(config: HackerpotConfig, argv: string[], io: Io): Promise<number> {
+  const args = [...argv];
+  const addressFile = takeOption(args, "addresses");
+  const yes = args.includes("--yes");
+  const extra = args.filter((arg) => arg !== "--yes");
+  if (extra.length > 0) throw new ConfigError(`privacy rekey: unexpected argument "${extra[0]}"`);
+  if (config.privacy.key === "") throw new ConfigError("privacy rekey: no [privacy] key is configured (or PRIVACY_KEY); it is the key tokens are moved to");
+  if (config.privacy.previousKeys.length === 0) throw new ConfigError("privacy rekey: [privacy] previous_keys is empty (or PRIVACY_PREVIOUS_KEYS); list the key the stored tokens were written with");
+  const pseudonymizer = buildPseudonymizer({ ...config, privacy: { ...config.privacy, pseudonymize: true } })!;
+  const list = addressFile !== undefined ? await readAddressList(addressFile) : { addresses: [], skipped: 0 };
+  if (list.skipped > 0) io.err(`note: ${list.skipped} line(s) of ${addressFile} are not IP addresses and were skipped\n`);
+
+  // One backend at a time, unwrapped (no pseudonymiser in front, no retention sweep), so what is
+  // read and written is exactly what is stored.
+  const only = (which: "redis" | "elastic"): HackerpotConfig => ({
+    ...config,
+    privacy: { ...config.privacy, pseudonymize: false },
+    store: {
+      ...config.store,
+      file: { ...config.store.file, enabled: false },
+      redis: { ...config.store.redis, enabled: which === "redis", retentionSeconds: 0 },
+      elastic: { ...config.store.elastic, enabled: which === "elastic", retentionSeconds: 0 },
+    },
+  });
+  const onError = (error: Error): void => io.err(`hackerpot: store: ${error.message}\n`);
+  const found = new Set<string>();
+  const report: Record<string, unknown> = {};
+  const opened: Array<{ name: "redis" | "elastic"; store: RedisStore | ElasticStore; close: () => Promise<void> }> = [];
+  try {
+    const cipher = config.store.file.enabled ? (() => {
+      const encryption = fileEncryption(config);
+      return encryption ? new RecordCipher(encryption) : undefined;
+    })() : undefined;
+    const segments = config.store.file.enabled ? [...listArchives(config.store.file.path).reverse(), config.store.file.path] : [];
+    for (const segment of segments) {
+      await forEachLine(segment, (line) => {
+        const text = cipher ? cipher.open(line) : line;
+        if (text !== undefined) collectTokens(text, found, MAX_REKEY_TOKENS);
+        return found.size < MAX_REKEY_TOKENS ? undefined : false;
+      });
+    }
+    for (const name of ["redis", "elastic"] as const) {
+      if (!config.store[name].enabled) continue;
+      const built = createStore(only(name), onError);
+      opened.push({ name, store: built.store as RedisStore | ElasticStore, close: built.close });
+      for (const token of await (built.store as RedisStore | ElasticStore).pseudonymTokens(MAX_REKEY_TOKENS - found.size)) found.add(token);
+    }
+    const plan = buildRekeyMapping(found, pseudonymizer, list.addresses);
+    Object.assign(report, { keyId: pseudonymizer.keyId, previousKeyIds: pseudonymizer.previous.map((p) => p.keyId), tokens: found.size, movable: plan.mapping.size, notMoved: plan.unmapped, candidates: plan.candidates });
+    if (found.size >= MAX_REKEY_TOKENS) io.err(`note: stopped collecting at ${MAX_REKEY_TOKENS} tokens; run again after this pass to reach the rest\n`);
+    if (plan.truncated) io.err(`note: stopped trying candidates at ${MAX_REKEY_CANDIDATES}; some kept networks were not enumerated\n`);
+    if (!yes) {
+      io.out(`${JSON.stringify(report, null, 2)}\n`);
+      io.err(`would move ${plan.mapping.size} of ${found.size} token(s) to key ${pseudonymizer.keyId}; ${plan.unmapped} are already current or belong to addresses it cannot name, and stay as they are.\nRe-run with --yes to move them. Stop the service first when the file store is configured.\n`);
+      return 1;
+    }
+    if (segments.length > 0) {
+      let changed = 0;
+      for (const segment of segments) {
+        const result = await rewriteSegment(segment, (line) => {
+          const sealed = RecordCipher.keyIdOf(line) !== undefined;
+          const text = cipher && sealed ? cipher.open(line) : line;
+          if (text === undefined) return line;
+          const next = remapPseudonymText(text, plan.mapping);
+          if (next === text) return line;
+          return sealed && cipher?.keyId !== undefined ? cipher.seal(next) : next;
+        });
+        changed += result.changed;
+      }
+      report["file"] = { lines: changed };
+    }
+    for (const { name, store } of opened) report[name] = await store.remapPseudonyms(plan.mapping);
+    io.out(`${JSON.stringify(report, null, 2)}\n`);
+    io.err(`moved ${plan.mapping.size} token(s) to key ${pseudonymizer.keyId}. Keep previous_keys until the tokens that could not be moved have aged out, or accept that their history is split from now on.\n`);
+    return 0;
+  } finally {
+    for (const { close } of opened) await close();
+  }
 }
 
 /** `hackerpot store <decrypt|rekey> …`. Resolves to the exit code. */

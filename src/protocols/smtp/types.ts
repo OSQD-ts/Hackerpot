@@ -1,3 +1,4 @@
+import type { Tracer } from "../../notify/trace.js";
 import type { HitStore, HoneypotHit } from "../../types.js";
 import type { SensorStamp } from "../../sensor.js";
 
@@ -49,6 +50,8 @@ export interface SmtpHoneypotOptions {
   onIncident?: (incident: SmtpIncident) => void | Promise<void>;
   /** Surfaces an error from recording an incident (a failing store/onHit) — reporting never throws regardless. */
   onError?: (error: unknown) => void;
+  /** Records one span per session for OTLP traces. See `traceSession`. */
+  tracer?: Tracer;
   /**
    * Capture the DATA-phase message body (the spam/phishing payload itself). Default
    * true. Set false for privacy/safety — the message length and parsed Subject are

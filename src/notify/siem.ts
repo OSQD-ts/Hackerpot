@@ -251,6 +251,15 @@ function buildEcs(hit: HoneypotHit, build: EcsBuild): Record<string, unknown> {
     hp["headers"] = hit.headers;
     if (hit.enrichment !== undefined) hp["enrichment"] = hit.enrichment;
   }
+  // Where a used honeytoken was planted, by fingerprint: never the material.
+  if (hit.honeytoken !== undefined) {
+    const t = hit.honeytoken;
+    hp["honeytoken"] = { id: c(t.id), kind: t.kind, location: c(t.location), fingerprint: c(t.fingerprint), ...(t.owner !== undefined ? { owner: c(t.owner) } : {}) };
+  }
+  // Third-party context. ECS's `threat.enrichments` describes indicator matches from a feed,
+  // which these are not (nobody's indicator matched; somebody's opinion was asked), so the
+  // verdict sits under `hackerpot.*` instead. Names no address.
+  if (hit.reputation !== undefined) hp["reputation"] = hit.reputation;
   if (hit.sensor !== undefined) {
     // The stamp is the process's own setting, not attacker input, so it is copied whole; `labels`
     // carries the site and tags as ECS keywords for filtering.
@@ -258,6 +267,7 @@ function buildEcs(hit: HoneypotHit, build: EcsBuild): Record<string, unknown> {
     const labels: Record<string, string> = {};
     if (hit.sensor.site !== undefined) labels["site"] = hit.sensor.site;
     if (hit.sensor.tags !== undefined && hit.sensor.tags.length > 0) labels["sensor_tags"] = hit.sensor.tags.join(",");
+    if (hit.sensor.tenant !== undefined) labels["tenant"] = hit.sensor.tenant;
     if (Object.keys(labels).length > 0) doc["labels"] = labels;
   }
   doc["hackerpot"] = hp;
@@ -362,6 +372,8 @@ export function hitFromEcs(doc: unknown): HoneypotHit {
   if (hp["enrichment"] !== undefined && typeof obj(hp["enrichment"])["category"] === "string") hit.enrichment = hp["enrichment"] as IpEnrichment;
   if (Array.isArray(hp["shadow_detections"])) hit.shadowDetections = hp["shadow_detections"] as Detection[];
   if (typeof obj(hp["sensor"])["id"] === "string") hit.sensor = hp["sensor"] as NonNullable<HoneypotHit["sensor"]>;
+  if (typeof obj(hp["honeytoken"])["id"] === "string") hit.honeytoken = hp["honeytoken"] as NonNullable<HoneypotHit["honeytoken"]>;
+  if (typeof obj(hp["reputation"])["verdict"] === "string") hit.reputation = hp["reputation"] as NonNullable<HoneypotHit["reputation"]>;
   return hit;
 }
 
@@ -619,6 +631,8 @@ export function nativeRecord(hit: HoneypotHit, options: SiemFormatOptions = {}):
   if (hit.rule !== undefined) record["rule"] = c(hit.rule);
   if (hit.downgradedFrom !== undefined) record["downgradedFrom"] = hit.downgradedFrom;
   if (hit.fingerprint !== undefined) record["fingerprint"] = c(hit.fingerprint);
+  if (hit.honeytoken !== undefined) record["honeytoken"] = { id: c(hit.honeytoken.id), kind: hit.honeytoken.kind, location: c(hit.honeytoken.location), fingerprint: c(hit.honeytoken.fingerprint) };
+  if (hit.reputation !== undefined) record["reputation"] = hit.reputation.verdict;
   if (options.includeBody === true && hit.body !== undefined) record["body"] = c(hit.body);
   return record;
 }

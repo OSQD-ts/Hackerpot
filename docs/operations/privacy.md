@@ -41,7 +41,8 @@ keep_prefix_v6 = 0
 Detection, scoring, the blocklist and firewall enforcement keep working on real addresses, in
 memory, where they live for minutes. Only what is **persisted** carries a pseudonym: the file
 store's lines, the Redis hit log and score keys, the Elasticsearch documents. With `"sinks"` in
-`scope`, syslog and webhooks receive the same tokens.
+`scope`, syslog, webhooks, Splunk, Kafka, OpenTelemetry logs and the paging and ticketing sinks
+receive the same tokens.
 
 A pseudonym is HMAC-SHA256 of the address under your key, truncated to 80 bits and written in
 base32 behind a `ph:` prefix:
@@ -86,7 +87,55 @@ accrued suspicion on each replica, and nothing fails loudly. The first replica w
 
 Turning pseudonymisation on, or changing the key, starts every address over: existing score keys
 and records are under the old spelling, so accrued scores do not carry across. Plan the switch
-for a quiet moment, or accept that suspicion is rebuilt from new traffic.
+for a quiet moment, or accept that suspicion is rebuilt from new traffic. A key change can be
+bridged, as the next section describes; turning pseudonymisation on cannot.
+
+### Rotating the key
+
+```toml
+[privacy]
+pseudonymize = true
+key = "file:/run/secrets/privacy-key-2027"          # the new key, from a secret reference
+previous_keys = ["file:/run/secrets/privacy-key-2026"]
+```
+
+With `previous_keys` (or `PRIVACY_PREVIOUS_KEYS`), every lookup by address also tries the tokens
+the previous keys gave it, while everything new is written under `key`:
+
+- **scores** take the highest of the address's scores under each token, so an attacker's accrued
+  suspicion survives the switch;
+- **queries by address** (`/incidents?ip=`, `/sessions/:ip`) merge the records under each token;
+- **export and erasure** (`hackerpot privacy export|erase`, `/privacy/subjects/:ip`) reach the
+  records and scores under every token, so an erasure request answered during the window is complete;
+- `hackerpot privacy pseudonym <ip>` prints the current token on stdout and each previous one on stderr.
+
+Each previous key costs one extra store read per score lookup, so at most four are honoured and the
+window is meant to close. Close it by moving stored tokens to the new key:
+
+```bash
+hackerpot privacy rekey                                    # dry run: what it can move
+hackerpot privacy rekey --yes                              # move it (service stopped for the file store)
+hackerpot privacy rekey --addresses known-sources.txt --yes
+```
+
+A token is an HMAC, so it cannot be translated without its address. `rekey` collects the tokens
+every configured store holds and moves those whose address it can name: every token behind a kept
+prefix (with `keep_prefix_v4 = 24` it tries the 256 addresses of each network seen; networks of up
+to 65 536 addresses are enumerated), and every address listed in `--addresses <file>` (one per line,
+`#` comments allowed: a firewall's block list or an incident's address list). It rewrites the file
+store's lines and archives (re-sealing encrypted lines), moves Redis score keys onto the new token
+(adding the scores, keeping the longer expiry) and rewrites the hit log entries, and rewrites the
+Elasticsearch `ip` field with `_update_by_query`. Every step is idempotent, so a run that stops
+part-way is finished by running it again. In Elasticsearch only the `ip` field moves: an address
+quoted inside a stored detection summary keeps its old token. The ECS schema keeps `source.ip`
+typed as an address and holds no tokens to move.
+
+**History is split for what it cannot name.** A token under the old key whose address is in no
+kept network and on no list stays as it is. It is still found while its key is in
+`previous_keys`; once the key is removed, that history no longer joins the address's new records.
+Remove `previous_keys` when those records have aged out of retention, or accept the split. Enumerating
+all of IPv4 would name everything and is refused on purpose: it is billions of HMACs, and a tool that
+does it routinely is a tool for reversing tokens.
 
 ### What pseudonymisation does not cover
 
@@ -191,12 +240,33 @@ Per store:
 - **Redis**: the score key, and each matching hit-log entry by exact value.
 - **Elasticsearch**: a refresh, then `_delete_by_query` on the address.
 - **Composite**: every store, each with its own report; one failing does not stop the rest.
+- **Triage**, when `[triage]` is on: an entry `{ "store": "triage", "removed": n }` for the
+  [triage records](triage.md) about the address (by the address and by its token), its case, and
+  suppressions naming exactly that address. A CIDR suppression stays. An export lists the records
+  as `triage`. `[triage] retention` ages records out the way the store's retention ages hits.
 
 The **blocklist is left alone**. A block is enforcement against a live attack and expires on its
 own; an erasure endpoint that lifted blocks would be a way to get unblocked.
 
 These routes are for administrators. Today every management key reaches them, like every other
 route; they are listed in the `ADMIN_ROUTES` export so a key-scope check has one place to apply.
+
+### Tenants
+
+On an installation serving several customers (see
+[multiple customers on one installation](multi-tenancy.md)), a request through a key bound to
+tenants is scoped to them. An export holds only records stamped with one of the key's tenants. An
+erasure first reads what each store holds for the address, and is refused with `403` when any of
+it belongs to another tenant, carries no tenant, or could not be read in full: it would otherwise
+remove records the key cannot see. An unbound key erases as before. The logged event names the
+tenants the request was scoped to:
+
+```json
+{"kind":"privacy","action":"export","subject":"203.0.113.7","pseudonymized":false,"by":"acme-soc","tenants":["acme"],"records":3,"errors":[]}
+```
+
+In a library, pass `{ by, tenants }` to `SubjectRequests.export` and `erase`; a refused erasure
+throws `SubjectScopeError`.
 
 ### The record of a request
 
@@ -265,7 +335,8 @@ characters or base64:
 openssl rand -base64 32
 ```
 
-Keep it out of the config file: set `HIT_LOG_KEY`, or `key_file` to a file on a secret mount.
+Keep it out of the config file: set `HIT_LOG_KEY`, `key_file` to a file on a secret mount, or
+`key = "vault:…"` (any [secret reference](secrets.md); `old_keys` entries may be references too).
 Every reader of the file store decrypts transparently: the management API, the dashboard,
 `load_on_start`, subject export and erasure, and `hackerpot replay` pointed at the hit log. The
 startup line says `encrypted` or `plain` for the file store.
@@ -294,6 +365,9 @@ it.
 
 - [Stores](stores.md) — every backend and its options
 - [Management API](management-api.md) — the privacy routes beside the rest
+- [Incident triage](triage.md) — the analyst notes erasure and retention also cover
 - [Threat model](../concepts/threat-model.md) — what the stored data is, and who it protects against
 - [Command line](../testing/cli.md) — `privacy` and `store` commands
 - [Configuration](../reference/configuration.md) — `[privacy]` and the store keys
+- [Multiple customers on one installation](multi-tenancy.md) — per-tenant retention and scoped requests
+- [Secrets and key rotation](secrets.md) — the keys as secret references, and a runbook per secret

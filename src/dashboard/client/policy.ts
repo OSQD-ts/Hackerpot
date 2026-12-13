@@ -2,6 +2,7 @@ import { postJson } from "./api.js";
 import { app } from "./app.js";
 import { responseBadge } from "./badges.js";
 import { BOOT } from "./boot.js";
+import { refreshChanges } from "./changes.js";
 import { $, byId, clear, el, maybe } from "./dom.js";
 import { fmtInt, fmtTime } from "./format.js";
 import { state } from "./store.js";
@@ -65,6 +66,7 @@ export function initPolicy(): void {
 
   const apply = byId<HTMLButtonElement>("policy-apply");
   apply.hidden = !canEditPolicy();
+  byId<HTMLInputElement>("policy-reason").hidden = !canEditPolicy();
 
   byId<HTMLButtonElement>("policy-preview").addEventListener("click", () => void run("preview"));
   apply.addEventListener("click", () => void run("apply"));
@@ -130,9 +132,18 @@ async function run(what: "preview" | "apply"): Promise<void> {
       renderPreview(await postJson<PreviewResult>("/api/policy/preview", { rules: candidate }));
       return;
     }
-    const result = await postJson<{ applied: number; by: string }>("/api/policy/apply", { rules: candidate });
-    toast("ok", `Applied ${fmtInt(result.applied)} rule${result.applied === 1 ? "" : "s"}`, "Every request from now on is answered by these rules; the ladder still decides what they do not match.");
-    show(el("p", null, `Applied by ${result.by}. The change is on the Overview's Notices panel, with who made it.`));
+    const reason = maybe<HTMLInputElement>("policy-reason")?.value.trim() ?? "";
+    const result = await postJson<{ applied?: number; by: string; version?: { id: string }; proposal?: { id: string; expiresAt: string }; unchanged?: boolean }>("/api/policy/apply", { rules: candidate, ...(reason !== "" ? { reason } : {}) });
+    if (result.proposal !== undefined) {
+      // Four-eyes approval: nothing changed yet, and the page says so rather than "applied".
+      toast("ok", "Proposed", "Nothing has changed yet: somebody else has to approve it on this screen or through the management API.");
+      show(el("p", null, `Proposal ${result.proposal.id} by ${result.by} waits for approval until ${fmtTime(result.proposal.expiresAt)}.`));
+    } else {
+      const applied = result.applied ?? 0;
+      toast("ok", result.unchanged === true ? "Already running" : `Applied ${fmtInt(applied)} rule${applied === 1 ? "" : "s"}`, "Every request from now on is answered by these rules; the ladder still decides what they do not match.");
+      show(el("p", null, result.version !== undefined ? `${result.unchanged === true ? "These rules are" : `Applied by ${result.by} as`} version ${result.version.id}. It is in the History panel, and a SIGHUP that changes [policy] in the file replaces it.` : `Applied by ${result.by}. The change is on the Overview's Notices panel, with who made it.`));
+    }
+    void refreshChanges();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     show(el("p", "warn-text", message));

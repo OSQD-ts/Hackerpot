@@ -56,6 +56,10 @@ For contributors, `npm test` runs the Vitest suites, including:
 - detectors, stores, the config parser, the protocol honeypots, the management API, webhooks, the
   dashboard server, and the hardening rounds.
 
+[The integration suite](integration.md) runs the stores, the sinks, single sign-on and the Helm chart
+against real Redis, Elasticsearch, Kafka, Keycloak, an OpenTelemetry Collector, syslog-ng and a kind
+cluster, kept out of `npm test` because it needs Docker.
+
 `npm run bench:guard` holds the request path to performance budgets, as ratios against a reference loop
 so any machine works. `npm run check:package` packs the tarball, installs it into an empty project and
 loads it as ESM, CommonJS and a command. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
@@ -63,4 +67,5 @@ loads it as ESM, CommonJS and a command. See [CONTRIBUTING.md](../../CONTRIBUTIN
 ## Related
 
 - [The command line](cli.md) · [Replaying your logs](replay.md) · [The corpus](corpus.md)
+- [Integration tests](integration.md) — the same components against real backends and a cluster
 - [Shadow mode](../detection/shadow-mode.md)

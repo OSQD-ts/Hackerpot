@@ -77,6 +77,10 @@ export function cefFormat(hit: HoneypotHit): string {
       ext["cs3Label"] = "sensorTags";
       ext["cs3"] = hit.sensor.tags.join(",");
     }
+    if (hit.sensor.tenant !== undefined) {
+      ext["cs4Label"] = "tenant";
+      ext["cs4"] = hit.sensor.tenant;
+    }
   }
   const extStr = Object.entries(ext)
     .map(([k, v]) => `${k}=${cefEscapeExt(v)}`)

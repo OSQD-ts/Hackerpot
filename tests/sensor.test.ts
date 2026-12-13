@@ -16,7 +16,7 @@ const parse = (toml: string) => parseConfigText(toml, "test.toml");
 describe("the [sensor] section", () => {
   it("defaults to the hostname, no site and no tags", () => {
     const config = defaultConfig();
-    expect(config.sensor).toEqual({ id: "", site: "", tags: [] });
+    expect(config.sensor).toEqual({ id: "", site: "", tags: [], tenant: "" });
     const stamp = buildSensorStamp(config);
     expect(stamp.id).toBe(defaultSensorId());
     expect(stamp).not.toHaveProperty("site");
@@ -47,7 +47,7 @@ describe("the [sensor] section", () => {
 
   it("takes SENSOR_ID, SENSOR_SITE and SENSOR_TAGS from the environment, through the same rules", () => {
     const config = applyEnvOverrides(defaultConfig(), { SENSOR_ID: "web-2", SENSOR_SITE: "us-east", SENSOR_TAGS: "edge, dmz" });
-    expect(config.sensor).toEqual({ id: "web-2", site: "us-east", tags: ["edge", "dmz"] });
+    expect(config.sensor).toEqual({ id: "web-2", site: "us-east", tags: ["edge", "dmz"], tenant: "" });
     expect(() => applyEnvOverrides(defaultConfig(), { SENSOR_ID: "bad id" })).toThrow(ConfigError);
     expect(() => applyEnvOverrides(defaultConfig(), { SENSOR_TAGS: "a,a" })).toThrow(/SENSOR_TAGS/);
   });
@@ -186,8 +186,8 @@ describe("[[dashboard.sources]]", () => {
     const config = parse('[[dashboard.sources]]\nname = "eu-1"\nmanagement_url = "http://10.0.0.1:9500"\n\n[[dashboard.sources]]\nname = "us_1"\nmanagement_url = "https://10.0.0.2:9500"\napi_key = "from-file"\n');
     applyEnvOverrides(config, { DASHBOARD_SOURCE_EU_1_API_KEY: "from-env" });
     expect(config.dashboard.sources).toEqual([
-      { name: "eu-1", managementUrl: "http://10.0.0.1:9500", apiKey: "from-env" },
-      { name: "us_1", managementUrl: "https://10.0.0.2:9500", apiKey: "from-file" },
+      { name: "eu-1", managementUrl: "http://10.0.0.1:9500", apiKey: "from-env", tenants: [] },
+      { name: "us_1", managementUrl: "https://10.0.0.2:9500", apiKey: "from-file", tenants: [] },
     ]);
     expect(dashboardSourceKeyEnv("eu-1")).toBe("DASHBOARD_SOURCE_EU_1_API_KEY");
   });

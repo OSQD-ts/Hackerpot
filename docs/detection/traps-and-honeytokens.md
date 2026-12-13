@@ -173,8 +173,18 @@ The detection records the label and where it was found:
 - **Never plant a real credential**, and never one that looks like a colleague's.
 - Values must match exactly; there is no fuzzy matching.
 
+### Many tokens, across your own systems
+
+Tokens listed here suit a handful planted by hand in this honeypot's own decoys. To plant tokens
+in repositories, wikis, CI secret stores and file shares, and to know which one was used and
+when, use the [honeytoken registry](honeytoken-registry.md): `hackerpot tokens new aws --location
+…` generates a token, records where it went, and the incident names it. Registered tokens are
+matched in time that does not grow with how many there are, and their material is scrubbed from
+every incident.
+
 ## Related
 
 - [The proof guard](../concepts/the-guard.md) — what these two make possible
 - [Decoys](decoys.md) — where honeytokens usually live
+- [The honeytoken registry](honeytoken-registry.md) — generated tokens with an inventory, use tracking and retirement
 - [Adapters](../integration/adapters.md) — `trapFormGuard` beside the other front ends

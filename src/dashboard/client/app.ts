@@ -21,6 +21,8 @@ export interface App {
   drawNotice: () => void;
   /** Opens the Incidents screen filtered to one address. */
   incidentsFor: (ip: string) => void;
+  /** Redraws the Incidents rows, after a triage change moved what the filter lets through. */
+  renderIncidents: () => void;
 }
 
 export const app: App = {
@@ -32,4 +34,5 @@ export const app: App = {
   drawStatus: () => {},
   drawNotice: () => {},
   incidentsFor: () => {},
+  renderIncidents: () => {},
 };

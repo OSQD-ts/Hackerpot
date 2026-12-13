@@ -1,0 +1,148 @@
+# The real backends the integration suite runs against: `npm run test:integration`.
+#
+#   scripts/integration-up.sh          # start everything, wait for health, print the HP_IT_* variables
+#   source .integration/env && npm run test:integration
+#   scripts/integration-up.sh down     # stop it and drop its volumes
+#
+# Every image is pinned to an exact version, so a run next month talks to the same servers as a
+# run today, and a version bump is a deliberate diff. Every port is published on loopback only,
+# on a 1xxxx port that leaves the services' usual ports free on a development machine. Memory
+# is capped per service so the whole stack stays under about 4.5 GB (measured at 2.3 GB idle).
+#
+# The configuration files the containers read live in tests/integration/backends/. What the
+# containers write (the collector's output files, syslog-ng's log, the TLS certificates the
+# script generates) goes to .integration/, which is gitignored.
+name: hackerpot-it
+
+services:
+  redis:
+    image: redis:7.4.7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:16379:6379"
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Security on, as a production cluster has it: the suite creates its own API keys with the
+  # elastic superuser and runs the store under a key scoped to its test indices, so a privilege
+  # the store needs and the documentation does not list fails here. HTTP TLS is off: what is
+  # under test is authorisation, and the store's TLS is Node's fetch.
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.10
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.ml.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ELASTIC_PASSWORD: "${HP_IT_ELASTIC_PASSWORD:-hackerpot-it}"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:19200:9200"
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u elastic:$${ELASTIC_PASSWORD} 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=2s' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  # KRaft, one node acting as broker and controller. Three listeners: PLAINTEXT for the
+  # container network, HOST (plaintext) and SASL (SASL/PLAIN, user `hackerpot`) published to the
+  # host. Topics are never created automatically, which is how a locked-down cluster runs and
+  # what the sink's `allowAutoTopicCreation: false` assumes; the suite creates its topics with
+  # the admin client.
+  kafka:
+    image: apache/kafka:3.9.2
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:19092,SASL://:19093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://127.0.0.1:19092,SASL://127.0.0.1:19093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT,SASL:SASL_PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_LISTENER_NAME_SASL_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_LISTENER_NAME_SASL_PLAIN_SASL_JAAS_CONFIG: 'org.apache.kafka.common.security.plain.PlainLoginModule required username="admin" password="admin-secret" user_admin="admin-secret" user_hackerpot="hackerpot-secret";'
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "127.0.0.1:19092:19092"
+      - "127.0.0.1:19093:19093"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 15s
+      retries: 40
+
+  # The realm (client, groups, users) is imported from tests/integration/backends/keycloak-realm.json
+  # at start. Development mode: plain HTTP on loopback, which the dashboard accepts for an
+  # issuer on a loopback host and nowhere else, and an issuer taken from the request's host, so
+  # it reads http://127.0.0.1:18080/realms/hackerpot from the host.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.5.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HEALTH_ENABLED: "true"
+      JAVA_OPTS_KC_HEAP: "-Xms256m -Xmx512m"
+    volumes:
+      - ./tests/integration/backends/keycloak-realm.json:/opt/keycloak/data/import/hackerpot-realm.json:ro
+    ports:
+      - "127.0.0.1:18080:8080"
+    mem_limit: 1280m
+    healthcheck:
+      # The image has bash and no curl.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  # One collector, two receivers: OTLP/HTTP for the OpenTelemetry exporter, and the contrib
+  # distribution's Splunk HEC receiver standing in for Splunk. Each writes what it received to
+  # its own file under .integration/otel/, which the suite reads back. Splunk's own image needs
+  # several gigabytes and minutes to start, and its HEC accepts any well-formed batch with a
+  # valid token, which is what this receiver checks short of the token itself; see
+  # docs/testing/integration.md. The image is distroless, so the script polls the
+  # health_check extension from the host instead of a container healthcheck.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.142.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./tests/integration/backends/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./.integration/otel:/out
+    ports:
+      - "127.0.0.1:14318:4318"
+      - "127.0.0.1:18088:8088"
+      - "127.0.0.1:13133:13133"
+    mem_limit: 256m
+
+  # Syslog over TLS (RFC 5425) with the certificate integration-up.sh generates into
+  # .integration/certs. Every message received is written verbatim to .integration/syslog/.
+  syslog-ng:
+    image: balabit/syslog-ng:4.11.0
+    command: ["-F", "--no-caps", "-f", "/etc/syslog-ng/hackerpot.conf"]
+    volumes:
+      - ./tests/integration/backends/syslog-ng.conf:/etc/syslog-ng/hackerpot.conf:ro
+      - ./.integration/certs:/certs:ro
+      - ./.integration/syslog:/out
+    ports:
+      - "127.0.0.1:16514:6514"
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD-SHELL", "syslog-ng-ctl stats >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

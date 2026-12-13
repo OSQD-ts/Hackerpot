@@ -17,6 +17,12 @@
  * bounded in-memory map of tokens this process wrote. It exists for the IOC feed, whose
  * consumers are firewalls that need addresses; it can only reveal what this process saw since
  * it started, and never reads the key backwards.
+ *
+ * During a key rotation (`[privacy] previous_keys`) every lookup by address also asks under the
+ * tokens the previous keys gave it, so an address's score, its records and an erasure request
+ * still reach what was written before the rotation; writes only ever use the current key. That
+ * costs one extra read per previous key on each score lookup, which is why the window is meant
+ * to be closed by `hackerpot privacy rekey` or by retention, and the keys then removed.
  */
 import { queryHits } from "../stores/query.js";
 import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
@@ -67,28 +73,60 @@ export class PseudonymizingStore implements HitStore {
     return this.inner.list();
   }
 
-  query(query: HitQuery): Promise<HoneypotHit[]> {
-    return queryHits(this.inner, query.ip !== undefined ? { ...query, ip: this.pseudonym(query.ip) } : query);
+  async query(query: HitQuery): Promise<HoneypotHit[]> {
+    if (query.ip === undefined) return queryHits(this.inner, query);
+    const tokens = this.pseudonymizer.allPseudonyms(query.ip);
+    if (tokens.length === 1) return queryHits(this.inner, { ...query, ip: tokens[0]! });
+    // One query per token, merged oldest first and trimmed to the most recent `limit`, which is
+    // what one query over both names would have answered.
+    const parts = await Promise.all(tokens.map((ip) => queryHits(this.inner, { ...query, ip })));
+    const merged = parts.flat().sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
+    return query.limit !== undefined && query.limit >= 0 && merged.length > query.limit ? merged.slice(merged.length - query.limit) : merged;
   }
 
   scoreFor(ip: string): number | Promise<number> {
-    return this.inner.scoreFor(this.pseudonym(ip));
+    const previous = this.pseudonymizer.previousPseudonyms(ip);
+    if (previous.length === 0) return this.inner.scoreFor(this.pseudonym(ip));
+    // The highest of the address's scores rather than their sum: a rekey that merged a previous
+    // score into the current one, then met a copy still written under the old token by a
+    // replica, would otherwise count it twice and block somebody on arithmetic.
+    return Promise.all([this.pseudonym(ip), ...previous].map((token) => this.inner.scoreFor(token))).then((scores) => Math.max(...scores));
   }
 
   async exportSubject(ip: string): Promise<SubjectExport[]> {
     if (!this.inner.exportSubject) return [];
-    return this.inner.exportSubject(this.pseudonym(ip));
+    const parts: SubjectExport[] = [];
+    for (const token of this.pseudonymizer.allPseudonyms(ip)) parts.push(...(await this.inner.exportSubject(token)));
+    return mergeByStore(parts, (a, b) => ({ ...a, hits: [...a.hits, ...b.hits], truncated: a.truncated || b.truncated }));
   }
 
   async eraseSubject(ip: string): Promise<SubjectErasure[]> {
-    const token = this.pseudonym(ip);
-    this.revealable.delete(token);
+    const tokens = this.pseudonymizer.allPseudonyms(ip);
+    for (const token of tokens) this.revealable.delete(token);
     if (!this.inner.eraseSubject) return [];
-    return this.inner.eraseSubject(token);
+    const parts: SubjectErasure[] = [];
+    for (const token of tokens) parts.push(...(await this.inner.eraseSubject(token)));
+    return mergeByStore(parts, (a, b) => {
+      const merged: SubjectErasure = { ...a, removed: a.removed + b.removed, scores: a.scores + b.scores };
+      if (a.files !== undefined || b.files !== undefined) merged.files = (a.files ?? 0) + (b.files ?? 0);
+      const errors = [...(a.errors ?? []), ...(b.errors ?? [])];
+      if (errors.length > 0) merged.errors = errors;
+      return merged;
+    });
   }
 
   /** Closes the wrapped store, when it has anything to close. */
   async close(): Promise<void> {
     await (this.inner as { close?: () => unknown }).close?.();
   }
+}
+
+/** One entry per store, combining what each token's lookup returned. Order of first appearance. */
+function mergeByStore<T extends { store: string }>(parts: readonly T[], combine: (a: T, b: T) => T): T[] {
+  const byStore = new Map<string, T>();
+  for (const part of parts) {
+    const existing = byStore.get(part.store);
+    byStore.set(part.store, existing === undefined ? part : combine(existing, part));
+  }
+  return [...byStore.values()];
 }

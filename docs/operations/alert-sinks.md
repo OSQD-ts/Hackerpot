@@ -407,10 +407,65 @@ empty `endpoint` or `headers`, and never switch the exporter on by themselves, b
 may carry them for some other process and an upgrade must not start sending data somewhere because
 of it.
 
+### Traces
+
+```toml
+[otel]
+endpoint = "http://otel-collector:4318"
+traces = true
+trace_sample_ratio = 0.05          # proof incidents and failed deliveries are kept regardless
+trust_traceparent_from = []        # e.g. ["10.0.0.0/8"] for a gateway of your own
+```
+
+With `traces = true` the exporter also sends spans to `<endpoint>/v1/traces`, still as OTLP/HTTP
+JSON written by hand, in a batch queue of its own (the log queue's `batch_size`, `flush_ms` and
+`max_queued`), so a burst of spans can never push incidents out. Its counters appear as the
+`otel_traces` sink on [`hackerpot_sink_*`](metrics.md#what-is-exposed).
+
+| Span | Kind | When | Attributes |
+| --- | --- | --- | --- |
+| `hackerpot.request` | server | every evaluated HTTP request; the root of the tree below | `http.request.method`, `url.path`, `client.address`, then `hackerpot.response`, `hackerpot.score`, `hackerpot.total_score`, `hackerpot.proof`, `hackerpot.downgraded`, `hackerpot.detectors`, `hackerpot.incident_id` |
+| `hackerpot.detectors` | internal | child: the detector loop | `hackerpot.detectors.run` (how many ran), `.fired`, `.shadow`, `.failed`; an error status when one failed |
+| `hackerpot.policy` | internal | child, when something fired | `hackerpot.policy.rule`, `hackerpot.policy.action`, `hackerpot.score`, `hackerpot.total_score`, `hackerpot.confidence` |
+| `hackerpot.guard` | internal | child, where the [proof guard](../concepts/the-guard.md) applies (middleware) | `hackerpot.downgraded`, `hackerpot.downgraded_from` |
+| `hackerpot.action` | internal | child, for the pass that records the incident | `hackerpot.response`; covers enrichment, the store write and the hand-off to every sink |
+| `hackerpot.session` | server | one per SSH, FTP, SMTP or Telnet connection, connect to close | `network.protocol.name`, `client.address`, `network.io.received`, `network.io.sent` |
+| `hackerpot.sink.deliver` | client | one per Splunk, Kafka or OTLP-log batch attempt | `hackerpot.sink`, `.batch_size`, `.attempt`, `.outcome` (`sent`, `retry`, `dropped`) |
+| `hackerpot.management` | server | one per management API request but `/health` and `/ready` | `http.request.method`, `url.path`, `http.response.status_code`, `hackerpot.management.key` (the key's name) |
+
+The response action itself runs in the front end once evaluation has returned, so its time is not
+a span; which action ran is on the root as `hackerpot.response`. A session span never carries a
+command, a credential or anything else the peer typed.
+
+**Sampling is decided at the end of a request, not the start.** A recording costs a few clock reads
+and a small array; ids are generated and spans serialised only for a trace that is kept. That is
+what lets the rule be "every request whose incident rests on proof is kept", since proof is only
+known once the detectors have run. Everything else is kept at `trace_sample_ratio`, failed sink
+deliveries and management requests answered with a 5xx always. `trace_sample_ratio = 0` keeps only
+those.
+
+**An attacker's `traceparent` is never trusted.** Honeypot traffic always starts a new trace. A
+well-formed incoming header is recorded on the root as `hackerpot.trace.incoming`, so a request can
+still be found by the id a client sent, but it is never adopted as the parent: adopting it would let
+anyone graft spans into a trace of their choosing, or pile spans onto one trace id an operator is
+reading. A malformed header is ignored outright. Addresses in `trust_traceparent_from`, matched
+against the client address the engine resolved (after [`[server] trusted_proxies`](../reference/configuration.md#server)),
+continue their trace and honour its sampled flag; use it for a gateway or synthetic monitor of your
+own. The management API continues a caller's trace only for a request it has authenticated: a
+refused request starts a new one like any stranger's.
+
+In the library, `new Tracer({ exporter: (spans) => exporter.exportSpans(spans), sampleRatio,
+trustedSources })` and pass it as `tracer` to `HoneypotEngine` (or `createMiddleware`, which takes the
+engine's options), `ManagementServer` and the protocol honeypots. Off, evaluation pays one property
+read; on at the default ratio, the [performance guard](performance.md#tracing-cost) still passes.
+
 ## Related
 
 - [Webhooks](webhooks.md) — the delivery path Slack and Discord ride on
+- [Paging and ticketing](paging.md) — PagerDuty, Opsgenie, ServiceNow and Jira, one alert per attack
 - [Field mappings](../reference/field-mappings.md) — CEF, LEEF, ECS and OCSF side by side
 - [Metrics](metrics.md#pushed-over-otlp) — the OTLP metric push, and the sink drop counters
+- [Alerts](alerts.md) — the rules that watch the sink drop counters, with runbooks
 - [Stores](stores.md#ecs-documents) — ECS documents in Elasticsearch
 - [Threat model](../concepts/threat-model.md#injection-into-logs-alerts-and-metrics)
+- [Integration tests](../testing/integration.md) — Kafka, OTLP, Splunk HEC and syslog over TLS against real receivers

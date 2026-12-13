@@ -190,6 +190,25 @@ Scores are a `sum` aggregation over an address's documents, with no decay. **`re
 throws**: a cluster that is down cannot take the honeypot offline, and failures go to `onError`.
 Pair it in a `CompositeStore` with a `RedisStore` for fast shared scoring *and* searchable retention.
 
+### The privileges its key needs
+
+An API key scoped to the store's index needs these index privileges, and no others:
+
+| Privilege | For |
+| --- | --- |
+| `create_index` | creating the index, with its mapping, before the first write |
+| `create_doc` | writing incidents |
+| `read` | reads, filtered queries and score aggregations |
+| `delete` | retention by `delete_by_query`, and subject erasure |
+| `view_index_metadata` | the readiness probe (`HEAD /<index>`) |
+| `maintenance` | the refresh before an erasure, so a write from a moment ago is erased too |
+
+Cluster privileges, only for what uses them: `manage_index_templates` for the ECS template (without
+it the store records anyway and reports the refusal), `manage_ilm` for `ilm = true`. No `monitor`:
+the readiness probe deliberately avoids `_cluster/health`. The integration suite runs every store
+operation under a key holding exactly this list against Elasticsearch 8.19
+([integration tests](../testing/integration.md)).
+
 ### ECS documents
 
 ```toml
@@ -298,3 +317,4 @@ The same is true of `[blocklist]`. See [runtime changes](runtime-changes.md).
 - [Scores and escalation](../concepts/scoring.md) — what `scoreFor` feeds
 - [Docker](../integration/docker.md) — the compose stack's Redis and volume
 - [Privacy and data governance](privacy.md) — pseudonyms, retention, export, erasure, encryption
+- [Integration tests](../testing/integration.md) — both stores against real Redis and Elasticsearch

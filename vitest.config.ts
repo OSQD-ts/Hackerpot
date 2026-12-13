@@ -5,7 +5,9 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     // The browser suite has its own config and its own command; it needs a browser
     // binary, so it must not fail `npm test` on a checkout that has not installed one.
-    exclude: ["tests/browser/**"],
+    // The integration suite is the same kind of exception: it needs real backends, started by
+    // scripts/integration-up.sh, and runs with `npm run test:integration`.
+    exclude: ["tests/browser/**", "tests/integration/**"],
     coverage: {
       provider: "v8",
       // Source only. Scripts are developer tooling exercised by hand, and the

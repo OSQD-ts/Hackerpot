@@ -16,9 +16,13 @@
  * fail the build and tight enough to catch a real regression.
  */
 import { HoneypotEngine } from "../src/core.js";
+import { decoyHoneytokens, DEFAULT_DECOY_SEED } from "../src/detectors/index.js";
+import { honeytokenDetector } from "../src/detectors/honeytoken.js";
+import { generateHoneytoken, HoneytokenMatcher, MAX_HONEYTOKENS } from "../src/honeytokens/index.js";
 import { normalizePath } from "../src/internal/http.js";
 import type { HitStore } from "../src/types.js";
 import type { RequestFacts } from "../src/detectors/types.js";
+import { Tracer, otlpSpan } from "../src/notify/trace.js";
 
 const ITERATIONS = Number(process.env["ITERATIONS"] ?? 2000);
 const ROUNDS = Number(process.env["ROUNDS"] ?? 5);
@@ -68,6 +72,10 @@ function buildCases(): Budget[] {
   // volume detectors part-way through a measurement.
   const discard: HitStore = { record: () => undefined, list: () => [], scoreFor: () => 0 };
   const engine = new HoneypotEngine({ enricher: null, store: discard, activityWindowMs: 1 });
+  // Tracing on at the shipped ratio, kept spans serialised as the exporter would and dropped:
+  // the opt-in cost, which decides whether anybody leaves `[otel] traces` on.
+  const tracer = new Tracer({ exporter: (spans) => void spans.map(otlpSpan) });
+  const traced = new HoneypotEngine({ enricher: null, store: discard, activityWindowMs: 1, tracer });
   const headers: Record<string, string> = {
     host: "shop.example",
     "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -87,6 +95,19 @@ function buildCases(): Budget[] {
   const largeBody = facts({ method: "POST", path: "/api/orders", body: Array.from({ length: 4000 }, (_, i) => `field${i}=value${i}`).join("&").slice(0, 64 * 1024) });
   const probe = facts({ path: "/.env" });
 
+  // A full registry: every kind but the path tokens is scanned for in every header and body,
+  // so this is where matching that grew with the number of tokens would show up.
+  const tokens = Array.from({ length: MAX_HONEYTOKENS }, (_, i) =>
+    generateHoneytoken({ kind: (["aws", "bearer", "database", "url"] as const)[i % 4]!, location: `bench-${i}`, databaseHost: "db.example", publicUrl: "https://bench.example" }).record,
+  );
+  const registry = { matcher: new HoneytokenMatcher(tokens, "/t/") };
+  const watching = new HoneypotEngine({
+    enricher: null,
+    store: discard,
+    activityWindowMs: 1,
+    extraDetectors: [honeytokenDetector({ tokens: decoyHoneytokens(DEFAULT_DECOY_SEED), registry })],
+  });
+
   return [
     // The overwhelmingly common case in middleware mode: a real browser, nothing firing.
     // Budgets are about twice the top of the range measured over repeated runs on the
@@ -105,6 +126,18 @@ function buildCases(): Budget[] {
     { label: "evaluate — 64 KB body", maxRatio: 560, run: () => engine.evaluate(largeBody) },
     // A hit: the policy runs and a hit record is built.
     { label: "evaluate — decoy probe", maxRatio: 40, run: () => engine.evaluate(probe) },
+    // Tracing on at the default 5 %: a recording per request, ids and serialisation for one in
+    // twenty, and for every proof incident (the probe is one, so it is kept every time).
+    // Measured at 15–24x and 15–20x on the development machine, against 15–24x and 14–23x
+    // with tracing off in the same runs; the budgets are the untraced ones, so tracing that
+    // costs materially more than evaluation fails here. Ids from one `randomBytes` call each
+    // put the probe at 39x, which is why they come from a pooled buffer.
+    { label: "evaluate — clean, traced", maxRatio: 50, run: () => traced.evaluate(clean) },
+    { label: "evaluate — probe, traced", maxRatio: 40, run: () => traced.evaluate(probe) },
+    // The same clean request and large body with MAX_HONEYTOKENS registered tokens watched:
+    // measured at 23–25x and 345–365x, within a fifth of the same requests without a registry.
+    { label: "evaluate — clean, 10k tokens", maxRatio: 50, run: () => watching.evaluate(clean) },
+    { label: "evaluate — 64 KB body, 10k tok", maxRatio: 740, run: () => watching.evaluate(largeBody) },
     { label: "normalizePath — encoded", maxRatio: 4, run: () => normalizePath("/static//%2e%2e/%61ssets/./app.js") },
   ];
 }

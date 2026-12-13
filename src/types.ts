@@ -10,6 +10,10 @@ import type { MarkerCookie } from "./marker.js";
 import type { ResponseAction } from "./actions/types.js";
 import type { ResponsePolicy } from "./policy/types.js";
 import type { SensorStamp } from "./sensor.js";
+import type { Tracer } from "./notify/trace.js";
+import type { HoneytokenHitInfo } from "./honeytokens/types.js";
+import type { HoneytokenRegistry } from "./honeytokens/registry.js";
+import type { ReputationVerdict } from "./reputation/index.js";
 
 export interface HoneypotHit {
   id: string;
@@ -52,6 +56,33 @@ export interface HoneypotHit {
    * protocol listener — and never from anything in the request. See `SensorStamp`.
    */
   sensor?: SensorStamp | undefined;
+  /**
+   * The id of the suppression that covered this hit, when one did. Set when the hit is
+   * recorded, after detection, scoring and the policy have all decided, so a suppressed hit is
+   * scored and answered exactly as any other. See `TriageService.mark`.
+   */
+  suppressed?: string | undefined;
+  /**
+   * `false` when nothing should alert on this hit: the notification hub and webhooks skip it.
+   * The live feed, the stores and the metrics still see it. Absent means alert as usual.
+   */
+  alert?: false | undefined;
+  /**
+   * The registered honeytoken this request used, when one did: where it was planted and by whom.
+   * Never the material, only its fingerprint. See `HoneytokenRegistry`.
+   */
+  honeytoken?: HoneytokenHitInfo | undefined;
+  /**
+   * What AbuseIPDB and GreyNoise said about the source, when `[reputation]` is on and a verdict
+   * was already known when the hit was recorded, or arrived later and the store could update the
+   * record. Context only: never proof. Names no address. See `ReputationService`.
+   */
+  reputation?: ReputationVerdict | undefined;
+}
+
+/** What may be added to a recorded hit after the fact. See `HitStore.annotate`. */
+export interface HitAnnotation {
+  reputation?: ReputationVerdict;
 }
 
 /**
@@ -77,6 +108,11 @@ export interface HitQuery {
   sensor?: string;
   /** Only hits stamped with this site. */
   site?: string;
+  /**
+   * Only hits stamped with one of these tenants. A hit with no tenant matches none, and an
+   * empty list matches nothing at all: a tenant filter fails closed. See `src/tenancy.ts`.
+   */
+  tenants?: readonly string[];
   /** At most this many hits — the **most recent** ones. */
   limit?: number;
 }
@@ -123,6 +159,12 @@ export interface HitStore {
    * request, and says what it removed. Same addressing as `exportSubject`. Off the request path.
    */
   eraseSubject?(ip: string): SubjectErasure[] | Promise<SubjectErasure[]>;
+  /**
+   * Optional: adds fields to a hit already recorded, such as a reputation verdict that arrived
+   * after it. An append-only backend (the file store, Redis, Elasticsearch) omits it, and the
+   * annotation reaches only later hits. Off the request path; may reject.
+   */
+  annotate?(id: string, patch: HitAnnotation): void | Promise<void>;
 }
 
 /** What one store holds about one source address. */
@@ -320,6 +362,35 @@ export interface HoneypotConfig {
    * feed one place. Absent by default, and then hits carry no `sensor` field. See `SensorStamp`.
    */
   sensor?: SensorStamp;
+  /**
+   * Records a span tree per evaluation (detectors, policy, guard, action) for OTLP traces. Off
+   * when absent, and then evaluation pays one property read. Honeypot traffic always starts a
+   * new trace unless its address is one of the tracer's `trustedSources`. See `Tracer`.
+   */
+  tracer?: Tracer;
+  /**
+   * Planted tokens this engine counts uses of. The honeytoken detector watches them (pass the
+   * same registry as its `registry`); the engine marks a token triggered when an incident it
+   * caused is recorded, attaches `honeytoken` to the hit, and scrubs the material out of the
+   * captured request before anything is stored or announced. See `HoneytokenRegistry`.
+   */
+  honeytokens?: HoneytokenRegistry;
+  /**
+   * Third-party reputation, consulted only from its cache on the request path and looked up
+   * after a hit is recorded. Never proof, and never the sole reason for a block. See
+   * `ReputationService`.
+   */
+  reputation?: ReputationLookup;
+}
+
+/** What the engine needs from a reputation service. `ReputationService` fits. */
+export interface ReputationLookup {
+  /** The verdict already known, without waiting. */
+  peek(ip: string): ReputationVerdict | undefined;
+  /** Points a verdict adds; capped by the engine at `MAX_REPUTATION_SCORE_BUMP`. */
+  scoreBump(verdict: ReputationVerdict): number;
+  /** Asks for a lookup and returns at once. Must never throw. */
+  request(ip: string, onResult?: (verdict: ReputationVerdict) => void): void;
 }
 
 /** A request a shadowed detector fired on. See `HoneypotConfig.shadowDetectors`. */

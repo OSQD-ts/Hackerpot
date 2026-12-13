@@ -47,19 +47,21 @@ detector quietly switched off.
   `[detectors.rate_spike]`.
 - **Regex-valued keys** take a bare pattern, compiled case-insensitively, or a `/pattern/flags` literal.
 - `hackerpot config` resolves and validates without binding a port, and prints the result with secrets
-  redacted. `hackerpot check` also serves every response action once. See [the CLI](../testing/cli.md).
+  redacted and [secret references](#secret-references) as written. `hackerpot check` also serves every response action once. See [the CLI](../testing/cli.md).
 
 ## Sections at a glance
 
 | Section | Controls | Reloads on SIGHUP |
 | --- | --- | --- |
-| [`[sensor]`](#sensor) | this sensor's id, site and tags, stamped on every incident | no |
+| [`[sensor]`](#sensor) | this sensor's id, site, tags and tenant, stamped on every incident | no |
+| [`[tenants.<id>]`](#tenants) | per-tenant settings | no |
 | [`[server]`](#server) | the attacker-facing HTTP listener | no |
 | [`[logging]`](#logging) | log format and detail | yes |
 | [`[engine]`](#engine) | windows, detector deadline, shadow detectors | `shadow_detectors` only |
 | [`[audit]`](#audit) | the traffic audit | no |
 | [`[service_tokens]`](#service_tokens) | secrets that exempt your monitors | yes |
 | [`[policy]`](#policy) | the escalation thresholds | yes |
+| [`[policy.change]`, `[policy.history]`](#policychange) | approval, shadow runs and the version history | no |
 | [`[store.*]`](#stores) | memory, file, Redis, Elasticsearch | no |
 | [`[privacy]`](#privacy) | pseudonymised addresses in what is stored and sent | no |
 | [`[intel]`](#intel) | peer IOC feeds | feeds and limits; not `enabled`, `enforce` |
@@ -67,18 +69,52 @@ detector quietly switched off.
 | [`[allowlist]`](#allowlist) | addresses exempt from everything | yes |
 | [`[blocklist]`](#blocklist) | where blocks live, and firewall enforcement | no |
 | [`[detectors.*]`](#detectors) | one table per detector | yes |
+| [`[honeytokens]`](#honeytokens) | the registry of planted tokens | no |
+| [`[reputation]`](#reputation) | AbuseIPDB and GreyNoise lookups, off the request path | no |
 | [`[responses.*]`](#responses) | one table per response action | yes |
 | [`[port-scan]`](#port-scan) | the port-scan sentinel | no |
 | [`[smtp]`, `[ssh]`, `[ftp]`, `[telnet]`](#protocol-honeypots) | the protocol honeypots | no |
 | [`[syslog]`](#syslog) | forwarding to a SIEM | no |
 | [`[splunk]`](#splunk) | Splunk HTTP Event Collector | no |
 | [`[kafka]`](#kafka) | a Kafka topic (needs the optional `kafkajs`) | no |
-| [`[otel]`](#otel) | OpenTelemetry logs and metrics over OTLP/HTTP | no |
+| [`[otel]`](#otel) | OpenTelemetry logs, metrics and traces over OTLP/HTTP | no |
+| [`[pagerduty]`, `[opsgenie]`, `[servicenow]`, `[jira]`](#paging-and-ticketing) | paging and ticketing, one alert per attack | no |
 | [`[management]`](#management) | the operator API and webhooks | keys only |
 | [`[[webhooks]]`](#webhooks) | alert webhooks, delivered with or without the operator API | no |
 | [`[markers]`](#markers) | the signed marker handed to whoever probes (middleware mode) | no |
 | [`[dashboard]`](#dashboard) | the operator dashboard | no |
 | [`[oplog]`](#oplog) | the operator log | no |
+| [`[security]`](#security) | FIPS mode | no |
+| [`[triage]`](#triage) | incident status, owner, comments and suppressions | no |
+| [`[secrets]`](#secrets) | where secret references are read from | no |
+
+---
+
+## Secret references
+
+Any secret-bearing value may name where the secret lives instead of holding it. See
+[secrets and key rotation](../operations/secrets.md) for the providers and a rotation runbook per secret.
+
+| Written as | Read from |
+| --- | --- |
+| `"file:/run/secrets/name"` | a file, trimmed, at most 64 KB; a warning when other users can read it |
+| `"env:NAME"` | an environment variable |
+| `"vault:<mount>/<path>#<field>"` | HashiCorp Vault, KV version 2 |
+| `"aws-sm:<name or ARN>[#field]"` | AWS Secrets Manager |
+| `"gcp-sm:projects/<p>/secrets/<s>[/versions/<v>][#field]"` | Google Secret Manager |
+| `"azure-kv:<vault>/<secret>[/<version>]"` | Azure Key Vault |
+| `"literal:<value>"` | nothing: the value itself, for a literal that starts like a reference |
+
+- **Where.** In any key whose name ends in `key`, `keys`, `token`, `tokens`, `secret`, `password`,
+  `headers`, `url`, `seed` or `key_sha256`, including each element of an array and each value of a
+  table under such a key. Never in `[secrets]` itself, whose credentials are literals, `file:` or `env:`.
+- **Strict.** A value that starts with one of the schemes and does not parse is a config error naming
+  the key. The escape for a literal that starts with one is `literal:`.
+- **When.** Read at startup (a failure is a config error naming the key, never the value), on SIGHUP and
+  every `[secrets] refresh_seconds`; on those two a failure keeps the value in use. `hackerpot config`
+  prints the references; `hackerpot secrets check` reads each once and reports it by key.
+- **Checked once read.** A resolved value gets the checks the file's value gets (lengths, key encodings,
+  http(s) URLs).
 
 ---
 
@@ -93,6 +129,17 @@ from every listener, and reaches the log, the stores, syslog, webhooks and the d
 | `id` | `""` | this sensor's name; empty uses the hostname. Letters, digits and `. _ : -`, starting with a letter or digit, at most 64 characters. Env `SENSOR_ID` |
 | `site` | `""` | where it runs; empty means none. Same rules as `id`. Sensors in one site are expected to share a configuration, and the Fleet screen flags those that do not. Env `SENSOR_SITE` |
 | `tags` | `[]` | labels grouping sensors across sites; at most 16, each at most 32 characters, no repeats. Sensors sharing a tag are compared like a site. Env `SENSOR_TAGS`, comma-separated |
+| `tenant` | `""` | the customer this sensor belongs to; empty means none. Same rules as `id`. Readers bound to tenants see only their tenants' incidents. See [multiple customers on one installation](../operations/multi-tenancy.md). Env `SENSOR_TENANT` |
+
+## `[tenants.<id>]`
+
+Settings for one tenant, read by the sensor whose `[sensor] tenant` is `<id>`, so one file can be
+shared by every tenant's sensors. See [per-tenant settings](../operations/multi-tenancy.md#per-tenant-settings).
+Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `retention` | `"0"` | replaces every store's `retention` on that sensor; `"0"` keeps the stores' own. An Elasticsearch index shared by several tenants is swept per tenant |
 
 ## `[server]`
 
@@ -217,6 +264,31 @@ respond_with = "rate-limit"
 reason = "Password guessing against the admin login: answered like an ordinary rate limit."
 ```
 
+## `[policy.change]`
+
+How the policy may change while the process runs. Every applied policy, from the dashboard, the
+management API or a SIGHUP that changed `[policy]`, is recorded as a version. See
+[controlled policy changes](../responses/policy-changes.md). Restart-only.
+
+| Key | Default | |
+| --- | --- | --- |
+| `require_approval` | `false` | an apply becomes a proposal somebody other than the proposer approves |
+| `approvers_min` | `1` | approvals needed, the proposer never among them; 1–10 |
+| `proposal_ttl` | `"24h"` | how long a proposal waits before it expires; a duration, `> 0` |
+| `shadow` | `0` | run each proposal beside the live policy for this long first; at most a week; `0` = off |
+| `shadow_sample_rate` | `1.0` | fraction of recorded hits the shadow comparison reads; `> 0` and `<= 1` |
+
+Approval needs identities that can be told apart: dashboard `auth = "oidc"` or `"forward_auth"`,
+or named `[[management.keys]]` with `policy:write`. The startup notices name what cannot approve.
+
+### `[policy.history]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `store` | `"memory"` | `"memory"`, `"file"` (JSON lines at `path`) or `"redis"` (needs `[store.redis]`; shared by replicas) |
+| `path` | — | required with `store = "file"`, an error otherwise |
+| `max_versions` | `200` | the most recent versions kept; 1–10000 |
+
 ## `[markers]`
 
 A signed cookie handed to whoever the honeypot answers, so one client can be correlated across
@@ -287,7 +359,7 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | Key | Default | |
 | --- | --- | --- |
 | `enabled` | `true` when `path` is set | |
-| `path` | `""` | the JSONL log; setting it enables the store |
+| `path` | `""` | the JSONL log; setting it enables the store. `{tenant}` is replaced by `[sensor] tenant`, which must then be set |
 | `load_on_start` | `true` | replay the file (streamed) so scores survive a restart |
 | `max_bytes` | `134217728` (128 MB) | roll into an archive at this size; `0` disables rotation |
 | `max_archives` | `10` | archives kept; `0` keeps all. `max_bytes = 0` with `max_archives > 0` is an error |
@@ -310,6 +382,7 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | `enabled` | `true` when `url` is set | |
 | `url` | `""` | setting it enables the store |
 | `key_prefix` | `"hackerpot:"` | |
+| `tenant_namespacing` | `false` | hit log and scores under `<key_prefix><tenant>:`; needs `[sensor] tenant` |
 | `score_ttl_seconds` | `0` | seconds before a quiet address's score expires; `0` never |
 | `max_hits` | `10000` | the hit log's length, and so Redis's memory ceiling (`× 64 KB` worst case) |
 | `max_retries_per_request` | `3` | reconnect attempts before a command fails; `0` waits forever and hangs requests in an outage |
@@ -340,9 +413,10 @@ Off by default. See [privacy and data governance](../operations/privacy.md).
 | --- | --- | --- |
 | `pseudonymize` | `false` | replace source addresses with keyed tokens (`ph:…`) in everything the stores persist |
 | `key` | `""` | the HMAC key, at least 16 characters; required with `pseudonymize` (or `PRIVACY_KEY`). Replicas sharing data must share it |
-| `scope` | `["stores"]` | add `"sinks"` to send tokens to syslog and webhooks too; must include `"stores"` |
+| `scope` | `["stores"]` | add `"sinks"` to send tokens to syslog, webhooks, Splunk, Kafka, OpenTelemetry logs and the paging sinks too; must include `"stores"` |
 | `keep_prefix_v4` | `0` | leading IPv4 bits kept in clear before the token (`24` → `ph:203.0.113.0/24~…`); 0–32 |
 | `keep_prefix_v6` | `0` | the same for IPv6; 0–128 |
+| `previous_keys` | `[]` | keys used before `key`, newest first, at most 4 (or `PRIVACY_PREVIOUS_KEYS`). Lookups by address also try their tokens; nothing is written with them. See [rotating the key](../operations/privacy.md#rotating-the-key) |
 
 ## `[intel]`
 
@@ -465,6 +539,60 @@ body = "-- nothing here"
 
 See [decoys](../detection/decoys.md).
 
+## `[honeytokens]`
+
+The registry of tokens planted in your own systems. See
+[the honeytoken registry](../detection/honeytoken-registry.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | watch the registry's tokens, and serve its routes |
+| `backend` | `"file"` | or `"redis"`, sharing `[store.redis]`'s connection between replicas |
+| `path` | `"data/honeytokens.jsonl"` | the registry file; written 0600, sealed with the `[store.file]` key when one is set. It holds token material |
+| `url_prefix` | `"/t/"` | where URL and document tokens are served; must start and end with `/`. Changing it breaks URL tokens already planted |
+| `public_url` | `""` | this honeypot's base URL as a reader of a planted document reaches it; needed for URL and document tokens. Env `HONEYTOKEN_PUBLIC_URL` |
+| `dns_zone` | `""` | a DNS zone you own; needed for hostname tokens |
+| `database_host` | `""` | the host database tokens name; one of yours |
+| `max_tokens` | `10000` | 1–10000 |
+| `score` | `15` | points a registered token's use adds; the detection is proof whatever the number |
+| `refresh_seconds` | `30` | how often the registry is re-read for tokens `hackerpot tokens` added; 0 never |
+
+## `[reputation]`
+
+Read-only lookups, never on the request path, never proof. See
+[reputation lookups](../operations/reputation.md). Enabled with no provider enabled is an error.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `score_bump` | `0` | points a `malicious` verdict adds to an incident something else flagged; 0–5. A block those points alone would cause is refused |
+| `cache_size` | `10000` | verdicts held; 1–100000 |
+| `ttl_seconds` | `86400` | how long an answer is kept |
+| `negative_ttl_seconds` | `21600` | how long "no provider has seen it" is kept |
+| `timeout_ms` | `5000` | per lookup; 100–60000 |
+| `max_pending` | `200` | lookups waiting for a slot; past it new ones are dropped |
+
+`[reputation.abuseipdb]`:
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `api_key` | `""` | required when enabled; prefer `ABUSEIPDB_API_KEY` |
+| `max_age_days` | `90` | 1–365 |
+| `malicious_at`, `suspicious_at` | `75`, `25` | confidence of abuse (0–100) for each verdict; `suspicious_at` ≤ `malicious_at` |
+| `requests_per_minute` | `30` | at least 1 |
+| `daily_quota` | `1000` | per UTC day; 0 leaves only AbuseIPDB's own |
+
+`[reputation.greynoise]`:
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `api_key` | `""` | optional for `community`, required for `enterprise`; prefer `GREYNOISE_API_KEY` |
+| `edition` | `"community"` | or `"enterprise"` |
+| `requests_per_minute` | `10` | at least 1 |
+| `daily_quota` | `50` | per UTC day; 0 leaves only GreyNoise's own |
+
 ## Responses
 
 Each response action is a `[responses.<id>]` table with `enabled` (default `true`) plus its options.
@@ -568,7 +696,7 @@ table where they differ. See [alert sinks](../operations/alert-sinks.md#splunk-h
 | `enabled` | `true` when `url` is set | |
 | `url` | `""` | the HEC base URL; `/services/collector/event` is appended |
 | `token` | `""` | required when enabled; prefer `SPLUNK_HEC_TOKEN` |
-| `index` | `""` | empty: the token's default index |
+| `index` | `""` | empty: the token's default index. `{tenant}` is filled per incident (lowercased, other characters as `_`); an incident with no tenant goes to the default index |
 | `source` | `"hackerpot"` | |
 | `sourcetype` | `"hackerpot:incident"` | |
 | `host` | `""` | empty: left to Splunk |
@@ -600,12 +728,95 @@ table where they differ. See [alert sinks](../operations/alert-sinks.md#splunk-h
 | `headers` | `{}` | `OTEL_EXPORTER_OTLP_HEADERS` fills it when empty |
 | `logs` | `true` | incidents as log records |
 | `metrics` | `true` | the Prometheus metrics as OTLP metrics |
+| `traces` | `false` | spans to `/v1/traces`: request path, protocol sessions, sink deliveries, management requests ([tracing](../operations/alert-sinks.md#traces)) |
+| `trace_sample_ratio` | `0.05` | share of ordinary traces kept, 0 to 1; proof incidents and failed deliveries are always kept |
+| `trust_traceparent_from` | `[]` | addresses or ranges whose incoming `traceparent` honeypot traffic may continue; everyone else's is only recorded as an attribute |
 | `interval_ms` | `60000` | metric push interval; at least 1000 |
 | `resource_attributes` | `{}` | added to `service.name = "hackerpot"` and `service.version`; may override them |
 | `ca` | `""` | PEM CA bundle path |
 | `flush_ms` | `5000` | |
 
-Turning on neither `logs` nor `metrics` is a startup error.
+Turning on none of `logs`, `metrics` and `traces` is a startup error.
+
+## Paging and ticketing
+
+`[pagerduty]`, `[opsgenie]`, `[servicenow]` and `[jira]` fold incidents into groups, so a burst opens
+one alert or ticket. Each section takes these keys. See [paging and ticketing](../operations/paging.md).
+A secret from the environment fills its key but never turns a sink on.
+
+| Key | Default | |
+| --- | --- | --- |
+| `proof_only` | `true` | only incidents carrying proof open alerts |
+| `min_score` | `0` | with `proof_only = false`: the running score an incident needs; proof always passes |
+| `high_score` | `40` | running score at which an unproven incident is level `high` rather than `low` |
+| `group_by` | `"source_detector"` | one alert per: `"source_detector"`, `"source"`, `"actor"` or `"detector"` |
+| `max_per_hour` | `20` | new alerts and follow-ups per hour across every group, then one "N more suppressed" follow-up; `0` no cap |
+| `max_updates` | `3` | follow-ups on one open group per `update_window` |
+| `update_window` | `"1h"` | a duration; at least 1 second |
+| `resolve_after` | `"0"` | resolve a group after this much silence; `"0"` never. At most `group_ttl` |
+| `group_ttl` | `"24h"` | forget a group after this much silence; at least 60 seconds |
+| `max_groups` | `1000` | groups remembered, least recently seen forgotten first; 1 to 100000 |
+| `max_queued` | `100` | requests waiting; past it new ones are dropped and counted. 1 to 10000 |
+| `timeout_ms` | `10000` | per request; at least 1 |
+| `max_retries` | `3` | attempts per request, with backoff, before it is dropped; 1 to 10 |
+| `redact` | `true` | strip credentials from the summaries; bodies and headers are never sent |
+| `mask_ip` | `false` | send the source network rather than the address |
+| `ca` | `""` | PEM CA bundle path; unreadable is a startup error |
+
+### `[pagerduty]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `routing_key` is set in the file | |
+| `routing_key` | `""` | Events API v2 integration key; required when enabled. Prefer `PAGERDUTY_ROUTING_KEY` |
+| `url` | `"https://events.pagerduty.com/v2/enqueue"` | `https://events.eu.pagerduty.com/v2/enqueue` for an EU account |
+| `severity` | `{ proof = "critical", high = "error", low = "warning" }` | each `"critical"`, `"error"`, `"warning"` or `"info"` |
+| `component`, `group` | `""` | payload fields |
+
+### `[opsgenie]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `api_key` is set in the file | |
+| `api_key` | `""` | API integration key; required when enabled. Prefer `OPSGENIE_API_KEY` |
+| `region` | `"us"` | or `"eu"` |
+| `url` | `""` | empty: the region's API |
+| `responders` | `[]` | `"team:<name>"`, `"user:<username>"`, `"escalation:<name>"`, `"schedule:<name>"` |
+| `tags` | `[]` | at most 20 |
+| `priority` | `{ proof = "P1", high = "P2", low = "P3" }` | each `"P1"` to `"P5"` |
+
+### `[servicenow]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `instance` is set | |
+| `instance` | `""` | an instance name (`acme`) or a full http(s) URL |
+| `username`, `password` | `""` | basic auth; prefer `SERVICENOW_PASSWORD` |
+| `client_id`, `client_secret` | `""` | OAuth client credentials, used instead of basic auth; prefer `SERVICENOW_CLIENT_SECRET` |
+| `table` | `"incident"` | |
+| `assignment_group`, `caller` | `""` | a sys_id or a name each |
+| `category` | `"security"` | |
+| `urgency` | `{ proof = "1", high = "2", low = "3" }` | each `"1"` to `"3"` |
+| `impact` | `{ proof = "2", high = "2", low = "3" }` | each `"1"` to `"3"` |
+| `auto_close` | `false` | after `resolve_after`, resolve the incident rather than only add a work note |
+| `close_code` | `"Resolved by caller"` | with `auto_close` |
+
+### `[jira]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `base_url` is set | |
+| `base_url` | `""` | the site |
+| `deployment` | `"cloud"` | `"cloud"` (REST v3, ADF) or `"datacenter"` (REST v2, wiki markup) |
+| `email`, `api_token` | `""` | basic auth; prefer `JIRA_API_TOKEN` |
+| `pat` | `""` | Data Center personal access token, used instead; prefer `JIRA_PAT` |
+| `project` | `""` | a project key such as `"SEC"`; required when enabled |
+| `issue_type` | `"Task"` | |
+| `labels` | `[]` | no whitespace; `hackerpot` and the group key are always added |
+| `priority` | `{}` | priority names per level (`proof`, `high`, `low`); a level left out keeps the project's default |
+| `fields` | `{}` | field id = template; see [the page](../operations/paging.md#jira) |
+| `auto_close` | `false` | after `resolve_after`, run `close_transition` rather than only comment |
+| `close_transition` | `"Done"` | |
 
 ## `[[webhooks]]`
 
@@ -664,6 +875,7 @@ See [webhooks](../operations/webhooks.md).
 | `redact` | `true` | |
 | `anomalies` | `true` | |
 | `oplog` | `false` | also deliver [operator log](../operations/operator-log.md) entries |
+| `tenants` | — | deliver only incidents of these tenants; no anomalies or operator log entries then (`anomalies = true` or `oplog = true` with it is an error) |
 
 ### `[[management.keys]]`
 
@@ -675,8 +887,9 @@ Named keys that read only what their scopes allow. See
 | `name` | — | required, unique; 1–64 of letters, digits, `.`, `_`, `-`. What logs record |
 | `key` | — | the secret |
 | `key_sha256` | — | or its SHA-256 as 64 hex digits; not both. Or neither, with `MANAGEMENT_KEY_<NAME>` set |
-| `scopes` | — | required: `incidents:read`, `stats:read`, `ioc:read`, `metrics:read`, `admin` |
+| `scopes` | — | required: `incidents:read`, `stats:read`, `ioc:read`, `metrics:read`, `policy:read`, `policy:write`, `admin` |
 | `expires` | — | ISO-8601; refused from then on, warned at startup and on reload |
+| `tenants` | — | read only these tenants' incidents; routes that cannot be narrowed refuse the key. See [tenants](../operations/management-api.md#tenants) |
 
 ## `[dashboard]`
 
@@ -695,12 +908,14 @@ The operator dashboard: served by `hackerpot serve` when enabled, reading the en
 | `token` | `""` | at least 16 random characters; `Authorization: Bearer` or `?token=`. Prefer `DASHBOARD_TOKEN` |
 | `auth` | inferred | `"basic"`, `"token"`, `"oidc"`, `"forward_auth"` or `"none"`; write `"none"` only when something in front authenticates. `"oidc"` and `"forward_auth"` need their section below, and each section is refused under another mode |
 | `role` | `"admin"` | the username/password or token account's [role](../operations/dashboard.md#roles): `"viewer"`, `"analyst"` or `"admin"`. Refused with any other auth mode |
+| `tenants` | — | the tenants that account reads; leave out for every tenant. Basic and token auth only; never empty |
 | `refusal` | `"unauthorized"` | `"not-found"` or `"close"` to conceal the page; must be `"unauthorized"` with basic auth |
 | `allowed_hosts` | `[]` | extra `Host` names to answer (the DNS-rebinding check); the public name behind a proxy |
 | `allowed_clients` | `[]` | addresses or CIDRs allowed at all, checked before authentication |
 | `redact_credentials` | `true` | hide `Authorization`, `Cookie`, API-key headers and password fields from the page |
 | `mask_ip` | `false` | show addresses as their `/24` or `/48` |
-| `hide` | `[]` | sections withheld on the server: `overview`, `incidents`, `statistics`, `sessions`, `actors`, `intel`, `fleet` |
+| `hide` | `[]` | sections withheld on the server: `overview`, `incidents`, `statistics`, `sessions`, `actors`, `intel`, `fleet`, `honeytokens` |
+| `public_url` | `""` | where operators reach the dashboard; [paging and ticketing](../operations/paging.md) alerts link to the incident here. http(s) |
 | `management_url` | `""` | for `hackerpot dashboard`: the management API to read |
 | `management_api_key` | `""` | its key; prefer `DASHBOARD_MANAGEMENT_API_KEY` |
 | `management_ca` | `""` | PEM path the management API's certificate is verified against; https URLs only |
@@ -719,6 +934,7 @@ See [Running many sensors](../operations/fleet.md#one-dashboard-for-the-fleet).
 | `name` | required | shown on every row read from it and on the Fleet screen; lowercase letters, digits, `_` and `-`, at most 32 characters, each name once |
 | `management_url` | required | `http` or `https` |
 | `api_key` | `""` | its key; prefer `DASHBOARD_SOURCE_<NAME>_API_KEY` (the name upper-cased, `-` as `_`). A source left without a key is a startup error naming the variable |
+| `tenants` | — | the tenants this source holds; for viewers bound to tenants, see [dashboard sources](../operations/multi-tenancy.md#dashboard-sources) |
 
 ### `[dashboard.controls]`
 
@@ -729,7 +945,10 @@ What viewers may do beyond reading. Each is off unless granted. See
 | --- | --- | --- |
 | `test_request` | `false` | run a pasted request through the detectors; a dry run, nothing recorded |
 | `preview_policy` | `false` | replay the incidents the page holds against a candidate rule set |
-| `edit_policy` | `false` | replace the running policy from the page; needs authentication (`auth = "none"` is an error). A SIGHUP reload puts the file's policy back |
+| `edit_policy` | `false` | replace the running policy from the page; needs authentication (`auth = "none"` is an error). A SIGHUP that changes `[policy]` puts the file's policy back. With [`[policy.change]`](#policychange) `require_approval`, an apply becomes a proposal |
+| `triage` | `false` | change incident status and owner, comment, and acknowledge in bulk (analyst and admin roles); needs `[triage] enabled` |
+| `suppress` | `false` | create and remove suppressions (admin role); needs `[triage] enabled` and authentication |
+| `retire_honeytokens` | `false` | retire a planted token from the Honeytokens screen; admin role only, and needs authentication |
 
 ### `[dashboard.oidc]`
 
@@ -759,6 +978,9 @@ the dashboard's own rules. See [single sign-on](../operations/single-sign-on.md)
 `[dashboard.oidc.roles]` maps provider groups to roles: `admin`, `analyst`, `viewer`, each a list of
 group names, all `[]` by default. The strongest match wins.
 
+`[dashboard.oidc.tenants]` maps tenant ids (or `"*"`, every tenant) to group names. With any entry,
+somebody in none of its groups is refused. See [tenants](../operations/single-sign-on.md#tenants).
+
 ### `[dashboard.forward_auth]`
 
 Identity from a reverse proxy that has already signed the person in, used when
@@ -773,7 +995,8 @@ Identity from a reverse proxy that has already signed the person in, used when
 | `groups_separator` | `"\|"` | authentik's; `","` for Authelia and oauth2-proxy |
 | `default_role` | `"none"` | |
 
-`[dashboard.forward_auth.roles]` takes the same `admin`, `analyst`, `viewer` lists.
+`[dashboard.forward_auth.roles]` takes the same `admin`, `analyst`, `viewer` lists, and
+`[dashboard.forward_auth.tenants]` the same table as `[dashboard.oidc.tenants]`.
 
 ## `[metrics]`
 
@@ -803,6 +1026,95 @@ stop, hash-chained. Changing it needs a restart.
 | `max_bytes` | `16777216` | rotate past this; `0` never rotates, otherwise at least `65536` |
 | `keep` | `10` | rotated files kept; `0` keeps every one |
 | `syslog` | `true` | also send each entry to the `[syslog]` collector, when one is configured |
+
+## `[security]`
+
+Process-wide cryptographic posture. Experimental. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `fips` | `false` | [FIPS mode](../operations/fips.md): refuse to start unless Node's OpenSSL runs a FIPS provider, and use only approved algorithms (TLS 1.2+ with AES-GCM and NIST curves, no EdDSA ID tokens, no MISP feed, HMAC secrets of at least 14 bytes). `HACKERPOT_FIPS=1` turns it on too |
+
+## `[triage]`
+
+[Incident triage](../operations/triage.md): status, owner and comments on incidents and cases, and
+expiring suppressions. Off by default. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | turns on the triage routes, the dashboard controls that need it, and suppression matching |
+| `store` | `"memory"` | `memory`, `file` or `redis`; `redis` needs `[store.redis]` |
+| `path` | `"data/triage.jsonl"` | the append-only file for `store = "file"`; sealed with the `[store.file]` key when `encrypt` is on |
+| `max_records` | `10000` | records kept, at most `100000`; closed records are evicted first |
+| `max_comments` | `50` | comments per record, at most `200` |
+| `max_comment_chars` | `2000` | characters per comment, at most `4000` |
+| `max_suppressions` | `200` | live suppressions, at most `1000` |
+| `max_suppression_days` | `90` | the longest expiry a suppression may have, at most `365` |
+| `retention` | `0` | drop records not updated for this long (`"30d"`); `0` keeps them |
+| `refresh_seconds` | `10` | how often suppressions are re-read and expired ones swept, `1` to `3600` |
+
+## `[secrets]`
+
+Where [secret references](#secret-references) are read from. Nothing here is used until a value is
+written as a reference. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `refresh_seconds` | `0` | re-read every reference this often and apply what changed (management keys, webhook and sink credentials, dashboard credentials in place; the rest reported as needing a restart). 0 is off; otherwise at least 60. A duration such as `"15m"` is accepted |
+| `timeout_ms` | `5000` | deadline on each provider call, 100–60000 |
+
+### `[secrets.vault]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `address` | `""` | `https://vault.internal:8200`; falls back to `VAULT_ADDR` |
+| `namespace` | `""` | Vault Enterprise namespace; falls back to `VAULT_NAMESPACE` |
+| `ca_file` | `""` | PEM bundle for the Vault's certificate; falls back to `VAULT_CACERT` |
+| `auth` | `"token"` | `"token"`, `"approle"` or `"kubernetes"` |
+| `token` | `""` | for `token`: a literal, `file:` or `env:`; falls back to `VAULT_TOKEN` |
+| `auth_mount` | `""` | where the auth method is mounted; empty is its default path |
+| `role_id`, `secret_id` | `""` | for `approle`, both required; `secret_id` may be `file:` or `env:` |
+| `role` | `""` | for `kubernetes`, required |
+| `jwt_file` | `"/var/run/secrets/kubernetes.io/serviceaccount/token"` | for `kubernetes` |
+
+### `[secrets.aws]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `region` | `""` | falls back to `AWS_REGION`, then `AWS_DEFAULT_REGION`; an ARN's own region wins |
+| `endpoint` | `""` | Secrets Manager endpoint override (a VPC endpoint); empty is the regional default |
+| `sts_endpoint` | `""` | STS endpoint override, for web identity |
+| `imds_endpoint` | `"http://169.254.169.254"` | the instance metadata service |
+| `credentials` | `"auto"` | `"auto"` (environment, then web identity, then IMDSv2), `"env"`, `"web-identity"` or `"imds"` |
+
+### `[secrets.gcp]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `credentials_file` | `""` | a service-account JSON key; falls back to `GOOGLE_APPLICATION_CREDENTIALS`, then the metadata server |
+| `endpoint` | `"https://secretmanager.googleapis.com"` | |
+| `metadata_endpoint` | `"http://metadata.google.internal"` | |
+
+### `[secrets.azure]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `auth` | `"managed-identity"` | `"managed-identity"`, `"client-credentials"` or `"workload-identity"` |
+| `tenant_id`, `client_id` | `""` | fall back to `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` |
+| `client_secret` | `""` | for `client-credentials`; a literal, `file:` or `env:`; falls back to `AZURE_CLIENT_SECRET` |
+| `vault_suffix` | `"vault.azure.net"` | a sovereign cloud's suffix, such as `vault.azure.cn` |
+| `endpoint` | `""` | a vault URL template containing `{vault}`, for a private endpoint |
+| `authority` | `"https://login.microsoftonline.com"` | |
+| `imds_endpoint` | `"http://169.254.169.254"` | |
+| `federated_token_file` | `""` | for `workload-identity`; falls back to `AZURE_FEDERATED_TOKEN_FILE` |
+
+## Deprecated keys
+
+A key on its way out keeps working until the major release that removes it: it is rewritten to its
+replacement as the file is read, and the service logs a `warning` (`what` is `config.deprecated`)
+naming the replacement and the removal version; `check` and `config` print it on stderr. Setting a
+deprecated key and its replacement together is an error. None are deprecated today. See
+[stability](../start/stability.md#deprecation) for the process.
 
 ---
 
@@ -877,12 +1189,20 @@ app.use(createMiddleware(engine));
 | `describeConfig(config)` | the redacted JSON `hackerpot config` prints |
 | `buildHoneypotConfig(config, onHit?, onError?, shared?)` | a complete `HoneypotConfig`: detectors, responses, policy, store, blocklist, allowlist, windows, shadow set, service tokens, audit. Returns `{ config, store, describe, blocklistDescribe, ingestTarget?, close }` |
 | `buildDetectors`, `buildResponseActions`, `buildPolicy`, `buildAudit`, `createStore`, `createBlocklist` | the pieces |
+| `policyFromSpec(policy)` | the policy one `[policy]` (or a stored version) describes; `buildPolicy` is this over a whole config |
+| `createPolicyChanges(config, deps)`, `policyApprovalNotices(config)` | the policy change controller `[policy.change]` describes, and why approval cannot work in this deployment |
 | `createManagementServer`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | the listeners a config enables, or `undefined` |
 | `buildDashboardOptions(config)`, `buildDashboardSource(config, overrides)` | the dashboard |
 | `planReload(running, next)` | what a reload would apply and refuse |
+| `loadResolvedConfig({ path?, cwd?, env?, onWarning? })` | `loadConfig` and then `resolveConfigSecrets`: the config with every [secret reference](#secret-references) read |
+| `resolveConfigSecrets(config, { previous?, resolver?, env? })` | reads the references in a loaded config; returns `{ config, resolved, kept, warnings }`. With `previous`, a failed read keeps that config's value for the key |
+| `checkSecretReferences(config)` | what `hackerpot secrets check` prints: each reference by key, read once, never the value |
+| `SecretResolver` | the providers for one `[secrets]` section, reused between passes so logins are cached |
 | `ConfigError` | what every validation failure throws |
 
 `buildHoneypotConfig` opens connections (Redis, the file store), so call `built.close()` on shutdown.
+`loadConfig` returns references as written; a library deployment that uses them calls
+`loadResolvedConfig` instead, before building anything.
 
 ## Related
 
@@ -890,3 +1210,4 @@ app.use(createMiddleware(engine));
 - [The command line](../testing/cli.md) — `config` and `check`
 - [Runtime changes](../operations/runtime-changes.md) — what reloads
 - [Privacy and data governance](../operations/privacy.md) — `[privacy]`, retention and encryption
+- [Secrets and key rotation](../operations/secrets.md) — references, providers and rotation runbooks

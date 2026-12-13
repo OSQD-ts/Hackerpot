@@ -30,17 +30,26 @@ exploit.
 | [Management API](management-api.md) | programs reading incidents: REST and a live WebSocket |
 | [Webhooks](webhooks.md) | pushing incidents to an endpoint, signed, deduplicated, throttled |
 | [Alert sinks](alert-sinks.md) | Slack, Discord, and syslog or CEF for a SIEM |
+| [Paging and ticketing](paging.md) | PagerDuty, Opsgenie, ServiceNow and Jira: one alert per attack, deduplicated, capped, resolved after silence |
 | [Metrics](metrics.md) | Prometheus counters and the two series worth alerting on |
+| [Alerts](alerts.md) | the shipped Prometheus rules and Grafana dashboards, with a runbook for every alert |
+| [Performance](performance.md) | what one process sustained in a measured load test, and how to size and limit it |
 | [The traffic audit](audit.md) | anomalies: when traffic changes shape, and probe campaigns |
 | [Stores](stores.md) | where incidents and scores live, and how long |
 | [Privacy and data governance](privacy.md) | pseudonymised addresses, retention by age, access and erasure requests, encryption at rest |
+| [Secrets and key rotation](secrets.md) | secrets from files, the environment, Vault and the cloud secret managers; rotating each without downtime |
 | [Threat intel](threat-intel.md) | consuming other honeypots' indicator feeds |
+| [Reputation lookups](reputation.md) | what AbuseIPDB and GreyNoise say about a source, as context on its incidents |
 | [Intel export](intel-export.md) | publishing this sensor's observations as STIX, TAXII and MISP |
 | [Firewall enforcement](firewall.md) | pushing blocks out to iptables, nftables or a WAF |
 | [Edge bans](edge-bans.md) | banning at the firewall from the log, with fail2ban, while the honeypot stays isolated |
 | [Runtime changes](runtime-changes.md) | changing configuration without a restart |
 | [The operator log](operator-log.md) | who changed what: reloads, policy edits, refused keys, hash-chained |
+| [Incident triage](triage.md) | status, owner and comments on incidents, and expiring suppressions for known traffic |
 | [Running many sensors](fleet.md) | sensor identity on every incident, `/sensor`, and one dashboard over the fleet |
+| [Multiple customers on one installation](multi-tenancy.md) | tenants stamped by sensors, keys and dashboard viewers bound to tenants, per-tenant settings |
+| [FIPS mode](fips.md) | FIPS 140-3 approved cryptography only, refusing to start without a validated provider |
+| [Compliance evidence](compliance.md) | `hackerpot report compliance`: an evidence pack for SOC 2 and ISO 27001 auditors |
 
 ## What to alert on
 
@@ -48,7 +57,9 @@ Most of what hackerpot records is not worth waking anyone for: the internet prob
 address constantly. Three things are:
 
 1. **A replayed honeytoken or a sprung trap.** Somebody read bait and used it. Route
-   `min_score` high on a [webhook](webhooks.md), or match `detector` in `onHit`.
+   `min_score` high on a [webhook](webhooks.md), or match `detector` in `onHit`. A token from the
+   [registry](../detection/honeytoken-registry.md) also logs a `honeytoken` line naming where it
+   was planted.
 2. **`hackerpot_downgrades_total` rising** (or the audit's `downgrade-spike`). Scores are
    reaching the block threshold without proof: in middleware mode, the shape of detectors adding
    up on real visitors. See [metrics](metrics.md).
@@ -90,10 +101,13 @@ for key=value lines, with control characters escaped; `"ecs"` for one
 | `intel`, `crawler-ranges` | a feed or range refresh |
 | `reload`, `reload-requires-restart`, `reload-failed` | [SIGHUP](runtime-changes.md) |
 | `tls-reload`, `tls-reload-failed` | [certificates re-read on SIGHUP](runtime-changes.md#certificates) |
-| `warning` | a weak service token, an enforced intel feed, an operator listener bound beyond loopback without TLS, syslog TLS without verification |
+| `warning` | a weak service token, an enforced intel feed, an operator listener bound beyond loopback without TLS, syslog TLS without verification, a [deprecated config key](../start/stability.md#deprecation) (`what` is `config.deprecated`) |
 | `dashboard-access` | a dashboard sign-in, sign-out, refused sign-in or refused control, with who; see [single sign-on](single-sign-on.md#auditing-access) |
 | `retention` | a retention sweep removed records; see [privacy](privacy.md#retention) |
 | `privacy` | an access or erasure request ran; names the token, never the address, when pseudonymising |
+| `secret-refresh-failed` | a secret reference could not be read on a reload or refresh; names the key, and the value in use was kept |
+| `secrets-rotated` | `[secrets] refresh_seconds` found rotated values; names the keys, what was applied and what needs a restart |
+| `honeytoken` | a [registered token](../detection/honeytoken-registry.md) was used: id, kind, fingerprint, where it was planted, the address and the incident; never the material |
 | `engine-error`, `store-error`, `enforce-error`, `management-error`, `oplog-error`, `syslog-error`, `splunk-error`, `kafka-error`, `otel-error`, `protocol-error`, `dashboard-error`, `intel-error`, `crawler-ranges-error` | a failure the service absorbed |
 | `shutdown` | a signal |
 | `sinks` | at shutdown, the delivery counts of every configured [alert sink](alert-sinks.md#the-bounds-every-siem-sink-holds) |

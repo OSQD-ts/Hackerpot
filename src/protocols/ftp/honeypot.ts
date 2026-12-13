@@ -1,4 +1,5 @@
 import net from "node:net";
+import { traceSession } from "../session-trace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
@@ -205,6 +206,7 @@ export class FtpHoneypot {
     // when the store is Redis) delivers ECONNRESET into exactly that gap.
     socket.on("error", () => undefined);
     this.sockets.add(socket);
+    traceSession(this.opts.tracer, "ftp", socket.remoteAddress ?? "unknown", socket, socket);
     socket.once("close", () => this.sockets.delete(socket));
 
     const ip = socket.remoteAddress ?? "unknown";

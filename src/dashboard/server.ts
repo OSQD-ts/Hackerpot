@@ -12,10 +12,16 @@ import type { RequestFacts } from "../detectors/types.js";
 import { readBody } from "../internal/http.js";
 import { parseRequest } from "../explain.js";
 import { candidatePolicy, parseRules, previewPolicy } from "./preview.js";
-import { FeedCounts } from "./counts.js";
+import { FeedCounts, type CountsSnapshot } from "./counts.js";
+import { MAX_COUNTED_TENANTS } from "../tenancy.js";
 import { cleanSavedFilter, SavedFilterStore } from "./saved-filters.js";
-import { createAccessGate, validateAccess, type Admission } from "./access.js";
+import { createAccessGate, validateAccess, type Admission, type DashboardCredentialRotation } from "./access.js";
 import { controlsFor, mayWriteShared } from "./roles.js";
+import { caseSubject, incidentSubject, TriageError, TriageService, type TriageSubject } from "../triage/service.js";
+import { isTriageStatus, TRIAGE_LIMITS, type Suppression, type TriageQuery, type TriageRecord, type TriageSummary } from "../triage/types.js";
+import { dashboardActor, handleDashboardPolicy, isPolicyChangePath, isPolicyChangeWrite } from "./policy-changes.js";
+import { draftSpec } from "../policy/spec.js";
+import { summarizeVersion } from "../management/policy-routes.js";
 
 /** The chips this dashboard draws, and so the ones a filter may be saved with: the response classes. */
 const FILTER_CHIPS: ReadonlySet<string> = new Set(["all", "decoy", "time cost", "block", "protocol capture", "silent 404"]);
@@ -87,6 +93,25 @@ const CONTROL_PATHS = new Set(["/api/test", "/api/policy/preview", "/api/policy/
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** Most incidents one listing may return. The page asks for its analytics window, never the whole store. */
 const MAX_LIST_LIMIT = 5_000;
+/**
+ * Narrowed sources kept for tenant-bound viewers, one per distinct set of tenants. The sets come
+ * from the configured role and tenant mappings, never from a request, so a handful is usual;
+ * past the cap the least recently used is closed and rebuilt when next needed.
+ */
+const MAX_TENANT_SOURCES = 64;
+
+/** Several viewers' counts as one: totals summed, the earliest instant, the series merged by minute. */
+function mergeCounts(parts: readonly CountsSnapshot[]): CountsSnapshot {
+  let total = 0;
+  let oldest: number | undefined;
+  const series = new Map<number, number>();
+  for (const part of parts) {
+    total += part.total;
+    if (part.oldest !== undefined) oldest = oldest === undefined ? part.oldest : Math.min(oldest, part.oldest);
+    for (const entry of part.series) series.set(entry.at, (series.get(entry.at) ?? 0) + entry.total);
+  }
+  return { total, oldest, series: [...series.entries()].sort(([a], [b]) => a - b).map(([at, count]) => ({ at, total: count })) };
+}
 
 /**
  * Headers on every response. `no-store` because a cached dashboard is a cached evidence
@@ -102,6 +127,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 interface Stream {
   response: ServerResponse;
+  /** The viewer's tenants, when they are bound to some: the feed then carries only theirs. */
+  tenants: ReadonlySet<string> | undefined;
   lagging: boolean;
   laggingSince: number;
   dropped: number;
@@ -114,6 +141,7 @@ interface Dashboard {
   serve(request: IncomingMessage, response: ServerResponse): void;
   readonly clients: number;
   close(): Promise<void>;
+  rotateCredentials(credentials: DashboardCredentialRotation): boolean;
 }
 
 function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptions, host: string | undefined): Dashboard {
@@ -132,7 +160,10 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   const fleetOf: (() => Promise<FleetReport>) | undefined =
     source.fleet !== undefined ? () => (source.fleet as () => Promise<FleetReport>)() : source.sensor !== undefined ? singleFleet(source) : undefined;
   sections.fleet = sections.fleet && fleetOf !== undefined;
-  const controls = resolveControls(options.controls, auth);
+  // Like the fleet: the screen exists only where the source has a registry to read.
+  sections.honeytokens = sections.honeytokens && source.honeytokens !== undefined;
+  const controls = resolveControls(options.controls, auth, options.triage !== undefined);
+  const triage = options.triage;
   const redaction: Required<DashboardRedaction> = { credentials: options.redact?.credentials !== false, maskIp: options.redact?.maskIp === true };
   const maxClients = Math.max(1, options.maxClients ?? 16);
   const maxEventsPerSecond = Math.max(0, options.maxEventsPerSecond ?? DEFAULT_EVENTS_PER_SECOND);
@@ -169,9 +200,41 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     links: (options.links ?? []).map((link) => ({ label: String(link.label), href: String(link.href) })),
     source: source.description,
     redaction,
+    triage: triage !== undefined,
   };
   const page = renderDashboardPage(bootstrap);
   const bootstrapJson = JSON.stringify(bootstrap);
+
+  /**
+   * What one viewer reads. An unbound viewer reads the source; a viewer bound to tenants reads
+   * the source's `forTenants` copy, cached per set of tenants. A source with no `forTenants`
+   * cannot be narrowed, so such a viewer gets `undefined` and is refused, never shown it whole.
+   */
+  const tenantSources = new Map<string, { source: DashboardSource; fleet: (() => Promise<FleetReport>) | undefined }>();
+  const viewFor = (admission: Admission): { source: DashboardSource; fleet: (() => Promise<FleetReport>) | undefined } | undefined => {
+    const tenants = admission.identity.tenants;
+    if (tenants === undefined) return { source, fleet: fleetOf };
+    if (source.forTenants === undefined) return undefined;
+    const key = [...tenants].sort().join(",");
+    let view = tenantSources.get(key);
+    if (view !== undefined) {
+      tenantSources.delete(key);
+      tenantSources.set(key, view);
+      return view;
+    }
+    const narrowed = source.forTenants(tenants);
+    view = {
+      source: narrowed,
+      fleet: narrowed.fleet !== undefined ? () => (narrowed.fleet as () => Promise<FleetReport>)() : narrowed.sensor !== undefined ? singleFleet(narrowed) : undefined,
+    };
+    tenantSources.set(key, view);
+    if (tenantSources.size > MAX_TENANT_SOURCES) {
+      const [oldestKey, oldest] = tenantSources.entries().next().value as [string, { source: DashboardSource }];
+      tenantSources.delete(oldestKey);
+      oldest.source.close?.().catch(onError);
+    }
+    return view;
+  };
 
   /**
    * The bootstrap as one viewer gets it: the controls their role may use, and who they are.
@@ -185,7 +248,19 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     const viewer: NonNullable<DashboardBootstrap["viewer"]> = { name: identity.name, role: identity.role };
     if (gate.signOutPath !== undefined) viewer.signOut = gate.signOutPath;
     if (session !== undefined) viewer.csrf = session.csrf;
-    return { ...bootstrap, controls: controlsFor(identity.role, controls), viewer };
+    if (identity.tenants === undefined) return { ...bootstrap, controls: controlsFor(identity.role, controls), viewer };
+    // A tenant-bound viewer's page names only what they may read: the narrowed source's own
+    // description (never the full list of sensors), no section their source cannot fill, and
+    // none of the controls that act on the whole engine.
+    viewer.tenants = [...identity.tenants];
+    const view = viewFor(admission);
+    return {
+      ...bootstrap,
+      source: view?.source.description ?? "",
+      sections: { ...bootstrap.sections, fleet: bootstrap.sections.fleet && view?.fleet !== undefined, honeytokens: false },
+      controls: { ...controlsFor(identity.role, controls), testRequest: false, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false },
+      viewer,
+    };
   };
 
   const shape = (incident: Incident): Incident => {
@@ -207,8 +282,23 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   // retention, by its page size and by what the live feed has dropped, so its length answers
   // "how many rows are here" and never "how many happened".
   const counts = new FeedCounts({ clock });
+  /**
+   * The same counts per tenant, so a tenant-bound viewer's tally holds only its own incidents.
+   * Tenants come from the sensors' stamps, not from requests; bounded all the same.
+   */
+  const tenantCounts = new Map<string, FeedCounts>();
 
-  const anyControl = controls.testRequest || controls.previewPolicy || controls.editPolicy;
+  const anyControl = controls.testRequest || controls.previewPolicy || controls.editPolicy || controls.triage || controls.suppress || controls.retireHoneytokens;
+
+  /** Triage records as a browser gets them: with addresses masked when the page masks them. */
+  const shapeRecord = <T extends TriageRecord | TriageSummary>(record: T): T => {
+    if (!redaction.maskIp) return record;
+    const shaped = { ...record };
+    if (shaped.ip !== undefined) shaped.ip = maskIp(shaped.ip);
+    if (shaped.target.startsWith("case:ip:")) shaped.target = `case:ip:${maskIp(shaped.target.slice("case:ip:".length))}`;
+    return shaped;
+  };
+  const shapeRule = (rule: Suppression): Suppression => (redaction.maskIp && rule.address !== undefined ? { ...rule, address: maskIp(rule.address) } : rule);
 
   const streams = new Set<Stream>();
   let nextId = 0;
@@ -241,6 +331,15 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       // to decide whether the pane is quiet.
       const at = Date.parse(incident.timestamp);
       counts.record(Number.isNaN(at) ? clock.now() : at);
+      const tenant = incident.sensor?.tenant;
+      if (tenant !== undefined) {
+        let perTenant = tenantCounts.get(tenant);
+        if (perTenant === undefined && tenantCounts.size < MAX_COUNTED_TENANTS) {
+          perTenant = new FeedCounts({ clock });
+          tenantCounts.set(tenant, perTenant);
+        }
+        perTenant?.record(Number.isNaN(at) ? clock.now() : at);
+      }
       // A labelled actor marked `hideFromFeed` is muted here and only here. It is still
       // detected, scored, recorded, counted and listed — this is the pane somebody watches,
       // and a known constant source scrolling through it hides the requests that matter.
@@ -248,6 +347,9 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       const frame = frameFor("incident", shape(incident), ++nextId);
       const now = clock.now();
       for (const stream of streams) {
+        // A tenant-bound viewer's feed carries only its tenants' incidents; an incident with no
+        // tenant is nobody's to show them.
+        if (stream.tenants !== undefined && (tenant === undefined || !stream.tenants.has(tenant))) continue;
         if (stream.lagging && (now - stream.laggingSince > LAG_LIMIT_MS || stream.dropped > LAG_DROP_LIMIT)) {
           stream.response.end();
           streams.delete(stream);
@@ -283,16 +385,16 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     heartbeat = undefined;
   }
 
-  function openStream(request: IncomingMessage, response: ServerResponse): void {
+  function openStream(request: IncomingMessage, response: ServerResponse, tenants: readonly string[] | undefined, description: string): void {
     if (streams.size >= maxClients) {
       sendJson(response, 503, { error: `this dashboard already has ${maxClients} live viewers` });
       return;
     }
     response.writeHead(200, { ...SECURITY_HEADERS, "content-type": "text/event-stream; charset=utf-8", connection: "keep-alive", "x-accel-buffering": "no" });
-    const stream: Stream = { response, lagging: false, laggingSince: 0, dropped: 0, windowStart: clock.now(), windowCount: 0, skipped: 0 };
+    const stream: Stream = { response, tenants: tenants === undefined ? undefined : new Set(tenants), lagging: false, laggingSince: 0, dropped: 0, windowStart: clock.now(), windowCount: 0, skipped: 0 };
     streams.add(stream);
     ensureSubscribed();
-    response.write(`retry: 3000\n\n${frameFor("hello", { version: VERSION, source: source.description })}`);
+    response.write(`retry: 3000\n\n${frameFor("hello", { version: VERSION, source: description })}`);
     const close = (): void => {
       streams.delete(stream);
       releaseIfIdle();
@@ -365,6 +467,15 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       emitAccess({ kind: "denied", address: peer, identity: admission.identity, control, reason: `the ${admission.identity.role} role does not include it` });
       sendJson(response, 403, { error: `your role (${admission.identity.role}) does not include the ${control} control on this dashboard` });
     };
+    // What this viewer reads. Every read below goes through `view.source`, never `source`, so a
+    // tenant-bound viewer's answers are computed from their tenants' data alone.
+    const view = viewFor(admission);
+    if (view === undefined) {
+      emitAccess({ kind: "denied", address: peer, identity: admission.identity, reason: "the dashboard's source cannot be limited to a tenant" });
+      sendJson(response, 403, { error: "you are bound to tenants, and this dashboard's source cannot be limited to a tenant's data" });
+      return;
+    }
+    const bound = admission.identity.tenants !== undefined;
     // A single sign-on session's writes carry the token the page was handed, on top of the
     // same-origin check above and the session cookie's SameSite=Lax.
     if (request.method !== undefined && UNSAFE_METHODS.has(request.method) && !gate.csrfOk(request, admission)) {
@@ -379,6 +490,13 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     // and the unsafe-method check above already keeps other pages out.
     if (path === "/api/filters") {
       if (!sections.incidents) return sectionOff(response, "incidents");
+      // Saved filters are one list shared by every viewer, and a filter's name or query can say
+      // something about the data it was written against, so tenant-bound viewers neither see
+      // the shared list nor write to it.
+      if (bound) {
+        if (request.method === "GET" || request.method === "HEAD") return sendJson(response, 200, { filters: [] });
+        return sendJson(response, 403, { error: "saved filters are shared by every viewer of this dashboard, so they are not offered to viewers bound to tenants" });
+      }
       if (request.method === "GET" || request.method === "HEAD") return sendJson(response, 200, { filters: saved.list() });
       if (request.method !== "POST") return sendJson(response, 405, { error: "use GET or POST" });
       // Shared across every viewer, so a read-only role does not write it.
@@ -400,6 +518,136 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       return sendJson(response, 200, { filters: saved.list() });
     }
 
+    // Triage. Part of the Incidents screen, so it goes with that section. Reading needs only a
+    // configured service; status, owner and comments need the triage control and a role that
+    // includes it; suppressions need the suppress control, which only an admin role includes.
+    if (path === "/api/triage" || path === "/api/triage/bulk" || path === "/api/suppressions" || path.startsWith("/api/suppressions/") || /^\/api\/incidents\/[^/]+\/(triage|comments)$/.test(path)) {
+      if (!sections.incidents) return sectionOff(response, "incidents");
+      // Triage records and suppressions carry no tenant and are shared by the whole process, so
+      // tenant-bound viewers neither read nor write them.
+      if (bound) return sendJson(response, 403, { error: "triage and suppressions are shared by every tenant of this installation, so they are not offered to viewers bound to tenants" });
+      if (triage === undefined) return sendJson(response, 404, { error: "triage is not configured on this dashboard" });
+      const by = viewer !== "" ? viewer : "dashboard";
+      const writing = request.method !== "GET" && request.method !== "HEAD";
+      const needs = path.startsWith("/api/suppressions") ? "suppress" : "triage";
+      if (writing) {
+        if (!controls[needs]) return controlOff(response, needs);
+        if (!allowed[needs]) return denied(needs);
+        if (!(headerValue(request, "content-type") ?? "").startsWith("application/json") && request.method !== "DELETE") {
+          return sendJson(response, 415, { error: "this endpoint takes application/json" });
+        }
+      }
+      const body = async (): Promise<unknown> => {
+        try {
+          return JSON.parse((await readBody(request)) ?? "") as unknown;
+        } catch {
+          throw new TriageError("this endpoint takes a JSON object");
+        }
+      };
+      try {
+        if (path === "/api/triage" && !writing) {
+          const query: TriageQuery = { limit: MAX_LIST_LIMIT };
+          const status = url.searchParams.get("status");
+          if (status !== null && isTriageStatus(status)) query.status = status;
+          return sendJson(response, 200, { records: (await triage.list(query)).map(shapeRecord) });
+        }
+        if (path === "/api/triage/bulk" && request.method === "POST") {
+          const payload = (await body()) as { ids?: unknown };
+          const patch = TriageService.parsePatch(payload);
+          if (!Array.isArray(payload?.ids) || payload.ids.some((id) => typeof id !== "string")) throw new TriageError("expected ids: an array of incident ids");
+          if (payload.ids.length > TRIAGE_LIMITS.maxBulk) throw new TriageError(`at most ${TRIAGE_LIMITS.maxBulk} incidents in one change`);
+          const subjects: TriageSubject[] = [];
+          for (const id of payload.ids as string[]) {
+            const incident = await source.getIncident(id);
+            if (incident !== undefined) subjects.push(incidentSubject(incident));
+          }
+          if (subjects.length === 0) throw new TriageError("none of those incidents exist", 404);
+          return sendJson(response, 200, await triage.bulk(subjects, patch, by));
+        }
+        if (path === "/api/suppressions") {
+          if (!writing) return sendJson(response, 200, { suppressions: (await triage.suppressions()).map(shapeRule) });
+          if (request.method === "POST") return sendJson(response, 201, { suppression: shapeRule(await triage.suppress(triage.parseSuppression(await body()), by)) });
+        }
+        const ruleMatch = /^\/api\/suppressions\/([^/]+)$/.exec(path);
+        if (ruleMatch && request.method === "DELETE") {
+          const id = decodeSegment(ruleMatch[1]!);
+          if (id === undefined || !(await triage.unsuppress(id, by))) throw new TriageError("no suppression with that id", 404);
+          return sendJson(response, 200, { removed: id });
+        }
+        const recordMatch = /^\/api\/incidents\/([^/]+)\/(triage|comments)$/.exec(path);
+        if (recordMatch) {
+          const id = decodeSegment(recordMatch[1]!);
+          // `case:ip:…` and `case:actor:…` ride the same route, so a case is triaged from the
+          // incident it was opened on without a second route family.
+          let subject: TriageSubject | undefined;
+          if (id !== undefined && id.startsWith("case:")) subject = caseSubject(id.slice("case:".length));
+          else if (id !== undefined) {
+            const incident = await source.getIncident(id);
+            if (incident !== undefined) subject = incidentSubject(incident);
+          }
+          if (subject === undefined) throw new TriageError("no such incident", 404);
+          if (recordMatch[2] === "triage" && !writing) return sendJson(response, 200, { triage: shapeRecord(await triage.get(subject)) });
+          if (recordMatch[2] === "triage" && request.method === "PATCH") return sendJson(response, 200, { triage: shapeRecord(await triage.update(subject, TriageService.parsePatch(await body()), by)) });
+          if (recordMatch[2] === "comments" && request.method === "POST") {
+            const payload = (await body()) as { text?: unknown } | null;
+            return sendJson(response, 201, { triage: shapeRecord(await triage.comment(subject, payload?.text, by)) });
+          }
+        }
+        return sendJson(response, 405, { error: "no endpoint here takes that method" });
+      } catch (error) {
+        if (error instanceof TriageError) return sendJson(response, error.status, { error: error.message });
+        onError(error);
+        return sendJson(response, 502, { error: `triage could not answer: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+
+    // The policy's history, diffs, rollback and proposals: part of the Policy screen, so they
+    // go with its controls. Reads need previewPolicy or editPolicy; writes need editPolicy.
+    if (isPolicyChangePath(path)) {
+      // One policy serves every tenant of the process, so its history is not a bound viewer's to read.
+      if (bound) return sendJson(response, 403, { error: "the policy is shared by every tenant of this installation, so its history is not offered to viewers bound to tenants" });
+      const method = request.method ?? "GET";
+      const writing = isPolicyChangeWrite(method, path);
+      if (writing ? !controls.editPolicy : !controls.previewPolicy && !controls.editPolicy) return controlOff(response, writing ? "editPolicy" : "previewPolicy");
+      if (writing ? !allowed.editPolicy : !allowed.previewPolicy && !allowed.editPolicy) return denied(writing ? "editPolicy" : "previewPolicy");
+      if (options.policyChanges === undefined) {
+        sendJson(response, 404, { error: "this dashboard has no policy history: it reads another process, or was started without one; use that process's management API or `hackerpot policy`" });
+        return;
+      }
+      let payload: Record<string, unknown> = {};
+      if (method === "POST") {
+        try {
+          const parsed: unknown = JSON.parse((await readBody(request)) || "{}");
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+          payload = parsed as Record<string, unknown>;
+        } catch {
+          return sendJson(response, 400, { error: "this endpoint takes a JSON object" });
+        }
+      } else if (method !== "GET" && method !== "HEAD") {
+        return sendJson(response, 405, { error: "use GET, or POST for a change" });
+      }
+      const answer = await handleDashboardPolicy({ method: method === "HEAD" ? "GET" : method, path, search: url.searchParams, identity: admission.identity, payload }, options.policyChanges);
+      return sendJson(response, answer.status, answer.body);
+    }
+
+    // Retiring a planted token: a control, admin-only, and only where the source can do it.
+    const retireMatch = request.method === "POST" ? /^\/api\/honeytokens\/([A-Za-z0-9_-]{1,64})\/retire$/.exec(path) : null;
+    if (retireMatch) {
+      if (!sections.honeytokens) return sectionOff(response, "honeytokens");
+      if (bound) return sendJson(response, 403, { error: "the honeytoken registry is shared by every tenant of this installation, so it is not offered to viewers bound to tenants" });
+      if (!controls.retireHoneytokens) return controlOff(response, "retireHoneytokens");
+      if (!allowed.retireHoneytokens) return denied("retireHoneytokens");
+      if (source.retireHoneytoken === undefined) {
+        sendJson(response, 404, { error: "this dashboard reads the registry through a management API, which it may only read; retire the token with the management API or `hackerpot tokens retire`" });
+        return;
+      }
+      const by = viewer !== "" ? viewer : "dashboard";
+      const retired = await source.retireHoneytoken(retireMatch[1]!, by);
+      if (retired === undefined) return sendJson(response, 404, { error: "no honeytoken with that id" });
+      options.operatorLog?.record({ actor: by, action: "honeytokens.retire", target: retired.id, detail: { kind: retired.kind, location: retired.location, fingerprint: retired.fingerprint, uses: retired.uses, via: "dashboard" } });
+      return sendJson(response, 200, { honeytoken: retired });
+    }
+
     if (request.method === "POST" && CONTROL_PATHS.has(path)) {
       const raw = await readBody(request);
       let payload: Record<string, unknown>;
@@ -415,7 +663,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       if (path === "/api/test") {
         if (!controls.testRequest) return controlOff(response, "testRequest");
         if (!allowed.testRequest) return denied("testRequest");
-        if (source.evaluate === undefined) {
+        if (view.source.evaluate === undefined) {
           sendJson(response, 404, { error: "this dashboard reads recorded incidents from another process, so there is no engine here to try a request against" });
           return;
         }
@@ -426,7 +674,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
           sendJson(response, 400, { error: (error as Error).message });
           return;
         }
-        const tried = await source.evaluate(facts);
+        const tried = await view.source.evaluate(facts);
         sendJson(response, 200, {
           request: { method: facts.method, path: facts.path, ip: facts.ip },
           detections: tried.detections,
@@ -455,16 +703,24 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
         if (!applying) {
           // Replayed over what this dashboard can already see. Reads only: no score moves, no
           // incident is recorded, and the running policy is untouched until somebody applies it.
-          const incidents = await source.listIncidents(new URLSearchParams({ limit: String(PREVIEW_INCIDENTS) }));
+          const incidents = await view.source.listIncidents(new URLSearchParams({ limit: String(PREVIEW_INCIDENTS) }));
           sendJson(response, 200, previewPolicy(incidents.map(shape), candidatePolicy(rules)));
           return;
         }
-        if (source.applyPolicy === undefined) {
+        const by = viewer !== "" ? viewer : "dashboard";
+        // With a policy history, an apply is a version (or a proposal when approval is
+        // required), recorded and logged by the controller rather than here.
+        if (options.policyChanges !== undefined) {
+          const reason = typeof payload["reason"] === "string" ? payload["reason"] : undefined;
+          const answer = await submitDraft(options.policyChanges, payload, admission.identity, reason);
+          sendJson(response, answer.status, { ...answer.body, ...(answer.status === 200 ? { applied: rules.length, by } : answer.status === 202 ? { by } : {}) });
+          return;
+        }
+        if (view.source.applyPolicy === undefined) {
           sendJson(response, 404, { error: "this dashboard reads recorded incidents from another process, so there is no engine here whose policy could be replaced" });
           return;
         }
-        const by = viewer !== "" ? viewer : "dashboard";
-        source.applyPolicy(candidatePolicy(rules), by);
+        view.source.applyPolicy(candidatePolicy(rules), by);
         options.operatorLog?.record({ actor: by, action: "policy.apply", target: "dashboard", detail: { rules: rules.length, after: rules } });
         sendJson(response, 200, { applied: rules.length, by });
         return;
@@ -496,7 +752,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     }
     if (path === "/api/events") {
       if (!sections.incidents && !sections.overview) return sectionOff(response, "incidents");
-      return openStream(request, response);
+      return openStream(request, response, admission.identity.tenants, view.source.description);
     }
 
     // Reads. A source that cannot answer (a remote management API that is down) is a 502
@@ -505,17 +761,18 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       if (path === "/api/counts") {
         // Gated with the incidents listing: a count of incidents is a fact about incidents.
         if (!sections.incidents && !sections.overview && !sections.statistics) return sectionOff(response, "incidents");
-        return sendJson(response, 200, counts.snapshot());
+        if (admission.identity.tenants === undefined) return sendJson(response, 200, counts.snapshot());
+        return sendJson(response, 200, mergeCounts(admission.identity.tenants.map((tenant) => tenantCounts.get(tenant)?.snapshot() ?? { total: 0, oldest: undefined, series: [] })));
       }
 
       if (path === "/api/notices") {
         // On the Overview screen, so it follows that section.
         if (!sections.overview) return sectionOff(response, "overview");
-        if (source.notices === undefined) {
+        if (view.source.notices === undefined) {
           sendJson(response, 404, { error: "this dashboard reads recorded incidents from another process, so there is no engine here whose notices it could show" });
           return;
         }
-        return sendJson(response, 200, { notices: source.notices() });
+        return sendJson(response, 200, { notices: view.source.notices() });
       }
 
       if (path === "/api/incidents") {
@@ -523,18 +780,18 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
         const query = new URLSearchParams(url.searchParams);
         const limit = Number(query.get("limit") ?? 100);
         query.set("limit", String(Number.isFinite(limit) && limit > 0 ? Math.min(limit, MAX_LIST_LIMIT) : 100));
-        return sendJson(response, 200, { incidents: (await source.listIncidents(query)).map(shape) });
+        return sendJson(response, 200, { incidents: (await view.source.listIncidents(query)).map(shape) });
       }
       const incidentMatch = /^\/api\/incidents\/([^/]+)$/.exec(path);
       if (incidentMatch) {
         if (!sections.incidents) return sectionOff(response, "incidents");
         const id = decodeSegment(incidentMatch[1]!);
-        const incident = id === undefined ? undefined : await source.getIncident(id);
+        const incident = id === undefined ? undefined : await view.source.getIncident(id);
         return incident === undefined ? sendJson(response, 404, { error: "no such incident" }) : sendJson(response, 200, { incident: shape(incident) });
       }
       if (path === "/api/stats") {
         if (!sections.overview && !sections.statistics) return sectionOff(response, "statistics");
-        const stats = await source.stats();
+        const stats = await view.source.stats();
         return sendJson(response, 200, redaction.maskIp ? { ...stats, topOffenders: stats.topOffenders.map((entry) => ({ ...entry, ip: maskIp(entry.ip) })) } : stats);
       }
       const sessionMatch = /^\/api\/sessions(?:\/([^/]+))?$/.exec(path);
@@ -542,7 +799,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
         if (!sections.sessions) return sectionOff(response, "sessions");
         const ip = sessionMatch[1] === undefined ? undefined : decodeSegment(sessionMatch[1]);
         if (sessionMatch[1] !== undefined && ip === undefined) return sendJson(response, 404, { error: "no session for that address" });
-        const sessions = await source.sessions(ip);
+        const sessions = await view.source.sessions(ip);
         const shaped = sessions.map((session) => ({ ...session, ip: redaction.maskIp ? maskIp(session.ip) : session.ip }));
         if (ip !== undefined) return shaped.length === 0 ? sendJson(response, 404, { error: "no session for that address" }) : sendJson(response, 200, { session: shaped[0] });
         return sendJson(response, 200, { sessions: shaped });
@@ -551,7 +808,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       if (actorMatch) {
         if (!sections.actors) return sectionOff(response, "actors");
         const fingerprint = actorMatch[1] === undefined ? undefined : decodeSegment(actorMatch[1]);
-        const actors = await source.actors(fingerprint);
+        const actors = await view.source.actors(fingerprint);
         const shaped = actors.map((actor) => ({ ...actor, ips: redaction.maskIp ? actor.ips.map(maskIp) : actor.ips }));
         if (fingerprint !== undefined) return shaped.length === 0 ? sendJson(response, 404, { error: "no actor with that fingerprint" }) : sendJson(response, 200, { actor: shaped[0] });
         return sendJson(response, 200, { actors: shaped });
@@ -559,22 +816,32 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       if (path === "/api/ioc") {
         if (!sections.intel) return sectionOff(response, "intel");
         const minScore = Number(url.searchParams.get("min_score") ?? 0) || 0;
-        const indicators = await source.ioc(minScore);
+        const indicators = await view.source.ioc(minScore);
         return sendJson(response, 200, { indicators: redaction.maskIp ? indicators.map((entry) => ({ ...entry, ip: maskIp(entry.ip) })) : indicators });
       }
+      if (path === "/api/honeytokens") {
+        if (source.honeytokens === undefined) {
+          sendJson(response, 404, { error: "the source behind this dashboard has no honeytoken registry: turn on [honeytokens], or give the management key the honeytokens:read scope" });
+          return;
+        }
+        if (!sections.honeytokens) return sectionOff(response, "honeytokens");
+        // Planted tokens carry no tenant: where they were planted is the whole installation's.
+        if (bound) return sendJson(response, 403, { error: "the honeytoken registry is shared by every tenant of this installation, so it is not offered to viewers bound to tenants" });
+        return sendJson(response, 200, { honeytokens: (await source.honeytokens()) ?? [] });
+      }
       if (path === "/api/fleet") {
-        if (fleetOf === undefined) {
+        if (view.fleet === undefined) {
           sendJson(response, 404, { error: "this dashboard reads one process directly, so there is no fleet of sensors behind it to describe" });
           return;
         }
         if (!sections.fleet) return sectionOff(response, "fleet");
         // Not masked with `maskIp`: that hides attackers' addresses, and nothing in a sensor
         // summary is an attacker's — the listeners are this deployment's own bind addresses.
-        return sendJson(response, 200, { fleet: await fleetOf() });
+        return sendJson(response, 200, { fleet: await view.fleet() });
       }
       if (path === "/api/metrics") {
         if (!sections.intel) return sectionOff(response, "intel");
-        return send(response, 200, "text/plain; version=0.0.4; charset=utf-8", await source.metrics());
+        return send(response, 200, "text/plain; version=0.0.4; charset=utf-8", await view.source.metrics());
       }
     } catch (err) {
       onError(err);
@@ -585,6 +852,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   }
 
   return {
+    rotateCredentials: (credentials) => gate.rotate?.(credentials) ?? false,
     serve(request, response) {
       route(request, response).catch((err: unknown) => {
         onError(err);
@@ -600,6 +868,8 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       streams.clear();
       releaseIfIdle();
       gate.close();
+      for (const view of tenantSources.values()) await view.source.close?.().catch(onError);
+      tenantSources.clear();
       await source.close?.();
     },
   };
@@ -666,6 +936,7 @@ export async function startDashboard(source: DashboardSourceLike, options: Dashb
     get clients() {
       return dashboard.clients;
     },
+    rotateCredentials: (credentials) => dashboard.rotateCredentials(credentials),
     async close() {
       if (closed) return;
       closed = true;
@@ -692,6 +963,24 @@ function send(response: ServerResponse, status: number, contentType: string, bod
 
 function sendText(response: ServerResponse, status: number, body: string): void {
   send(response, status, "text/plain; charset=utf-8", body);
+}
+
+/** A draft from the editor, through the policy change controller: a version, or a proposal. */
+async function submitDraft(changes: NonNullable<DashboardOptions["policyChanges"]>, payload: Record<string, unknown>, identity: Parameters<typeof dashboardActor>[0], reason: string | undefined): Promise<{ status: number; body: Record<string, unknown> }> {
+  let spec: ReturnType<typeof draftSpec>;
+  try {
+    spec = draftSpec({ rules: payload["rules"] });
+  } catch (error) {
+    return { status: 400, body: { error: (error as Error).message } };
+  }
+  try {
+    const result = await changes.submit(spec, dashboardActor(identity), { source: "dashboard", ...(reason !== undefined ? { reason } : {}) });
+    return "applied" in result ? { status: 200, body: { version: summarizeVersion(result.applied), ...(result.unchanged ? { unchanged: true } : {}) } } : { status: 202, body: { proposal: result.proposed } };
+  } catch (error) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number") return { status, body: { error: (error as Error).message } };
+    throw error;
+  }
 }
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
@@ -901,13 +1190,30 @@ function createAuthThrottle(options: DashboardOptions["authThrottle"], clock: Cl
  * the dashboard already holds, so it is on unless withheld; a control reaches back into the
  * engine, so it is off unless granted. Silence has to mean no for one and yes for the other.
  */
-function resolveControls(controls: DashboardControls | undefined, auth: NonNullable<DashboardOptions["auth"]>): Required<DashboardControls> {
+function resolveControls(controls: DashboardControls | undefined, auth: NonNullable<DashboardOptions["auth"]>, hasTriage = false): Required<DashboardControls> {
   const on = (value: boolean | undefined): boolean => value === true;
   const resolved: Required<DashboardControls> = {
     testRequest: on(controls?.testRequest),
     previewPolicy: on(controls?.previewPolicy),
     editPolicy: on(controls?.editPolicy),
+    triage: on(controls?.triage),
+    suppress: on(controls?.suppress),
+    retireHoneytokens: on(controls?.retireHoneytokens),
   };
+  // A granted control with nothing behind it would look configured and answer 404 forever.
+  if ((resolved.triage || resolved.suppress) && !hasTriage) {
+    throw new DashboardConfigError("`controls.triage` and `controls.suppress` need `triage`: pass a TriageService (or turn on [triage]) so there is somewhere to keep what the page writes.");
+  }
+  // Same reasoning as editPolicy below: deciding what stops alerting is not a power for
+  // whoever can reach an unauthenticated page.
+  if (resolved.suppress && auth === false) {
+    throw new DashboardConfigError("`controls.suppress` needs authentication: a suppression stops matching incidents alerting, so it cannot be granted to whoever can reach an unauthenticated page.");
+  }
+  if (resolved.retireHoneytokens && auth === false) {
+    throw new DashboardConfigError(
+      "`controls.retireHoneytokens` needs authentication: it stops the honeypot watching a planted token, so it cannot be granted to whoever can reach an unauthenticated page. Configure `auth`, or retire tokens with `hackerpot tokens retire`.",
+    );
+  }
   // Reading captured data behind no authentication is a decision a deployment can make on
   // loopback. Deciding what the honeypot does to every later request is a larger power, and
   // "anything that can open this page" is the wrong set of people to hand it to.
@@ -928,6 +1234,7 @@ function resolveSections(sections: DashboardSections | undefined): Required<Dash
   const on = (value: boolean | undefined): boolean => value !== false;
   return {
     fleet: on(sections?.fleet),
+    honeytokens: on(sections?.honeytokens),
     overview: on(sections?.overview),
     incidents: on(sections?.incidents),
     statistics: on(sections?.statistics),

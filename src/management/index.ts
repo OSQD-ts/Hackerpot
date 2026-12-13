@@ -1,7 +1,7 @@
 export { ManagementServer } from "./server.js";
 export type { ManagementRefusal, ManagementServerOptions } from "./server.js";
 export { DEFAULT_ROUTE_SCOPES, KeyRing, MANAGEMENT_SCOPES, RouteScopes, hasScope } from "./keys.js";
-export type { AuthenticatedKey, KeyCheck, ManagementKey, ManagementScope, RouteAccess, RouteScope } from "./keys.js";
+export type { AuthenticatedKey, KeyCheck, ManagementKey, ManagementScope, RouteAccess, RouteScope, RouteTenancy } from "./keys.js";
 export { IncidentBroker } from "./broker.js";
 export { MetricsListener } from "./metrics-listener.js";
 export type { MetricsListenerOptions } from "./metrics-listener.js";

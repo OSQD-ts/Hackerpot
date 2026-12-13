@@ -477,6 +477,8 @@ tr.grp:hover .grp-only, .grp-only:focus-visible { opacity: 1; }
 #policy-rules:focus { border-color: var(--link); }
 .policy-actions { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; }
 #policy-apply { border-color: color-mix(in srgb, var(--s1) 45%, var(--border)); color: var(--text); }
+.policy-diff { margin: 6px 0 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 6px; }
+#policy-reason { min-width: 0; flex: 1 1 180px; max-width: 320px; }
 #policy-result:not(:empty) { margin: 12px 0 14px; display: grid; gap: 12px; }
 #policy-result p { margin: 0; }
 .policy-summary { display: flex; gap: 22px; flex-wrap: wrap; }
@@ -596,6 +598,7 @@ table.feed td:nth-child(3) { min-width: 240px; }
 .req-sub .actor { color: var(--violet-text); font-weight: 600; }
 .req-sub .sensor { color: var(--text-2); font-weight: 600; }
 .fleet-table .fleet-name { text-align: left; font-weight: 600; }
+.honeytoken-table th[scope="row"] { text-align: left; font-weight: 600; }
 .drift-list { margin: 0 0 12px; padding-left: 18px; color: var(--warn-text); }
 #tester textarea { display: block; width: 100%; margin-top: 8px; resize: vertical; min-height: 84px; font: 12px/1.5 var(--mono); color: var(--text);
   background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--oq-radius-md); padding: 8px 10px; }
@@ -690,6 +693,23 @@ code.fp { color: var(--violet-text); background: var(--violet-tint); border: 1px
 :root[data-density="compact"] .card, :host([data-density="compact"]) .card { padding: 10px 12px; }
 :root[data-density="compact"] .hp-main, :host([data-density="compact"]) .hp-main { padding: 14px; }
 
+/* --- triage ------------------------------------------------------------- */
+.triage-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tri-chip { margin-right: 4px; }
+.tri-chip.tri-new { font-weight: 600; }
+.tri-chip.tri-false_positive, .tri-chip.tri-resolved { opacity: .8; }
+.tri-supp { font-style: italic; }
+.triage-panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--oq-radius-lg); padding: 12px 14px; margin-bottom: 10px; }
+.triage-panel h4 { margin: 0 0 8px; }
+.tri-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.tri-thread { list-style: none; margin: 8px 0; padding: 0; }
+.tri-thread li { border-top: 1px solid var(--border); padding: 6px 0; }
+.tri-thread .tri-meta { font-size: 12px; color: var(--ink-3, inherit); }
+.tri-thread p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tri-form { display: grid; gap: 6px; max-width: 640px; }
+.tri-form label { display: grid; gap: 2px; font-size: 13px; }
+.sup-list td { overflow-wrap: anywhere; }
+
 ${SLOT_RULES}
 `;
 
@@ -726,6 +746,8 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
     <button class="oq-tab" type="button" role="tab" id="tab-actors" aria-controls="pane-actors" aria-selected="false" tabindex="-1">Actors<span class="tab-badge oq-badge oq-neutral" id="tc-actors">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-intel" aria-controls="pane-intel" aria-selected="false" tabindex="-1">Threat intel<span class="tab-badge oq-badge oq-neutral" id="tc-ioc">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-fleet" aria-controls="pane-fleet" aria-selected="false" tabindex="-1">Fleet<span class="tab-badge oq-badge oq-neutral" id="tc-fleet">0</span></button>
+    <button class="oq-tab" type="button" role="tab" id="tab-suppressions" aria-controls="pane-suppressions" aria-selected="false" tabindex="-1">Suppressions<span class="tab-badge oq-badge oq-neutral" id="tc-suppressions">0</span></button>
+    <button class="oq-tab" type="button" role="tab" id="tab-honeytokens" aria-controls="pane-honeytokens" aria-selected="false" tabindex="-1">Honeytokens<span class="tab-badge oq-badge oq-neutral" id="tc-honeytokens">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-policy" aria-controls="pane-policy" aria-selected="false" tabindex="-1">Policy</button>
     <button class="oq-tab" type="button" role="tab" id="tab-reference" aria-controls="pane-reference" aria-selected="false" tabindex="-1">Reference</button>
   </div>
@@ -849,6 +871,25 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
         </select>
         <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="feed-roll" type="button" aria-pressed="false" hidden>Roll up all</button>
       </div>
+      <div class="triage-filters" id="f-triage" role="group" aria-label="Triage" hidden>
+        <label for="f-status">Status</label>
+        <select class="oq-select oq-sm" id="f-status">
+          <option value="">Any status</option>
+          <option value="open">Open (new or acknowledged)</option>
+          <option value="new">New</option>
+          <option value="acknowledged">Acknowledged</option>
+          <option value="false_positive">False positive</option>
+          <option value="resolved">Resolved</option>
+        </select>
+        <label for="f-owner">Owner</label>
+        <select class="oq-select oq-sm" id="f-owner">
+          <option value="">Anyone</option>
+          <option value="me">Mine</option>
+          <option value="none">Unassigned</option>
+        </select>
+        <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="f-suppressed" type="button" aria-pressed="false" title="Suppressed incidents are recorded and scored but do not alert. They are hidden unless this is on.">Show suppressed</button>
+        <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="f-ack-page" type="button" hidden>Acknowledge this page</button>
+      </div>
       <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="f-export" type="button" title="Download every incident matching this filter as JSON Lines, which hackerpot replay reads">Export</button>
       <div class="pager pager-inline" id="feed-pager-top" hidden></div>
     </div>
@@ -946,6 +987,12 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
       <div class="datatable" id="st-cooc-table" hidden></div>
     </div>
 
+    <div class="panel wide oq-card" id="st-noisy-panel" hidden>
+      <h3>Noisy detectors<span class="hint">from triage</span></h3>
+      <p class="sub">Per detector, how many of the loaded incidents analysts have triaged, how many they closed as false positives, and how many a suppression silenced. A high false-positive rate is a detector to tune before it is a detector to suppress.</p>
+      <div id="st-noisy"></div>
+    </div>
+
     <h2 class="sec-title">Severity <span>how dangerous the traffic was, and how the honeypot answered</span></h2>
     <div class="grid2">
       <div class="panel oq-card"><h3>Per-incident score distribution<button type="button" class="tabletoggle" data-table="st-hist-table">table view</button></h3>
@@ -1027,6 +1074,14 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
     </section>
   </section>
 
+  <section role="tabpanel" id="pane-honeytokens" aria-labelledby="tab-honeytokens" hidden>
+    <section class="feed-panel list-panel oq-card" aria-labelledby="honeytokens-title">
+      <h2 class="feed-head"><span id="honeytokens-title">Honeytokens</span><span class="hint" id="honeytokens-count"></span></h2>
+      <p class="panel-note">Bait planted in your own systems: credentials, keys, links and documents nobody has a reason to use. Each is listed by a <b>fingerprint</b>, never by its material, with where it was planted and whether it has been used. Any use is proof. Plant new tokens with <b>hackerpot tokens new</b>.</p>
+      <div id="honeytokens-list" class="list-body"><div class="empty">Loading honeytokens.</div></div>
+    </section>
+  </section>
+
   <section role="tabpanel" id="pane-reference" aria-labelledby="tab-reference" hidden>
     <div class="ref-layout">
       <section class="feed-panel ref-index-panel oq-card" aria-labelledby="reference-title">
@@ -1039,6 +1094,29 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
     </div>
   </section>
 
+  <section role="tabpanel" id="pane-suppressions" aria-labelledby="tab-suppressions" hidden>
+    <section class="feed-panel list-panel oq-card" aria-labelledby="sup-title">
+      <h2 class="feed-head"><span id="sup-title">Suppressions</span><span class="hint" id="sup-count"></span></h2>
+      <p class="sub">A suppression stops matching new incidents alerting. They are still detected, scored, answered, recorded and counted, and the proof guard is untouched; they are only kept out of the alert sinks and hidden from the default Incidents view. Every suppression expires.</p>
+      <div id="sup-list"><div class="empty">Loading suppressions.</div></div>
+    </section>
+    <section class="panel oq-card gap-top" id="sup-create" aria-labelledby="sup-create-title" hidden>
+      <h3 id="sup-create-title">Suppress a pattern</h3>
+      <div class="tri-form" id="sup-form">
+        <label>Detector <input class="oq-input oq-sm" id="sup-detector" type="text" spellcheck="false" autocomplete="off" required></label>
+        <label>Path pattern, optional (<code>*</code> matches anything) <input class="oq-input oq-sm" id="sup-path" type="text" spellcheck="false" autocomplete="off" placeholder="/wp-login.php*"></label>
+        <label>Address or CIDR, optional <input class="oq-input oq-sm" id="sup-address" type="text" spellcheck="false" autocomplete="off" placeholder="203.0.113.0/24"></label>
+        <label>Actor fingerprint, optional <input class="oq-input oq-sm" id="sup-fingerprint" type="text" spellcheck="false" autocomplete="off"></label>
+        <label>Reason <input class="oq-input oq-sm" id="sup-reason" type="text" autocomplete="off" required placeholder="Our uptime checker probes /health every minute"></label>
+        <label>Expires after
+          <select class="oq-select oq-sm" id="sup-days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="90">90 days</option></select>
+        </label>
+        <div><button id="sup-submit" type="button" class="primary oq-btn oq-sm">Create suppression</button></div>
+        <div id="sup-result" aria-live="polite"></div>
+      </div>
+    </section>
+  </section>
+
   <section role="tabpanel" id="pane-policy" aria-labelledby="tab-policy" hidden>
     <div class="policy-layout">
       <section class="feed-panel oq-card" aria-labelledby="policy-title">
@@ -1048,6 +1126,7 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
           <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="policy-export" type="button" title="Download these rules as JSON">Export</button>
           <div class="spacer"></div>
           <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="policy-preview" type="button">Preview</button>
+          <input class="oq-input oq-sm" id="policy-reason" type="text" maxlength="500" autocomplete="off" placeholder="Why, recorded with the change" aria-label="Reason for this change" hidden>
           <button id="policy-apply" type="button" class="primary oq-btn oq-sm" hidden>Apply</button>
         </div>
         <p class="panel-note">Rules are read in order; the first whose match fits decides. Anything they do not match falls through to the shipped ladder. <strong>Preview replays them</strong> against the incidents this dashboard holds — nothing is recorded and the running policy is untouched until you apply.</p>
@@ -1057,6 +1136,19 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
         </div>
       </section>
       <div class="policy-side">
+        <section class="panel oq-card" id="policy-proposals-panel" aria-labelledby="policy-proposals-title">
+          <h3 id="policy-proposals-title">Proposals <span class="hint" id="policy-proposal-count"></span></h3>
+          <div id="policy-proposals" aria-live="polite"><p class="sub">Loading proposals.</p></div>
+          <div class="note aside">With four-eyes approval on, an Apply waits here until somebody other than the person
+               who proposed it approves it. A proposal can run in shadow first: what it would have served is recorded
+               beside what was served, and nothing it decides reaches a visitor.</div>
+        </section>
+        <section class="panel oq-card" id="policy-history-panel" aria-labelledby="policy-history-title">
+          <h3 id="policy-history-title">History <span class="hint" id="policy-history-count"></span></h3>
+          <div id="policy-history"><p class="sub">Loading the history.</p></div>
+          <div class="note aside">Every policy that ran, from this page, the management API or the configuration file,
+               with who and why. A rollback is a new version; nothing here is rewritten.</div>
+        </section>
         <section class="panel oq-card" id="policy-changes-panel" aria-labelledby="policy-changes-title">
           <h3 id="policy-changes-title">Changes <span class="hint" id="policy-change-count"></span></h3>
           <div id="policy-changes"></div>

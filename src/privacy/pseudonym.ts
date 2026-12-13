@@ -69,6 +69,15 @@ export function base32(bytes: Uint8Array): string {
   return out;
 }
 
+/** A pseudonym anywhere in text: `ph:`, an optional clear network and `~`, then 16 base32 characters. */
+export const PSEUDONYM_TOKENS = /ph:(?:[0-9a-fA-F.:]{2,45}\/\d{1,3}~)?[A-Z2-7]{16}(?![A-Z2-7])/g;
+
+/** Text with every token found in `mapping` replaced by its new token; the same string when none was. */
+export function remapPseudonymText(text: string, mapping: ReadonlyMap<string, string>): string {
+  if (mapping.size === 0 || !text.includes(PSEUDONYM_PREFIX)) return text;
+  return text.replace(PSEUDONYM_TOKENS, (token) => mapping.get(token) ?? token);
+}
+
 /** True when `value` is already a pseudonym rather than an address. */
 export function isPseudonym(value: string): boolean {
   return value.startsWith(PSEUDONYM_PREFIX);
@@ -152,6 +161,36 @@ export function networkOf(address: string, bitsV4: number, bitsV6: number): stri
   return `${compressIpv6(masked)}/${bitsV6}`;
 }
 
+/**
+ * Every address inside a network written `addr/bits` (the clear prefix of a token), or undefined
+ * when it is not a network or holds more than `max` addresses. For `hackerpot privacy rekey`,
+ * which can only translate a token whose address it can name: a kept /24 leaves 256 candidates.
+ */
+export function networkHosts(network: string, max: number): string[] | undefined {
+  const slash = network.lastIndexOf("/");
+  if (slash === -1) return undefined;
+  const address = network.slice(0, slash);
+  const bits = Number(network.slice(slash + 1));
+  if (!Number.isInteger(bits)) return undefined;
+  if (net.isIPv4(address)) {
+    if (bits < 0 || bits > 32 || 2 ** (32 - bits) > max) return undefined;
+    const octets = address.split(".").map(Number);
+    const base = ((octets[0]! << 24) | (octets[1]! << 16) | (octets[2]! << 8) | octets[3]!) >>> 0;
+    const out: string[] = [];
+    for (let i = 0; i < 2 ** (32 - bits); i += 1) {
+      const value = (base + i) >>> 0;
+      out.push(`${value >>> 24}.${(value >>> 16) & 255}.${(value >>> 8) & 255}.${value & 255}`);
+    }
+    return out;
+  }
+  const groups = ipv6Groups(address);
+  // Only networks whose free bits sit inside the last group: anything wider is past any sane `max`.
+  if (!groups || bits < 112 || bits > 128 || 2 ** (128 - bits) > max) return undefined;
+  const out: string[] = [];
+  for (let i = 0; i < 2 ** (128 - bits); i += 1) out.push(compressIpv6([...groups.slice(0, 7), (groups[7]! + i) & 0xffff]));
+  return out;
+}
+
 export interface PseudonymizerOptions {
   /** The secret. At least 16 characters; every replica writing to shared data must use the same one. */
   key: string;
@@ -159,7 +198,15 @@ export interface PseudonymizerOptions {
   keepPrefixV4?: number;
   /** Leading IPv6 bits kept in clear in front of the token. 0 keeps none. Default 0. */
   keepPrefixV6?: number;
+  /**
+   * Keys used before `key`, newest first. Nothing is written under them; `previousPseudonyms()`
+   * gives the tokens they made, so lookups can still find history written before a rotation.
+   */
+  previousKeys?: readonly string[];
 }
+
+/** Most previous keys honoured. Each one is an extra lookup per score read during a rotation. */
+export const MAX_PREVIOUS_PSEUDONYM_KEYS = 4;
 
 /** Turns addresses into stable keyed tokens. See the module comment. */
 export class Pseudonymizer {
@@ -169,6 +216,8 @@ export class Pseudonymizer {
   private readonly keepV4: number;
   private readonly keepV6: number;
   private readonly cache = new Map<string, string>();
+  /** One pseudonymiser per previous key, with the same prefixes, so their tokens match what they wrote. */
+  readonly previous: readonly Pseudonymizer[];
 
   constructor(options: PseudonymizerOptions) {
     if (typeof options.key !== "string" || options.key.length < MIN_PSEUDONYM_KEY_LENGTH) {
@@ -184,6 +233,24 @@ export class Pseudonymizer {
     this.keyId = base32(createHmac("sha256", this.key).update("key-id").digest().subarray(0, 5));
     this.keepV4 = keepV4;
     this.keepV6 = keepV6;
+    const previousKeys = options.previousKeys ?? [];
+    if (previousKeys.length > MAX_PREVIOUS_PSEUDONYM_KEYS) throw new Error(`at most ${MAX_PREVIOUS_PSEUDONYM_KEYS} previous pseudonymisation keys are honoured, got ${previousKeys.length}`);
+    if (previousKeys.includes(options.key)) throw new Error("a previous pseudonymisation key must not be the current key");
+    this.previous = previousKeys.map((key) => new Pseudonymizer({ key, keepPrefixV4: keepV4, keepPrefixV6: keepV6 }));
+  }
+
+  /**
+   * The tokens the previous keys gave this address, newest key first. Empty without previous
+   * keys, and for a value that already is a token (a token cannot be translated between keys).
+   */
+  previousPseudonyms(address: string): string[] {
+    if (this.previous.length === 0 || isPseudonym(address)) return [];
+    return this.previous.map((older) => older.pseudonym(address));
+  }
+
+  /** The current token followed by every previous one: every name this address may be stored under. */
+  allPseudonyms(address: string): string[] {
+    return [this.pseudonym(address), ...this.previousPseudonyms(address)];
   }
 
   /** The token for one address. A value that already is a token is returned unchanged. */

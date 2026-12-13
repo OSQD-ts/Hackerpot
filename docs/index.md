@@ -17,6 +17,7 @@
 | [Your first integration](start/first-integration.md) | Ten lines of middleware in front of an application, and what each one does. |
 | [Running it standalone](start/standalone.md) | The service from a TOML file, `hackerpot serve`, and Docker. |
 | [Upgrading](start/upgrading.md) | What changed recently, including renamed commands and scripts. |
+| [Stability and support](start/stability.md) | What semver covers, deprecation, experimental surfaces, and long-term support. |
 
 ## The ideas the library is built on
 
@@ -74,15 +75,22 @@ Read these once and everything else follows from them.
 | [Management API](operations/management-api.md) | REST and the live WebSocket feed over captured incidents. |
 | [Webhooks](operations/webhooks.md) | Signed pushes, retries, dedupe, throttles and redaction. |
 | [Alert sinks](operations/alert-sinks.md) | Slack, Discord, and syslog or CEF for a SIEM. |
+| [Paging and ticketing](operations/paging.md) | PagerDuty, Opsgenie, ServiceNow and Jira: one alert per attack. |
 | [Metrics](operations/metrics.md) | The Prometheus exposition, and the two series worth alerting on. |
+| [Alerts](operations/alerts.md) | Ready-made Prometheus rules and Grafana dashboards, with runbooks. |
+| [Performance](operations/performance.md) | Measured throughput and latency, how to reproduce them, and sizing. |
 | [The traffic audit](operations/audit.md) | Noticing when traffic changes shape, and probe campaigns. |
 | [Stores](operations/stores.md) | Memory, file with rotation, Redis, Elasticsearch, composites, and querying. |
 | [Privacy and data governance](operations/privacy.md) | Pseudonymised addresses, retention by age, access and erasure requests, an encrypted hit log. |
+| [Secrets and key rotation](operations/secrets.md) | Secrets from files, Vault, AWS, Google and Azure, and a rotation runbook for each. |
 | [Threat intel](operations/threat-intel.md) | Consuming peer IOC feeds without becoming an amplifier. |
 | [Intel export](operations/intel-export.md) | STIX 2.1, a read-only TAXII 2.1 server, and MISP events and feeds. |
 | [Firewall enforcement](operations/firewall.md) | Pushing blocks to iptables, nftables or a WAF, safely. |
 | [Runtime changes](operations/runtime-changes.md) | SIGHUP reload, `reconfigure()`, and what needs a restart. |
 | [Running many sensors](operations/fleet.md) | Sensor identity, `GET /sensor`, the config hash, and one dashboard over a fleet. |
+| [FIPS mode](operations/fips.md) | Approved cryptography only, every use of it audited, and a refusal without a FIPS provider. |
+| [Compliance evidence](operations/compliance.md) | An evidence pack for auditors, with a SOC 2 and ISO 27001 control mapping. |
+| [Incident triage](operations/triage.md) | Status, owner and comments on incidents, and expiring suppressions for known traffic. |
 
 ## Integrating it
 
@@ -104,6 +112,7 @@ Read these once and everything else follows from them.
 | [The traffic corpus](testing/corpus.md) | Labelled human and hostile traffic, run against your configuration. |
 | [Replaying your own logs](testing/replay.md) | What the detectors would have made of yesterday. |
 | [Try it locally](testing/try-it.md) | The demo, the simulator and the dashboard on your own machine. |
+| [Integration tests](testing/integration.md) | The stores, sinks, sign-in and Helm chart against real Redis, Elasticsearch, Kafka, Keycloak, a collector and a cluster. |
 
 ## Reference
 
