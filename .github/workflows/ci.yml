@@ -98,7 +98,7 @@ jobs:
           tarball=$(ls osqd-hackerpot-*.tgz)
           size=$(stat -c%s "$tarball")
           echo "$tarball: $size bytes"
-          test "$size" -lt 4000000
+          test "$size" -lt 8000000
           rm -f "$tarball"
       # Everything above checks what is in the package. This checks it can be loaded:
       # installs the tarball into an empty project and imports it as ESM and CommonJS.

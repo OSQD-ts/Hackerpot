@@ -296,10 +296,11 @@ describe("the management API with tokens and budgets", () => {
     const third = await get(port, "/stats", "reports-secret-0001");
     expect(third.status).toBe(429);
     expect(Number(third.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
-    expect(server!.refusals.throttled).toBe(1);
+    expect(server!.refusals.rate_limited).toBe(1);
+    expect(server!.refusals.throttled).toBe(0);
     expect(recorded.some((a) => a.action === "auth.throttled" && a.actor === "reports")).toBe(true);
     const metrics = await (await get(port, "/metrics", token(claims({ groups: ["ops"], scope: "hp.admin" })))).text();
-    expect(metrics).toContain('hackerpot_management_refused_total{reason="throttled"} 1');
+    expect(metrics).toContain('hackerpot_management_refused_total{reason="rate_limited"} 1');
   });
 
   it("throttles a token subject at the default, and a tenant across its subjects", async () => {

@@ -6325,7 +6325,7 @@ class ManagementRateLimiter {
 ### ManagementRefusal
 
 ```ts
-type ManagementRefusal = "unauthenticated" | "expired" | "forbidden" | "throttled";
+type ManagementRefusal = "unauthenticated" | "expired" | "forbidden" | "throttled" | "rate_limited";
 ```
 
 ### ManagementScope
@@ -12839,7 +12839,9 @@ function exportSigma(options?: SigmaExportOptions): {
 ### extractApiKey
 
 ```ts
-function extractApiKey(req: IncomingMessage): string | undefined;
+function extractApiKey(req: IncomingMessage, options?: {
+    basic?: boolean;
+}): string | undefined;
 ```
 
 ### fakeDataAction

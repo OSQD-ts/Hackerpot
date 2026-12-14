@@ -185,11 +185,10 @@ misconfigured client; it is something trying keys. Find the peer in the operator
 from where it came. Keys are compared as SHA-256 digests in constant time, so the throttle is what
 stands between a guesser and the key space; a long random key makes it irrelevant.
 
-The same reason counts requests refused because an identity spent its
-[request budget](management-api.md#request-budgets) (`auth.throttled` in the operator log, naming
-the key or `jwt:<subject>` rather than a peer). That is a client using a working credential too
-fast: a job in a loop, or a leaked key being drained. Find what holds the credential; raise its
-`rate_limit` if the load is legitimate, revoke it if it is not.
+A working credential that spent its [request budget](management-api.md#request-budgets) does not
+fire this alert: it is counted as `rate_limited` and recorded as `auth.throttled`, naming the key or
+`jwt:<subject>`. That is a client going too fast (a job in a loop, or a leaked key being drained):
+find what holds the credential, raise its `rate_limit` if the load is legitimate, revoke it if not.
 
 ### HackerpotManagementKeyExpiringSoon
 

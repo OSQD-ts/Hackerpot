@@ -110,7 +110,7 @@ groups:
           severity: critical
         annotations:
           summary: "Possible management key brute force on {{ $labels.instance }}"
-          description: "A peer passed 20 failed authentications in a minute and is being throttled, or an identity spent its request budget. The operator log tells which (auth.refused with the peer address, or auth.throttled with the identity)."
+          description: "A peer passed 20 failed authentications in a minute and is being throttled. Find it in the operator log (auth.refused with the peer address)."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotmanagementkeybruteforce"
       - alert: HackerpotManagementKeyExpiringSoon
         expr: "hackerpot_management_key_expiry_seconds > 0 and hackerpot_management_key_expiry_seconds < 7 * 86400"

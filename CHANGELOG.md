@@ -433,7 +433,8 @@ All notable changes to this project are documented here. The format follows
   and `rules sign` handle them, and `[rules] packs` loads verified packs at startup; an unsigned pack is
   refused unless `allow_unsigned` is set. Pack regexes are limited to a subset that cannot backtrack badly.
   See docs/detection/rules-as-code.md.
-- **The management API accepts an API key as the password of HTTP Basic auth.**
+- **The block push feed (`/blockpush/edl.txt`) accepts an API key as the password of HTTP Basic auth.**
+  Every other management route ignores Basic credentials.
 - **`npm run fuzz` and `npm run fuzz:smoke`:** a seeded fuzzer over the request path, the protocol emulators
   and shell, the config reader, the honeytoken matcher, the suppression glob, the dashboard query language,
   the SIEM formats, syslog framing, STIX/MISP export, policy diffs and secret references. It checks for
@@ -519,6 +520,11 @@ All notable changes to this project are documented here. The format follows
 - **`[residency]` checks the block push connectors' endpoints (`blockpush.cloudflare`, `blockpush.aws`,
   `blockpush.azure`), which receive attacking addresses.**
 - **The Kubernetes operator's Deployment and the sensor pods it renders run as uid 65532, like the image.**
+
+- **A spent request budget is counted as `hackerpot_management_refused_total{reason="rate_limited"}`,**
+  no longer under `throttled`, so `HackerpotManagementKeyBruteForce` pages only for failed
+  authentications. The operator log action stays `auth.throttled`.
+- **The release and CI tarball check allows packages up to 8 MB** (was 4 MB).
 
 ### Fixed
 

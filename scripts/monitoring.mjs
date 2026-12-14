@@ -132,7 +132,7 @@ export const RULES = [
         for: "0m",
         severity: "critical",
         summary: "Possible management key brute force on {{ $labels.instance }}",
-        description: "A peer passed 20 failed authentications in a minute and is being throttled, or an identity spent its request budget. The operator log tells which (auth.refused with the peer address, or auth.throttled with the identity).",
+        description: "A peer passed 20 failed authentications in a minute and is being throttled. Find it in the operator log (auth.refused with the peer address).",
       },
       {
         alert: "HackerpotManagementKeyExpiringSoon",

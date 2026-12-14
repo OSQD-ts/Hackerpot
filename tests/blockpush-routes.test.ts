@@ -74,6 +74,8 @@ describe("block push routes", () => {
     expect((await fetch(`${base}/incidents`, { headers: auth("firewall-key-0123456789") })).status).toBe(403);
     expect((await fetch(`${base}/blockpush/edl.txt`, { headers: auth("stats-key-0123456789") })).status).toBe(403);
     expect((await fetch(`${base}/blockpush/edl.txt`, { headers: { authorization: `Basic ${Buffer.from("x:wrong").toString("base64")}` } })).status).toBe(401);
+    // Basic auth is the feed's alone: a working key sent as a Basic password elsewhere is not read.
+    expect((await fetch(`${base}/blockpush/pending`, { headers: { authorization: `Basic ${Buffer.from("x:reader-key-0123456789").toString("base64")}` } })).status).toBe(401);
   });
 
   it("needs somebody other than the nominator to approve a hand nomination", async () => {

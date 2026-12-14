@@ -29,9 +29,10 @@ able to read it.
 
 ## Authentication
 
-Send a key as `Authorization: Bearer <key>` or `X-API-Key: <key>`, or as the password of
-`Authorization: Basic` (any username) for a client that only speaks Basic auth, such as a firewall
-polling the [block push feed](../responses/block-push.md#edl-feed). Every key is held as a
+Send a key as `Authorization: Bearer <key>` or `X-API-Key: <key>`. The
+[block push feed](../responses/block-push.md#edl-feed) alone also takes it as the password of
+`Authorization: Basic` (any username), for firewalls that speak nothing else; every other route
+ignores Basic credentials. Every key is held as a
 SHA-256 digest and the presented key is compared against all of them, in constant time, so
 neither a key's content, its length, nor which entry matched shows in how long a refusal takes.
 Repeated failed authentications from one peer are refused with `429` for a while, on both HTTP
@@ -108,7 +109,7 @@ curl -i -H "Authorization: Bearer wrong"     http://127.0.0.1:9500/metrics     #
 ```
 
 Refusals are counted on `/metrics` as `hackerpot_management_refused_total{reason=…}`, with
-`reason` one of `unauthenticated`, `expired`, `forbidden`, `throttled`; every reason is present
+`reason` one of `unauthenticated`, `expired`, `forbidden`, `throttled`, `rate_limited`; every reason is present
 from the first scrape. With the [operator log](operator-log.md) on, refusals are recorded there
 too, the first ten a minute in full and the rest as one summary entry.
 
@@ -212,8 +213,8 @@ bound to it, so one customer's staff cannot between them take the API away from 
 `?tenant=` narrows what is read, not whose budget pays. Only requests that would otherwise be
 answered spend a budget. Past it the answer is `429` with `Retry-After` in seconds and
 `{"error":"this identity's request budget is spent"}` (or `this tenant's`), counted as
-`hackerpot_management_refused_total{reason="throttled"}` (the same reason as the failure
-backoff) and recorded in the operator log as `auth.throttled`, bounded like every refusal.
+`hackerpot_management_refused_total{reason="rate_limited"}` (apart from `throttled`, the failure
+backoff, so the brute-force alert stays about guessing) and recorded in the operator log as `auth.throttled`, bounded like every refusal.
 
 At most 10,000 buckets are held, least recently used first; a bucket dropped and recreated starts
 full. A key's own `rate_limit` reloads on `SIGHUP` with the keys and takes effect at once; the

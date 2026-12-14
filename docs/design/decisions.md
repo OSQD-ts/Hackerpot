@@ -661,19 +661,18 @@ introspection or revocation lists: a token stays valid until its `exp`, which is
 `max_lifetime_seconds` are refused. An identity provider that cannot be reached and has never been
 reached means tokens are answered `503`; keys still work.
 
-## Request budgets share the `throttled` reason
+## Request budgets have their own refusal reason
 
 **The decision.** A spent per-identity or per-tenant request budget answers `429` and is counted as
-`hackerpot_management_refused_total{reason="throttled"}`, the reason the failed-authentication
-backoff already used, rather than a new reason.
+`hackerpot_management_refused_total{reason="rate_limited"}`, not under `throttled`, the reason the
+failed-authentication backoff uses.
 
-**Why.** Both are "refused for going too fast", both answer `429` with `Retry-After`, and dashboards
-and alert rules already read the one reason. A new label value would leave the existing
-refusal alerts blind to budgets.
+**Why.** Both are "refused for going too fast", but they mean different things: `throttled` is a
+peer guessing keys, `rate_limited` is a working credential used too fast. Sharing a reason made
+`HackerpotManagementKeyBruteForce`, a critical page, fire for a job in a loop.
 
-**The cost.** `HackerpotManagementKeyBruteForce` now also fires when a working credential spends its
-budget; its runbook says to tell the two apart in the operator log (`auth.refused` with a peer
-against `auth.throttled` with an identity).
+**The cost.** Dashboards that read `throttled` for budgets need the new value. The operator log
+action stays `auth.throttled` for a spent budget, naming the identity rather than a peer.
 
 ## The operator log is anchored by an outside time-stamping authority, not signed here
 

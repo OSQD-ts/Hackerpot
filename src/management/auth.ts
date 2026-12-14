@@ -2,11 +2,12 @@ import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 
 /**
- * Extract a presented API key from `Authorization: Bearer <key>`, `X-API-Key`, `Authorization:
- * Basic` (the password is the key, the user name is ignored: what a firewall polling the EDL feed
- * can send), or a `?api_key=` query param (for WebSocket clients that can't set headers).
+ * Extract a presented API key from `Authorization: Bearer <key>`, `X-API-Key`, or a `?api_key=`
+ * query param (for WebSocket clients that can't set headers). With `basic`, also `Authorization:
+ * Basic` (the password is the key, the user name is ignored): what a firewall polling the EDL feed
+ * can send, and only accepted there, so a key never travels as a reusable password elsewhere.
  */
-export function extractApiKey(req: IncomingMessage): string | undefined {
+export function extractApiKey(req: IncomingMessage, options: { basic?: boolean } = {}): string | undefined {
   const auth = req.headers["authorization"];
   if (typeof auth === "string" && auth.toLowerCase().startsWith("bearer ")) {
     return auth.slice(7).trim();
@@ -15,7 +16,7 @@ export function extractApiKey(req: IncomingMessage): string | undefined {
   if (typeof header === "string" && header.trim()) return header.trim();
   if (Array.isArray(header) && header[0]?.trim()) return header[0].trim();
   // After X-API-Key, so a client behind a proxy that adds its own Basic credentials keeps working.
-  if (typeof auth === "string" && auth.toLowerCase().startsWith("basic ")) {
+  if (options.basic === true && typeof auth === "string" && auth.toLowerCase().startsWith("basic ")) {
     const decoded = Buffer.from(auth.slice(6).trim(), "base64").toString("utf8");
     const colon = decoded.indexOf(":");
     const password = colon === -1 ? "" : decoded.slice(colon + 1);

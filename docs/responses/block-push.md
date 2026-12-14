@@ -132,7 +132,7 @@ push changes what the next poll reads.
 
 - The route has its own scope, `edl:read`, so the key a firewall holds reads this list and
   nothing else. Firewalls that accept only a username and password can send the key as the
-  password with HTTP Basic auth.
+  password with HTTP Basic auth. This route is the only one that reads Basic credentials.
 - `ETag` is a SHA-256 of the body. A poller that sends `If-None-Match` gets `304` while nothing
   has changed.
 - With `secret` set, `X-Hackerpot-Signature: sha256=<hex>` is an HMAC-SHA256 of the body, for

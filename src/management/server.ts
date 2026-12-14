@@ -158,8 +158,11 @@ export interface ManagementServerOptions extends ManagementConfig {
   blockPush?: { service: BlockPushService; edl?: EdlConnector | undefined };
 }
 
+/** The one route that takes a key as an HTTP Basic password: firewalls polling the EDL feed send nothing else. */
+const EDL_FEED_PATH = "/blockpush/edl.txt";
+
 /** Why a management request was refused, for `hackerpot_management_refused_total`. */
-export type ManagementRefusal = "unauthenticated" | "expired" | "forbidden" | "throttled";
+export type ManagementRefusal = "unauthenticated" | "expired" | "forbidden" | "throttled" | "rate_limited";
 
 /**
  * Standalone HTTP server for retrieving incidents, bound to its own configurable
@@ -183,7 +186,7 @@ export class ManagementServer {
   private readonly operatorLog: ManagementServerOptions["operatorLog"];
   private readonly authRecorder: AuthFailureRecorder | undefined;
   /** Refusals by reason. Every reason exists from the first scrape, at zero. */
-  private readonly refused: Record<ManagementRefusal, number> = { unauthenticated: 0, expired: 0, forbidden: 0, throttled: 0 };
+  private readonly refused: Record<ManagementRefusal, number> = { unauthenticated: 0, expired: 0, forbidden: 0, throttled: 0, rate_limited: 0 };
   private readonly host: string;
   private readonly port: number;
   private readonly wsEnabled: boolean;
@@ -415,7 +418,7 @@ export class ManagementServer {
       return { status: 401, error: "unauthorized" };
     }
     if (certificate === "sufficient") return this.throttle(path, peerIp, this.scopeTenants(req, path, "client-certificate", undefined, tenancy, search), undefined);
-    const presented = extractApiKey(req);
+    const presented = extractApiKey(req, { basic: path === EDL_FEED_PATH });
     let key: AuthenticatedKey;
     if (this.jwt !== undefined && presented !== undefined && looksLikeJwt(presented)) {
       // A bearer token from the identity provider. Its subject is the actor everywhere a key's
@@ -481,7 +484,7 @@ export class ManagementServer {
     if (own === undefined && this.rateLimiter.idle) return admitted;
     const decision = this.rateLimiter.take(admitted.key, own, key?.tenants);
     if (decision.ok) return admitted;
-    this.refused.throttled += 1;
+    this.refused.rate_limited += 1;
     this.authRecorder?.record({ actor: admitted.key, action: "auth.throttled", target: path, peer, detail: { limit: decision.limit, retryAfter: decision.retryAfterSeconds } });
     return { status: 429, error: decision.limit === "tenant" ? "this tenant's request budget is spent" : "this identity's request budget is spent", retryAfter: decision.retryAfterSeconds };
   }

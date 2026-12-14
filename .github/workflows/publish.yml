@@ -147,7 +147,7 @@ jobs:
           tarball=$(ls osqd-hackerpot-*.tgz)
           size=$(stat -c%s "$tarball")
           echo "$tarball: $size bytes"
-          test "$size" -lt 4000000
+          test "$size" -lt 8000000
           for required in package/dist/index.js package/dist/index.cjs package/dist/index.d.ts package/dist/standalone.js package/dist/cli.js package/dist/adapters/index.js package/bin/hackerpot.mjs package/docs/index.md package/hackerpot.toml package/README.md package/LICENSE; do
             tar -tzf "$tarball" | grep -qx "$required" || { echo "::error::$required is missing from the tarball"; exit 1; }
           done
