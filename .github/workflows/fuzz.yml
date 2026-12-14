@@ -1,0 +1,80 @@
+name: Fuzz
+
+# The long half of the fuzzer (docs/testing/fuzzing.md). `npm test` replays every saved input and
+# runs a short fixed-seed smoke; this runs every target for minutes, nightly, with a seed that
+# changes each night, so the search keeps covering new ground while any one night stays
+# reproducible from its seed.
+#
+# Everything runs inside the runner against the honeypot's own parsers and emulators, over
+# in-memory sockets. Nothing is sent anywhere.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "180"
+      seed:
+        description: Seed (empty for tonight's date)
+        default: ""
+      targets:
+        description: Targets, space-separated (empty for all)
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    # 16 targets at the default 180 s is 48 minutes; the cap leaves room for install and
+    # minimisation, and ends a run that hangs in a way the watchdog did not catch.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Fuzz every target
+        id: fuzz
+        env:
+          SECONDS_PER_TARGET: ${{ inputs.seconds || '180' }}
+          SEED: ${{ inputs.seed }}
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          seed="${SEED:-$(date -u +%Y%m%d)}"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          # Two workers on a two-core runner; each has its heap capped.
+          npx tsx scripts/fuzz.ts $TARGETS --seconds "$SECONDS_PER_TARGET" --seed "$seed" --jobs 2 --memory 1536 --report fuzz-report.json
+
+      # A failure saves its (minimised) input under tests/fuzz/corpus/<target>/. Committing that
+      # file with the fix is what turns tonight's finding into a test `npm test` replays forever.
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus-${{ steps.fuzz.outputs.seed || github.run_id }}
+          path: |
+            tests/fuzz/corpus/
+            fuzz-report.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload the run's report
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-report-${{ steps.fuzz.outputs.seed }}
+          path: fuzz-report.json
+          retention-days: 7

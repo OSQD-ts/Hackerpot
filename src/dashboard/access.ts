@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { IpAllowlist } from "../allowlist.js";
 import type { Clock } from "../internal/clock.js";
@@ -7,6 +7,8 @@ import { OidcClient, OidcError, constantTimeEqual, resolveOidc, type PendingLogi
 import { claimAt, claimValues, isRole, mapRole, mapTenants, MAX_GROUPS, tenantMapProblem } from "./roles.js";
 import { tenantListProblem } from "../tenancy.js";
 import { readCookie, SessionStore, type Session } from "./sessions.js";
+import { MAX_SAML_RESPONSE_CHARS, resolveSaml, SamlError, SamlServiceProvider, type ResolvedSaml, type SamlPendingLogin } from "./saml.js";
+import { readBoundedBody, type DirectoryRefusal, type ScimDirectory } from "./scim.js";
 import type { DashboardAccessEvent, DashboardAuth, DashboardForwardAuthOptions, DashboardIdentity, DashboardRole, DashboardRoleMap } from "./types.js";
 
 /**
@@ -52,6 +54,10 @@ export interface AccessGate {
    * when this mode has no such credential (a token for a basic-auth dashboard).
    */
   rotate?(credentials: DashboardCredentialRotation): boolean;
+  /** Ends the sessions of these SCIM directory users; returns how many ended. */
+  endSessions?(directoryIds: ReadonlySet<string>): number;
+  /** Paths under `/auth/` that an identity provider posts to from its own origin (the SAML ACS). */
+  readonly crossSitePaths?: ReadonlySet<string>;
 }
 
 /** New credentials for a running dashboard. Only the ones this mode uses may be given. */
@@ -73,6 +79,10 @@ export interface AccessDeps {
   securityHeaders: Record<string, string>;
   /** Counts a refused sign-in toward the credential throttle: a forged callback is somebody trying to get in. */
   failed(peer: string): void;
+  /** The SCIM directory, when provisioning is configured: sign-in then needs a provisioned, active user. */
+  directory?: ScimDirectory | undefined;
+  /** Counts a refusal for the metrics, by kind (`saml`, `directory`) and a short fixed reason. */
+  refused?(kind: string, reason: string): void;
 }
 
 /** Longest identity header value read. A username is short; a header past this is not one. */
@@ -94,6 +104,11 @@ export function validateAccess(auth: DashboardAuth): string | undefined {
     const resolved = resolveOidc(auth.oidc);
     if (typeof resolved === "string") return resolved;
     return checkRoleMap(auth.oidc.roles, "auth.oidc.roles") ?? tenantMapProblem(auth.oidc.tenants, "auth.oidc.tenants");
+  }
+  if ("saml" in auth) {
+    const resolved = resolveSaml(auth.saml);
+    if (typeof resolved === "string") return resolved;
+    return checkRoleMap(auth.saml.roles, "auth.saml.roles") ?? tenantMapProblem(auth.saml.tenants, "auth.saml.tenants");
   }
   if ("forwardAuth" in auth) {
     const options = auth.forwardAuth;
@@ -133,6 +148,7 @@ function checkRoleMap(roles: DashboardRoleMap | undefined, where: string): strin
 export function createAccessGate(auth: DashboardAuth, deps: AccessDeps): AccessGate {
   if (auth !== false && "oidc" in auth) return createSsoGate(resolveOidc(auth.oidc) as ResolvedOidc, deps);
   if (auth !== false && "forwardAuth" in auth) return createForwardAuthGate(auth.forwardAuth, deps);
+  if (auth !== false && "saml" in auth) return createSamlGate(resolveSaml(auth.saml) as ResolvedSaml, deps);
   return createCredentialGate(auth, deps);
 }
 
@@ -257,7 +273,14 @@ function createForwardAuthGate(options: DashboardForwardAuthOptions, deps: Acces
       const name = user !== "" ? user : email;
       if (name === "") return undefined;
       const rawGroups = identityHeader(request, groupsHeader, MAX_GROUPS_HEADER_CHARS);
-      const groups = rawGroups === "" ? [] : claimValues(rawGroups.split(separator, MAX_GROUPS).map((group) => group.trim()));
+      let groups = rawGroups === "" ? [] : claimValues(rawGroups.split(separator, MAX_GROUPS).map((group) => group.trim()));
+      // Every request is a sign-in here, so every request asks the directory.
+      const listed = await throughDirectory(deps, [user, email], groups);
+      if ("refused" in listed) {
+        deps.emit({ kind: "login-failed", address: peer, identity: { name, role: "viewer", via: "forward-auth" }, reason: directoryReason(listed.refused) });
+        return undefined;
+      }
+      groups = listed.groups;
       const role = mapRole(groups, options.roles, options.defaultRole);
       if (role === undefined) {
         deps.emit({ kind: "login-failed", address: peer, identity: { name, role: "viewer", via: "forward-auth" }, reason: "none of their groups maps to a dashboard role" });
@@ -385,13 +408,17 @@ function createSsoGate(options: ResolvedOidc, deps: AccessDeps): AccessGate {
     const name = displayName(claims);
     const problem = claimProblem(claims, options);
     if (problem !== undefined) return fail(problem, { name, role: "viewer", via: "oidc" });
-    const groups = claimValues(claimAt(claims, options.roleClaim));
+    const claimed = claimValues(claimAt(claims, options.roleClaim));
+    const candidates = ["preferred_username", "email", "sub", "upn"].map((key) => (typeof claims[key] === "string" ? (claims[key] as string) : ""));
+    const listed = await throughDirectory(deps, candidates, claimed);
+    if ("refused" in listed) return fail(directoryReason(listed.refused), { name, role: "viewer", via: "oidc" });
+    const groups = listed.groups;
     const role = mapRole(groups, options.roles, options.defaultRole);
     if (role === undefined) return fail(`none of their ${options.roleClaim} maps to a dashboard role`, { name, role: "viewer", via: "oidc" });
     const tenants = mapTenants(groups, options.tenants);
     if (tenants === undefined) return fail(`none of their ${options.roleClaim} maps to a tenant`, { name, role, via: "oidc" });
     const identity: DashboardIdentity = { name, role, via: "oidc", ...(tenants !== "all" ? { tenants } : {}) };
-    const { id } = sessions.create(identity, idToken.length <= 8192 ? idToken : undefined);
+    const { id } = sessions.create(identity, idToken.length <= 8192 ? idToken : undefined, { directoryId: listed.directoryId });
     deps.emit({ kind: "login", address: peer, identity });
     send(response, 303, { location: home, "set-cookie": [`${sessionCookie}=${id}; ${attributes}; Max-Age=${Math.floor(options.sessionMaxMs / 1000)}`, clearLogin] });
   }
@@ -428,13 +455,19 @@ function createSsoGate(options: ResolvedOidc, deps: AccessDeps): AccessGate {
       return false;
     },
     async authenticate(request) {
-      const session = sessions.get(readCookie(request.headers.cookie, sessionCookie));
-      return session === undefined ? undefined : { identity: session.identity, session };
+      const id = readCookie(request.headers.cookie, sessionCookie);
+      const session = sessions.get(id);
+      if (session === undefined || !(await stillListed(deps, session))) {
+        if (session !== undefined) sessions.delete(id);
+        return undefined;
+      }
+      return { identity: session.identity, session };
     },
     countsFailure: () => false,
     csrfOk(request, admission) {
       return admission.session === undefined || csrfMatches(request, admission.session);
     },
+    endSessions: (ids) => sessions.deleteWhere((session) => session.directoryId !== undefined && ids.has(session.directoryId)),
     // Sessions are server-side random ids, signed by nothing, so a new client secret only
     // changes what the next code exchange presents; nobody signed in is signed out.
     rotate(credentials) {
@@ -443,6 +476,197 @@ function createSsoGate(options: ResolvedOidc, deps: AccessDeps): AccessGate {
       options.clientSecret = credentials.clientSecret;
       return true;
     },
+    close() {
+      sessions.clear();
+    },
+  };
+}
+
+// --- the SCIM directory -------------------------------------------------------------------
+
+/**
+ * Asks the directory about a sign-in, when there is one: the groups to map (the sign-in's own
+ * plus those SCIM pushed) and the directory id the session is tied to, or the refusal.
+ */
+async function throughDirectory(deps: AccessDeps, candidates: readonly string[], groups: readonly string[]): Promise<{ groups: string[]; directoryId?: string } | { refused: DirectoryRefusal }> {
+  const directory = deps.directory;
+  if (directory === undefined) return { groups: [...groups] };
+  if (!(await directory.ready())) {
+    deps.refused?.("directory", "unavailable");
+    return { refused: "unavailable" };
+  }
+  const answer = directory.admit(candidates.filter((candidate) => candidate !== "").map((candidate) => candidate.slice(0, MAX_IDENTITY_CHARS)));
+  if ("refused" in answer) {
+    deps.refused?.("directory", answer.refused);
+    return answer;
+  }
+  return { groups: claimValues([...new Set([...groups, ...answer.groups])]), directoryId: answer.user.id };
+}
+
+/** Whether a session's person is still provisioned and active; always true without a directory. */
+async function stillListed(deps: AccessDeps, session: Session): Promise<boolean> {
+  if (deps.directory === undefined || session.directoryId === undefined) return deps.directory === undefined;
+  return (await deps.directory.ready()) && deps.directory.isActive(session.directoryId);
+}
+
+function directoryReason(refusal: DirectoryRefusal): string {
+  if (refusal === "inactive") return "their account is deactivated in the SCIM directory";
+  if (refusal === "ambiguous") return "their email address belongs to more than one provisioned user";
+  if (refusal === "unavailable") return "the SCIM directory could not be read";
+  return "they are not provisioned in the SCIM directory";
+}
+
+// --- SAML ---------------------------------------------------------------------------------
+
+/** Longest form body read at the ACS: the largest response accepted plus the RelayState. */
+const MAX_ACS_BODY_BYTES = MAX_SAML_RESPONSE_CHARS + 8 * 1024;
+
+function createSamlGate(options: ResolvedSaml, deps: AccessDeps): AccessGate {
+  const provider = new SamlServiceProvider(options, deps.clock, deps.onError);
+  const sessions = new SessionStore(options.sessionIdleMs, options.sessionMaxMs, options.maxSessions, deps.clock);
+  const pending = new TtlLru<SamlPendingLogin>(MAX_PENDING_LOGINS, PENDING_LOGIN_MS, deps.clock);
+  const starts = new TtlLru<{ count: number; since: number }>(10_000, 60_000, deps.clock);
+  const prefix = options.secure ? "__Host-" : "";
+  const sessionCookie = `${prefix}hackerpot-session`;
+  const loginCookie = `${prefix}hackerpot-saml`;
+  const attributes = `Path=/; HttpOnly; SameSite=Lax${options.secure ? "; Secure" : ""}`;
+  // The identity provider posts the response from its own origin, and a SameSite=Lax cookie is
+  // not sent on a cross-site POST, so the cookie binding the sign-in to this browser is
+  // SameSite=None, which browsers accept only with Secure (http://localhost counts as secure).
+  const loginAttributes = "Path=/; HttpOnly; SameSite=None; Secure";
+  const clearLogin = `${loginCookie}=; ${loginAttributes}; Max-Age=0`;
+  const home = `${deps.base}/`;
+
+  const send = (response: ServerResponse, status: number, headers: Record<string, string | string[]>, body = ""): void => {
+    response.writeHead(status, { ...deps.securityHeaders, ...headers });
+    response.end(body);
+  };
+  const text = (response: ServerResponse, status: number, body: string, cookies: string[] = []): void =>
+    send(response, status, { "content-type": "text/plain; charset=utf-8", ...(cookies.length > 0 ? { "set-cookie": cookies } : {}) }, body);
+
+  async function login(request: IncomingMessage, response: ServerResponse, peer: string): Promise<void> {
+    if (request.method !== "GET" && request.method !== "HEAD") return text(response, 405, "405 method not allowed\n");
+    const now = deps.clock.now();
+    const record = starts.get(peer) ?? { count: 0, since: now };
+    if (now - record.since >= 60_000) {
+      record.count = 0;
+      record.since = now;
+    }
+    record.count += 1;
+    starts.set(peer, record);
+    if (record.count > LOGIN_STARTS_PER_MINUTE) {
+      response.writeHead(429, { ...deps.securityHeaders, "content-type": "text/plain; charset=utf-8", "retry-after": "60" });
+      response.end("429 too many sign-in attempts\n");
+      return;
+    }
+    const state = randomBytes(24).toString("base64url");
+    let started: Awaited<ReturnType<SamlServiceProvider["begin"]>>;
+    try {
+      started = await provider.begin(state);
+    } catch (error) {
+      deps.onError(error);
+      return text(response, 502, "502 the identity provider could not be reached\n\nThe dashboard could not read the identity provider's metadata. The reason is in the dashboard's error log.\n");
+    }
+    pending.set(state, started.pending);
+    send(response, 302, { location: started.url, "set-cookie": `${loginCookie}=${state}; ${loginAttributes}; Max-Age=${PENDING_LOGIN_MS / 1000}` });
+  }
+
+  async function acs(request: IncomingMessage, response: ServerResponse, peer: string): Promise<void> {
+    if (request.method !== "POST") return text(response, 405, "405 method not allowed\n\nThe identity provider posts the sign-in here; start at auth/login.\n");
+    const fail = (reason: string, code: string, identity?: DashboardIdentity): void => {
+      deps.failed(peer);
+      deps.refused?.("saml", code);
+      deps.emit({ kind: "login-failed", address: peer, reason, ...(identity ? { identity } : {}) });
+      text(response, 403, `403 sign-in failed\n\n${reason}.\n\nStart again at ${home}auth/login\n`, [clearLogin]);
+    };
+    const body = await readBoundedBody(request, MAX_ACS_BODY_BYTES);
+    if (body === undefined) return fail("the SAML response is larger than any should be", "size");
+    const form = new URLSearchParams(body);
+    const relayState = form.get("RelayState") ?? "";
+    const encoded = form.get("SAMLResponse") ?? "";
+    const cookieState = readCookie(request.headers.cookie, loginCookie);
+    // As for OpenID Connect's state: the response must come back to the browser that asked for
+    // it, or somebody could sign you in as them by posting their own response from a page.
+    if (relayState === "" || relayState.length > 256 || cookieState === "" || !constantTimeEqual(relayState, cookieState)) return fail("the sign-in state does not match this browser", "state");
+    const started = pending.get(relayState);
+    pending.delete(relayState);
+    if (started === undefined) return fail("the sign-in expired or was already used", "replay");
+    let result: Awaited<ReturnType<SamlServiceProvider["verifyResponse"]>>;
+    try {
+      result = await provider.verifyResponse(encoded, started);
+    } catch (error) {
+      if (!(error instanceof SamlError)) deps.onError(error);
+      return error instanceof SamlError ? fail(`the identity provider's answer was refused: ${error.message}`, error.code) : fail("the identity provider's answer could not be checked", "error");
+    }
+    const first = (key: string): string => (key === "" ? "" : (result.attributes.get(key)?.[0] ?? ""));
+    const email = first(options.emailAttribute);
+    const name = (first(options.nameAttribute) || result.nameId || email).slice(0, MAX_IDENTITY_CHARS);
+    if (name === "") return fail("the assertion names nobody: no NameID and no name attribute", "malformed");
+    const claimed = claimValues(result.attributes.get(options.groupsAttribute) ?? []);
+    const listed = await throughDirectory(deps, [first(options.nameAttribute), result.nameId, email], claimed);
+    if ("refused" in listed) return fail(directoryReason(listed.refused), listed.refused, { name, role: "viewer", via: "saml" });
+    const role = mapRole(listed.groups, options.roles, options.defaultRole);
+    if (role === undefined) return fail(`none of their ${options.groupsAttribute} maps to a dashboard role`, "no-role", { name, role: "viewer", via: "saml" });
+    const tenants = mapTenants(listed.groups, options.tenants);
+    if (tenants === undefined) return fail(`none of their ${options.groupsAttribute} maps to a tenant`, "no-tenant", { name, role, via: "saml" });
+    const identity: DashboardIdentity = { name, role, via: "saml", ...(tenants !== "all" ? { tenants } : {}) };
+    const { id } = sessions.create(identity, undefined, { directoryId: listed.directoryId, until: result.sessionNotOnOrAfter });
+    deps.emit({ kind: "login", address: peer, identity });
+    const maxAge = Math.floor(Math.min(options.sessionMaxMs, (result.sessionNotOnOrAfter ?? Number.POSITIVE_INFINITY) - deps.clock.now()) / 1000);
+    send(response, 303, { location: home, "set-cookie": [`${sessionCookie}=${id}; ${attributes}; Max-Age=${Math.max(1, maxAge)}`, clearLogin] });
+  }
+
+  async function logout(request: IncomingMessage, response: ServerResponse, peer: string): Promise<void> {
+    if (request.method !== "POST") return send(response, 405, { "content-type": "application/json; charset=utf-8", allow: "POST" }, JSON.stringify({ error: "sign out with a POST from the page" }));
+    const id = readCookie(request.headers.cookie, sessionCookie);
+    const session = sessions.get(id);
+    if (session !== undefined && !csrfMatches(request, session)) {
+      return send(response, 403, { "content-type": "application/json; charset=utf-8" }, JSON.stringify({ error: "this request is missing the page's CSRF token; reload the page" }));
+    }
+    sessions.delete(id);
+    if (session !== undefined) deps.emit({ kind: "logout", address: peer, identity: session.identity });
+    // Local only: the identity provider's own session is left alone (no SAML Single Logout).
+    send(response, 200, { "content-type": "application/json; charset=utf-8", "set-cookie": `${sessionCookie}=; ${attributes}; Max-Age=0` }, JSON.stringify({ signedOut: true, redirect: home }));
+  }
+
+  return {
+    loginPath: `${home}auth/login`,
+    signOutPath: `${home}auth/logout`,
+    crossSitePaths: new Set(["/auth/saml/acs"]),
+    async route(path, request, response, _url, peer) {
+      if (path === "/auth/login") {
+        await login(request, response, peer);
+        return true;
+      }
+      if (path === "/auth/saml/acs") {
+        await acs(request, response, peer);
+        return true;
+      }
+      if (path === "/auth/saml/metadata") {
+        if (request.method !== "GET" && request.method !== "HEAD") text(response, 405, "405 method not allowed\n");
+        else send(response, 200, { "content-type": "application/samlmetadata+xml; charset=utf-8" }, provider.metadata());
+        return true;
+      }
+      if (path === "/auth/logout") {
+        await logout(request, response, peer);
+        return true;
+      }
+      return false;
+    },
+    async authenticate(request) {
+      const id = readCookie(request.headers.cookie, sessionCookie);
+      const session = sessions.get(id);
+      if (session === undefined || !(await stillListed(deps, session))) {
+        if (session !== undefined) sessions.delete(id);
+        return undefined;
+      }
+      return { identity: session.identity, session };
+    },
+    countsFailure: () => false,
+    csrfOk(request, admission) {
+      return admission.session === undefined || csrfMatches(request, admission.session);
+    },
+    endSessions: (ids) => sessions.deleteWhere((session) => session.directoryId !== undefined && ids.has(session.directoryId)),
     close() {
       sessions.clear();
     },

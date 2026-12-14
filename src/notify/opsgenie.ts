@@ -102,7 +102,7 @@ export class OpsgenieAdapter implements PagingAdapter {
 
   async suppressed(count: number, windowMs: number, key: string): Promise<void> {
     const body: Record<string, unknown> = { message: plainText(suppressedText(count, windowMs), MAX_MESSAGE), alias: key, source: "HackerPot", priority: "P3", tags: [...(this.opts.tags ?? []), "rate-cap"], details: { suppressed: String(count) } };
-    if (this.opts.responders && this.opts.responders.length > 0) body["responders"] = this.opts.responders;
+    if (this.opts.responders && this.opts.responders.length > 0) body["responders"] = this.responders();
     await this.request("/v2/alerts", body, "creating the rate-cap alert");
   }
 
@@ -122,8 +122,13 @@ export class OpsgenieAdapter implements PagingAdapter {
       tags: [...(this.opts.tags ?? []), ...(content.proven ? ["proof"] : [])],
       details,
     };
-    if (this.opts.responders && this.opts.responders.length > 0) body["responders"] = this.opts.responders;
+    if (this.opts.responders && this.opts.responders.length > 0) body["responders"] = this.responders();
     return body;
+  }
+
+  /** Opsgenie names a user responder by `username`; a team, escalation or schedule by `name`. */
+  private responders(): Array<Record<string, string>> {
+    return (this.opts.responders ?? []).map((responder) => (responder.type === "user" ? { type: "user", username: responder.name } : { type: responder.type, name: responder.name }));
   }
 
   private async request(path: string, body: Record<string, unknown>, what: string): Promise<void> {

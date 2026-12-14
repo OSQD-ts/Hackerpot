@@ -106,9 +106,13 @@ function splitField(rest: string, what: string): [string, string | undefined] {
 
 function segments(path: string, what: string): string[] {
   const parts = path.split("/");
-  for (const part of parts) {
-    if (part === "" || part === "." || part === ".." || !SEGMENT.test(part)) throw new SecretReferenceError(`${what}: "${part}" is not a valid path segment`);
-  }
+  // Which segment is said by position, never by quoting it: a reference that does not parse may
+  // be a secret pasted where a reference was meant, and this message reaches the log.
+  parts.forEach((part, index) => {
+    if (part === "" || part === "." || part === ".." || !SEGMENT.test(part)) {
+      throw new SecretReferenceError(`${what}: path segment ${index + 1} is empty, "." or "..", or has a character other than letters, digits and ._@+=,-`);
+    }
+  });
   return parts;
 }
 

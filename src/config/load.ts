@@ -6,6 +6,7 @@ import { ConfigError } from "./reader.js";
 import { parseConfig, type HackerpotConfig } from "./schema.js";
 import { findSecretSites } from "./secret-sites.js";
 import { isSecretReference, referencesOf } from "../secrets/refs.js";
+import { enforceResidency } from "../residency.js";
 
 /**
  * Locating, reading, and parsing the TOML config file.
@@ -56,6 +57,12 @@ export interface LoadConfigOptions {
   env?: NodeJS.ProcessEnv;
   /** Apply the environment-variable overrides on top of the file. Default true. */
   applyEnv?: boolean;
+  /**
+   * Refuse a config with an endpoint outside `[residency] region`. Default true; off only for
+   * `hackerpot residency check`, which reports what a start would refuse.
+   * @experimental
+   */
+  enforceResidency?: boolean;
 }
 
 /**
@@ -73,6 +80,9 @@ export function loadConfig(options: LoadConfigOptions = {}): HackerpotConfig {
   const loaded = (options.applyEnv ?? true) ? applyEnvOverrides(config, env) : config;
   // A malformed secret reference fails here, naming the key, rather than when it is first read.
   findSecretSites(loaded, loaded.source);
+  // An endpoint outside [residency] region fails here, before anything connects; one written as
+  // a secret reference is checked again once resolved (config/secrets.ts).
+  if (options.enforceResidency ?? true) enforceResidency(loaded);
   return loaded;
 }
 

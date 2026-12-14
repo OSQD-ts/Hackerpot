@@ -86,7 +86,9 @@ detector quietly switched off.
 | [`[oplog]`](#oplog) | the operator log | no |
 | [`[security]`](#security) | FIPS mode | no |
 | [`[triage]`](#triage) | incident status, owner, comments and suppressions | no |
+| [`[cases]`](#cases) | explicit cases, response-time targets, escalation and assignment rules | no |
 | [`[secrets]`](#secrets) | where secret references are read from | no |
+| [`[residency]`](#residency) | the region data must stay in | no |
 
 ---
 
@@ -278,7 +280,7 @@ management API or a SIGHUP that changed `[policy]`, is recorded as a version. Se
 | `shadow` | `0` | run each proposal beside the live policy for this long first; at most a week; `0` = off |
 | `shadow_sample_rate` | `1.0` | fraction of recorded hits the shadow comparison reads; `> 0` and `<= 1` |
 
-Approval needs identities that can be told apart: dashboard `auth = "oidc"` or `"forward_auth"`,
+Approval needs identities that can be told apart: dashboard `auth = "oidc"`, `"saml"` or `"forward_auth"`,
 or named `[[management.keys]]` with `policy:write`. The startup notices name what cannot approve.
 
 ### `[policy.history]`
@@ -374,6 +376,10 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | `key` | `""` | 32 bytes as 64 hex characters or base64. Without `encrypt`, used only to read lines it sealed |
 | `key_file` | `""` | a file holding the key, read at startup; not together with `key` |
 | `old_keys` | `[]` | retired keys, used only to read lines they sealed |
+| `annotations` | `false` | keep a reputation verdict that arrives after its hit by appending an annotation line (`{"annotates":"<hit id>",…}`, sealed like the rest) that every read merges into the hit. Off by default because shippers tailing the file would see a line that is not an incident. *Experimental.* See [reputation](../operations/reputation.md#the-verdict-on-the-first-incident) |
+| `kms` | `""` | experimental. A key service in place of `key`/`key_file`: `"aws-kms:<key arn>"`, `"gcp-kms:projects/…/cryptoKeys/…"`, `"azure-kv-key:<vault>/<key>"` or `"vault-transit:<mount>/<key>"`, logged in to through [`[secrets]`](#secrets). Not together with `key` or `key_file`; `HIT_LOG_KMS` overrides it. See [keys in a key service](../operations/privacy.md#keys-in-a-key-service) |
+| `kms_key_file` | `""` | where the wrapped data keys are kept; empty is `<path>.keys.json`. May hold `{tenant}`. Only with `kms` |
+| `kms_per_tenant` | `false` | one data key per `[sensor] tenant`, wrapped with the tenant bound as context; needs `[sensor] tenant`. Only with `kms` |
 
 ### `[store.redis]`
 
@@ -841,7 +847,7 @@ See [the management API](../operations/management-api.md).
 
 | Key | Default | |
 | --- | --- | --- |
-| `enabled` | `true` when `api_keys` or `[[management.keys]]` is set | enabled with no keys is an error |
+| `enabled` | `true` when `api_keys` or `[[management.keys]]` is set | enabled with no keys (and no `[management.jwt]` or `client_cert_auth_only`) is an error |
 | `host` | `"127.0.0.1"` | keep it private |
 | `port` | `9500` | |
 | `api_keys` | `[]` | full-access keys; `Authorization: Bearer` or `X-API-Key`. Reload on SIGHUP |
@@ -851,6 +857,8 @@ See [the management API](../operations/management-api.md).
 | `tls_ca` | `""` | PEM path client certificates are verified against; required with `client_auth`, refused without it |
 | `client_auth` | `"none"` | `"optional"` or `"require"`: ask for, or demand, a client certificate |
 | `client_cert_auth_only` | `false` | with `"require"`: a verified certificate replaces the API key, and `api_keys` may be empty |
+| `rate_limit` | `0` | experimental: requests per minute per admitted identity without a limit of its own; past it `429` with `Retry-After`. `0` unlimited, at most 1000000. See [request budgets](../operations/management-api.md#request-budgets) |
+| `tenant_rate_limit` | `0` | experimental: requests per minute per tenant, shared by every key and token bound to it; `0` unlimited |
 
 Certificate files are read at startup and re-read on SIGHUP without re-binding; changing a path or
 `client_auth` needs a restart.
@@ -890,6 +898,31 @@ Named keys that read only what their scopes allow. See
 | `scopes` | — | required: `incidents:read`, `stats:read`, `ioc:read`, `metrics:read`, `policy:read`, `policy:write`, `admin` |
 | `expires` | — | ISO-8601; refused from then on, warned at startup and on reload |
 | `tenants` | — | read only these tenants' incidents; routes that cannot be narrowed refuse the key. See [tenants](../operations/management-api.md#tenants) |
+| `rate_limit` | `[management] rate_limit` | experimental: this key's requests per minute; `0` unlimited |
+
+### `[management.jwt]`
+
+Experimental. Bearer tokens from the identity provider, accepted beside the keys. See
+[bearer tokens](../operations/management-api.md#bearer-tokens-from-your-identity-provider). Changing
+it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `issuer` is set | |
+| `issuer` | `""` | the `iss` every token must carry, exactly |
+| `audience` | `[]` | a string or a list; a token's `aud` must name one. Required |
+| `jwks_url` | `""` | the provider's signing keys; `https`, or `http` on loopback. Required |
+| `algorithms` | `[]` (`RS256`, `ES256`, `EdDSA`) | any of `RS256`–`RS512`, `PS256`–`PS512`, `ES256`–`ES512`, `EdDSA`; `none` and `HS*` are refused. FIPS mode drops `EdDSA`, and refuses it listed |
+| `clock_skew_seconds` | `60` | 0 to 600 |
+| `max_lifetime_seconds` | `86400` | tokens living longer (`exp` - `iat`) are refused; 60 to 604800 |
+| `subject_claim` | `"sub"` | who the token is for; recorded as `jwt:<subject>` |
+| `scope_claims` | `["scope", "scp"]` | claims whose values are looked up in `[management.jwt.scopes]`; dotted paths reach nested claims |
+| `tenant_claims` | `[]` | claims whose values are looked up in `[management.jwt.tenants]`; set, a token must map to a tenant |
+| `jwks_refresh_seconds` | `3600` | how long the key set is kept; 60 to 86400 |
+| `jwks_timeout_ms` | `5000` | deadline on one key-set fetch; 100 to 30000 |
+| `rate_limit` | `[management] rate_limit` | requests per minute per subject; `0` unlimited |
+| `[management.jwt.scopes]` | — | claim value = list of scopes it grants. At least one entry |
+| `[management.jwt.tenants]` | — | claim value = list of tenants it binds to; `"*"` for every tenant |
 
 ## `[dashboard]`
 
@@ -906,7 +939,7 @@ The operator dashboard: served by `hackerpot serve` when enabled, reading the en
 | `instance` | `""` | the deployment's name; empty uses the hostname |
 | `username`, `password` | `""` | basic auth; both required. Prefer `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` |
 | `token` | `""` | at least 16 random characters; `Authorization: Bearer` or `?token=`. Prefer `DASHBOARD_TOKEN` |
-| `auth` | inferred | `"basic"`, `"token"`, `"oidc"`, `"forward_auth"` or `"none"`; write `"none"` only when something in front authenticates. `"oidc"` and `"forward_auth"` need their section below, and each section is refused under another mode |
+| `auth` | inferred | `"basic"`, `"token"`, `"oidc"`, `"saml"`, `"forward_auth"` or `"none"`; write `"none"` only when something in front authenticates. `"oidc"`, `"saml"` and `"forward_auth"` need their section below, and each section is refused under another mode |
 | `role` | `"admin"` | the username/password or token account's [role](../operations/dashboard.md#roles): `"viewer"`, `"analyst"` or `"admin"`. Refused with any other auth mode |
 | `tenants` | — | the tenants that account reads; leave out for every tenant. Basic and token auth only; never empty |
 | `refusal` | `"unauthorized"` | `"not-found"` or `"close"` to conceal the page; must be `"unauthorized"` with basic auth |
@@ -946,7 +979,7 @@ What viewers may do beyond reading. Each is off unless granted. See
 | `test_request` | `false` | run a pasted request through the detectors; a dry run, nothing recorded |
 | `preview_policy` | `false` | replay the incidents the page holds against a candidate rule set |
 | `edit_policy` | `false` | replace the running policy from the page; needs authentication (`auth = "none"` is an error). A SIGHUP that changes `[policy]` puts the file's policy back. With [`[policy.change]`](#policychange) `require_approval`, an apply becomes a proposal |
-| `triage` | `false` | change incident status and owner, comment, and acknowledge in bulk (analyst and admin roles); needs `[triage] enabled` |
+| `triage` | `false` | change incident status and owner, comment, and acknowledge in bulk (analyst and admin roles); needs `[triage] enabled`. Also every write on the Cases screen when `[cases]` is on |
 | `suppress` | `false` | create and remove suppressions (admin role); needs `[triage] enabled` and authentication |
 | `retire_honeytokens` | `false` | retire a planted token from the Honeytokens screen; admin role only, and needs authentication |
 
@@ -980,6 +1013,53 @@ group names, all `[]` by default. The strongest match wins.
 
 `[dashboard.oidc.tenants]` maps tenant ids (or `"*"`, every tenant) to group names. With any entry,
 somebody in none of its groups is refused. See [tenants](../operations/single-sign-on.md#tenants).
+
+### `[dashboard.saml]`
+
+Experimental. Single sign-on against a SAML 2.0 identity provider, used when `auth = "saml"`.
+Validated at load by the dashboard's own rules; the metadata file and certificate files are read when
+the dashboard starts. See [SAML 2.0](../operations/single-sign-on.md#saml-20).
+
+| Key | Default | |
+| --- | --- | --- |
+| `idp_metadata_url` | `""` | the identity provider's metadata, `https` except on loopback; fetched at the first sign-in and every `metadata_ttl_ms` |
+| `idp_metadata_file` | `""` | or the metadata as a file, read at startup; not both |
+| `idp_entity_id` | `""` | without metadata, required with the next two; with it, picks the entity and must match |
+| `idp_sso_url` | `""` | the HTTP-Redirect single sign-on URL; overrides the metadata's |
+| `idp_certificates` | `[]` | signing certificates, PEM text or PEM file paths; given, they replace (pin) the metadata's. RSA of 2048 bits or more, or EC P-256 |
+| `sp_entity_id` | `""` | required: this dashboard's entity id, the Audience the assertion must name |
+| `acs_url` | `""` | required: this dashboard's `<base_path>/auth/saml/acs`. `https` gives `Secure`, `__Host-` cookies; `http` only on loopback |
+| `name_attribute` | `""` | the attribute holding the name people read; empty uses the NameID |
+| `email_attribute` | `"email"` | |
+| `groups_attribute` | `"groups"` | the attribute the roles and tenants read |
+| `name_id_format` | `""` | the NameIDPolicy Format asked for; empty asks for none in particular |
+| `default_role` | `"none"` | the role of somebody whose groups match nothing; `"none"` refuses them |
+| `want_assertions_signed` | `false` | require the Assertion itself to be signed, not only the Response |
+| `session_idle_ms` | `1800000` | |
+| `session_max_ms` | `43200000` | also capped by the assertion's `SessionNotOnOrAfter` |
+| `max_sessions` | `1000` | |
+| `clock_skew_ms` | `60000` | tolerance on the validity windows; at most `300000` |
+| `metadata_ttl_ms` | `3600000` | how long fetched metadata is trusted; a failed refresh keeps the copy in use |
+
+`[dashboard.saml.roles]` and `[dashboard.saml.tenants]` take the same tables as
+`[dashboard.oidc.roles]` and `[dashboard.oidc.tenants]`, read from `groups_attribute`.
+
+### `[dashboard.scim]`
+
+Experimental. SCIM 2.0 provisioning at the dashboard's `<base_path>/scim/v2`. With it enabled, an
+`oidc`, `saml` or `forward_auth` sign-in needs a provisioned, active user, and deactivation ends
+sessions at once. Refused with any other `auth`. See [SCIM provisioning](../operations/scim.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `token` | `""` | the bearer token, 32 characters or more, or a secret reference; prefer `DASHBOARD_SCIM_TOKEN` |
+| `token_sha256` | `""` | or the token's SHA-256 in hex, so the file never holds it; not both |
+| `store` | `"memory"` | `"memory"`, `"file"` or `"redis"` (`[store.redis]`, shared between dashboards) |
+| `path` | `"data/scim.json"` | the file for `store = "file"`, written with mode 0600 |
+| `max_users` | `10000` | at most 100,000 |
+| `max_groups` | `1000` | at most 10,000 |
+| `max_members` | `10000` | members in one group; at most 100,000 |
 
 ### `[dashboard.forward_auth]`
 
@@ -1026,6 +1106,21 @@ stop, hash-chained. Changing it needs a restart.
 | `max_bytes` | `16777216` | rotate past this; `0` never rotates, otherwise at least `65536` |
 | `keep` | `10` | rotated files kept; `0` keeps every one |
 | `syslog` | `true` | also send each entry to the `[syslog]` collector, when one is configured |
+| `ship` | `false` | experimental: also send each entry whole, with `seq`, `hash` and `prev`, to the `[splunk]` and `[kafka]` sinks. See [shipping](../operations/operator-log.md#shipping-to-a-siem) |
+
+### `[oplog.anchor]`
+
+Experimental. The chain head time-stamped by an RFC 3161 authority. See
+[anchoring](../operations/operator-log.md#anchoring-with-a-time-stamping-authority).
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `tsa_url` is set | needs `[oplog] path` |
+| `tsa_url` | `""` | the authority's URL, `http` or `https` |
+| `ca_file` | `""` | PEM bundle the authority's certificate chains to. Required |
+| `interval` | `"1h"` | between anchors; `0` only on demand (`hackerpot oplog anchor`), otherwise at least 60 seconds |
+| `policy` | `""` | a policy OID to ask for; empty leaves it to the authority |
+| `timeout_ms` | `10000` | deadline on one request; 100 to 60000 |
 
 ## `[security]`
 
@@ -1052,6 +1147,72 @@ expiring suppressions. Off by default. Changing it needs a restart.
 | `max_suppression_days` | `90` | the longest expiry a suppression may have, at most `365` |
 | `retention` | `0` | drop records not updated for this long (`"30d"`); `0` keeps them |
 | `refresh_seconds` | `10` | how often suppressions are re-read and expired ones swept, `1` to `3600` |
+
+## `[cluster]`
+
+[Several replicas](../operations/high-availability.md) sharing `[store.redis]`: one replica holds a
+lease and runs the once-only jobs, and the paging sinks keep their groups in Redis. Off by default;
+`enabled = true` without `[store.redis]` is refused. Experimental. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | coordinate through `[store.redis]`: the leader lease, and shared paging groups |
+| `lease_ms` | `15000` | how long the lease lasts without renewal, `1000` to `300000`; a crashed leader is replaced within `lease_ms + renew_ms` |
+| `renew_ms` | `5000` | how often the leader renews and the others poll; at least `200` and at most half of `lease_ms` |
+| `replica_id` | `""` | this replica's name in the lease and in log lines; empty uses the host name, process id and a random suffix. `HACKERPOT_REPLICA_ID` overrides it |
+## `[cases]`
+
+[Case management](../operations/cases.md): explicit cases kept in the triage store, with
+response-time targets per severity, escalation of a breach, and assignment rules. Off by default;
+needs `[triage] enabled`. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | turns on the `/cases` routes, the dashboard's Cases screen, target checks and the rules |
+| `max_cases` | `5000` | cases the triage store keeps, at most `100000`; closed cases are evicted first |
+| `max_incidents` | `500` | incidents one case holds, at most `5000`; past it an add is refused |
+| `max_timeline` | `200` | timeline events one case keeps, `10` to `2000`; the oldest rotate out and are counted |
+| `check_seconds` | `60` | how often targets are checked, `1` to `3600` (a duration such as `"1m"` works) |
+| `max_queue` | `1000` | recorded incidents waiting for the rules, at most `100000`; past it they skip the rules and are counted |
+
+### `[cases.sla.<severity>]`
+
+One table per severity: `low`, `medium`, `high`, `critical`. Counted from when the case was opened.
+
+| Key | Default | |
+| --- | --- | --- |
+| `acknowledge` | `0` | time for the case to leave `new` (`"15m"`); `0` is no target; at most `"90d"` |
+| `resolve` | `0` | time for it to be resolved or closed as a false positive; `0` is no target; never shorter than `acknowledge` |
+
+### `[cases.escalation]`
+
+Who is told about a breach, once per breach.
+
+| Key | Default | |
+| --- | --- | --- |
+| `webhook_url` | `""` | POSTed `{"type":"case-sla-breach","breach":{…}}`; may be a secret reference |
+| `webhook_secret` | `""` | signs it like the incident webhooks (`X-Hackerpot-Signature`, `-V2`); may be a secret reference |
+| `timeout_ms` | `10000` | per attempt, `100` to `120000`; three attempts |
+| `paging` | `[]` | paging sinks by name: `pagerduty`, `opsgenie`, `servicenow`, `jira`; each must be enabled |
+| `max_per_hour` | `30` | escalations per hour across every case, `0` to `10000`; past it a breach is recorded and counted, not sent |
+
+### `[[cases.rules]]`
+
+Assignment rules, first match wins. A rule must give at least one criterion.
+
+| Key | Default | |
+| --- | --- | --- |
+| `name` | required | unique; letters, digits, `_`, `.`, `-`, at most 64 characters |
+| `detector` | `[]` | any of the incident's detectors is one of these |
+| `site` | `[]` | the sensor's site is one of these |
+| `sensor_tag` | `[]` | any of the sensor's tags is one of these |
+| `tenant` | `[]` | the sensor's tenant is one of these |
+| `min_score` | `0` | the incident's running score is at least this |
+| `severity` | `"medium"` | the case's severity |
+| `owner`, `group` | `""` | the case's owner and assignee group |
+| `tags` | `[]` | the case's tags, at most 20 |
+| `group_by` | `"source"` | `source`, `actor` or `rule`: which matches share one open case |
+| `title` | `""` | the case title; empty is `<name>: <what it grouped on>` |
 
 ## `[secrets]`
 
@@ -1084,6 +1245,7 @@ written as a reference. Changing it needs a restart.
 | `region` | `""` | falls back to `AWS_REGION`, then `AWS_DEFAULT_REGION`; an ARN's own region wins |
 | `endpoint` | `""` | Secrets Manager endpoint override (a VPC endpoint); empty is the regional default |
 | `sts_endpoint` | `""` | STS endpoint override, for web identity |
+| `kms_endpoint` | `""` | experimental. KMS endpoint override for `[store.file] kms = "aws-kms:…"`; empty is `https://kms.<key region>.amazonaws.com` |
 | `imds_endpoint` | `"http://169.254.169.254"` | the instance metadata service |
 | `credentials` | `"auto"` | `"auto"` (environment, then web identity, then IMDSv2), `"env"`, `"web-identity"` or `"imds"` |
 
@@ -1094,6 +1256,7 @@ written as a reference. Changing it needs a restart.
 | `credentials_file` | `""` | a service-account JSON key; falls back to `GOOGLE_APPLICATION_CREDENTIALS`, then the metadata server |
 | `endpoint` | `"https://secretmanager.googleapis.com"` | |
 | `metadata_endpoint` | `"http://metadata.google.internal"` | |
+| `kms_endpoint` | `"https://cloudkms.googleapis.com"` | experimental. Cloud KMS, for `[store.file] kms = "gcp-kms:…"`; a regional endpoint (`https://cloudkms.<location>.rep.googleapis.com`) keeps calls in the key's location |
 
 ### `[secrets.azure]`
 
@@ -1107,6 +1270,103 @@ written as a reference. Changing it needs a restart.
 | `authority` | `"https://login.microsoftonline.com"` | |
 | `imds_endpoint` | `"http://169.254.169.254"` | |
 | `federated_token_file` | `""` | for `workload-identity`; falls back to `AZURE_FEDERATED_TOKEN_FILE` |
+
+## `[residency]`
+
+Experimental. With `region` set, loading refuses a configuration that sends data to an endpoint
+not declared in that region; an endpoint written as a secret reference is checked once resolved.
+See [data residency](../operations/residency.md).
+
+| Key | Default | |
+| --- | --- | --- |
+| `region` | `""` | a short lower-case region name: `eu`, `uk`, `ch`, `us`, `ca`, `au`, `jp`… Empty is off |
+| `allowed_hosts` | `[]` | hosts, or `.suffix`es, declared to be in `region` |
+| `hosts` | `{}` | host or `.suffix` → region, such as `{ "acme.atlassian.net" = "eu" }`; the most specific entry wins, and it wins over what a host name says |
+| `exceptions` | `[]` | sections allowed to send outside the region on purpose, warned about instead of refused: `store.redis`, `store.elastic`, `store.file.kms`, `syslog`, `splunk`, `kafka`, `otel`, `webhooks`, `management.webhooks`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `reputation.abuseipdb`, `reputation.greynoise`, `blockpush.cloudflare`, `blockpush.aws`, `blockpush.azure`, `secrets.vault`, `secrets.aws`, `secrets.gcp`, `secrets.azure` |
+| `tenant_regions` | `{}` | tenant → region, replacing `region` on a sensor whose `[sensor] tenant` is listed |
+| `private_is_local` | `true` | loopback, private and link-local addresses count as in the region |
+
+`allowed_hosts` or `exceptions` without a region (or `tenant_regions`) is an error, since nothing
+would be checked.
+## `[blockpush]`
+
+[Block push](../responses/block-push.md): proven attackers onto your own edge's blocklists, with
+expiry, a size ceiling and optional four-eyes approval. Experimental, off by default. Changing it
+needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | enabled with no connector enabled is an error, and so is a connector enabled under a disabled `[blockpush]` |
+| `dry_run` | `false` | decide and log everything, call no vendor |
+| `require_proof` | `true` | push only hits with a proof (`certain`) detection |
+| `min_score` | `0` | the address's cumulative score must reach this too |
+| `ttl` | `86400` | seconds (or `"24h"`) an entry stays after its latest hit; at least 60 |
+| `max_entries` | `5000` | entries per list, at most `100000` and the vendor's own ceiling (Cloudflare list and AWS IP set 10000, Azure rule 600); past it the oldest sighting is removed first |
+| `max_calls_per_minute` | `30` | vendor calls per connector, 1–600 |
+| `never_block` | `[]` | addresses and CIDRs never pushed, besides the special-use ranges built in and the `[allowlist]` |
+| `skip_crawlers` | `true` | never push inside a published crawler range (when the crawler-verification detector loads them) |
+| `require_approval` | `false` | hold candidates until `approvers_min` key names other than the proposer approve |
+| `approvers_min` | `1` | 1–5 |
+| `approval_ttl` | `86400` | a candidate not approved in this long expires; an address rejected or unblocked is held back as long. At least 60 |
+| `max_pending` | `1000` | candidates queued, at most `10000`; past it new ones are dropped and counted |
+| `batch_size` | `100` | addresses per vendor call, 1–1000 (and the vendor's own batch limit) |
+| `flush_interval_ms` | `5000` | 1000–600000 |
+| `max_attempts` | `5` | failed calls before a batch is dropped and logged, 1–20 |
+| `timeout_ms` | `10000` | per vendor call, 1000–60000 |
+| `state_path` | `""` | a 0600 file holding the entries and their expiry, so a restart still removes what it added |
+
+The policy keys (`dry_run`, `require_proof`, `min_score`, `ttl`, `max_entries`,
+`max_calls_per_minute`) can be set again in each connector section below, overriding these.
+
+### `[blockpush.cloudflare]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `mode` | `"list"` | `"list"` (items on an account IP list; needs `account_id` and `list_id`) or `"access_rules"` (one IP Access Rule per address; needs `zone_id` or `account_id`) |
+| `api_token` | `""` | required when enabled; a secret reference is best; falls back to `CLOUDFLARE_API_TOKEN` |
+| `account_id`, `list_id`, `zone_id` | `""` | |
+| `endpoint` | `"https://api.cloudflare.com/client/v4"` | |
+
+### `[blockpush.aws]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | credentials from [`[secrets.aws]`](#secretsaws) |
+| `region` | `""` | falls back to `[secrets.aws] region`, then `AWS_REGION`; must be `us-east-1` or empty with `CLOUDFRONT` |
+| `scope` | `"REGIONAL"` | or `"CLOUDFRONT"` |
+| `ip_set_name`, `ip_set_id` | `""` | required when enabled |
+| `ip_set_v6_name`, `ip_set_v6_id` | `""` | an IPv6 set, both or neither; without one IPv6 addresses are skipped |
+| `endpoint` | `""` | a VPC endpoint or a test server |
+
+### `[blockpush.azure]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | token from [`[secrets.azure]`](#secretsazure), for Resource Manager |
+| `kind` | `"front-door"` | or `"application-gateway"` |
+| `subscription_id`, `resource_group`, `policy_name` | `""` | required when enabled |
+| `rule_name` | `"HackerpotBlock"` | letters and digits, starting with a letter |
+| `priority` | `90` | 1–100 for Application Gateway |
+| `endpoint` | `"https://management.azure.com"` | a sovereign cloud's Resource Manager |
+
+### `[blockpush.edl]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | serves `GET /blockpush/edl.txt` (scope `edl:read`); needs `[management]` |
+| `secret` | `""` | HMAC-SHA256 key for `X-Hackerpot-Signature`; at least 14 bytes in FIPS mode |
+
+## `[rules]`
+
+[Rule packs](../detection/rules-as-code.md): signed, declarative detection rules loaded at startup.
+Experimental. Reloads on `SIGHUP`.
+
+| Key | Default | |
+| --- | --- | --- |
+| `packs` | `[]` | pack directories or `.tar`/`.tgz` files, at most 32 |
+| `signers` | `[]` | trusted PEM public keys, as paths or inline PEM: Ed25519, ECDSA P-256 or P-384 (ECDSA only in FIPS mode). Required when `packs` is set, unless `allow_unsigned` |
+| `allow_unsigned` | `false` | load packs with no signature; for a lab |
 
 ## Deprecated keys
 

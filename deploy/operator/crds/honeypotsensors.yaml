@@ -1,0 +1,101 @@
+# HoneypotSensor: a sensor the operator runs (a Deployment, the honeypot Service, an internal
+# management Service, the config in a ConfigMap and a generated management key), or, with
+# spec.external, one running elsewhere that the operator only talks to. See
+# docs/integration/operator.md.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: honeypotsensors.hackerpot.osqd.dev
+spec:
+  group: hackerpot.osqd.dev
+  scope: Namespaced
+  names:
+    kind: HoneypotSensor
+    listKind: HoneypotSensorList
+    plural: honeypotsensors
+    singular: honeypotsensor
+    shortNames: [hps]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Ready
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Ready")].status
+        - name: Replicas
+          type: integer
+          jsonPath: .status.readyReplicas
+        - name: Management
+          type: string
+          jsonPath: .status.managementUrl
+          priority: 1
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                image:
+                  type: string
+                  description: The sensor image. Default ghcr.io/osqd-ts/hackerpot at the operator's own version.
+                replicas:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                config:
+                  type: string
+                  maxLength: 524288
+                  description: The sensor's hackerpot.toml. The listeners are set through the environment.
+                honeypotPort:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                servicePort:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                serviceType:
+                  type: string
+                  enum: [ClusterIP, NodePort, LoadBalancer]
+                managementPort:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                managementKeySecret:
+                  type: object
+                  required: [name, key]
+                  properties:
+                    name: { type: string }
+                    key: { type: string }
+                resources:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                external:
+                  type: object
+                  required: [url, apiKeySecret]
+                  properties:
+                    url:
+                      type: string
+                      pattern: "^https?://"
+                    apiKeySecret:
+                      type: object
+                      required: [name, key]
+                      properties:
+                        name: { type: string }
+                        key: { type: string }
+                    caSecret:
+                      type: object
+                      required: [name, key]
+                      properties:
+                        name: { type: string }
+                        key: { type: string }
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

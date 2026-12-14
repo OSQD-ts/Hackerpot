@@ -37,6 +37,7 @@ The scripts you will use most:
 | `npm run check` | typecheck, lint, tests and the docs link check — what to run before a pull request |
 | `npm run docs:check` | every local markdown link and heading anchor resolves |
 | `npm run bench:guard` | fail if the request path got materially slower |
+| `npm run fuzz` / `fuzz:smoke` | seeded hostile input against every parser and emulator; failures saved for `npm test` to replay (see [fuzzing](docs/testing/fuzzing.md)) |
 | `npm run check:package` | build, pack, install into an empty project, load as ESM, CJS and a command |
 | `npm run client:build` / `client:check` | bundle the dashboard's browser code (runs before build, test and typecheck) |
 | `npm run generate:nginx` | emit the nginx edge-capture files into `nginx/` |

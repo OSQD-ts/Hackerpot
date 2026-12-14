@@ -42,6 +42,9 @@ const STATIC_TIMESTAMP = "2024-01-01T00:00:00.000Z";
 /** Largest `count` a STIX sighting may carry. */
 const MAX_SIGHTING_COUNT = 999_999_999;
 
+/** The largest time value a `Date` represents (ECMA-262 §21.4.1.1). */
+const MAX_DATE_MS = 8.64e15;
+
 export type StixObject = { type: string; id: string } & Record<string, unknown>;
 
 export interface StixBundle {
@@ -130,7 +133,9 @@ export function buildStixObjects(sources: readonly ObservedSource[], options: Pi
   const perSource: StixObject[] = [];
   for (const source of sources) {
     const indicatorId = stixIndicatorId(options.sensorName, source.ip);
-    const validUntil = new Date(Date.parse(source.lastSeen) + ttlMs).toISOString();
+    // Clamped to the last instant a Date can hold: a record dated near it (a damaged store line
+    // is enough) would otherwise push the expiry past it and throw out of the whole export.
+    const validUntil = new Date(Math.min(Date.parse(source.lastSeen) + ttlMs, MAX_DATE_MS)).toISOString();
     const detectorsText = source.detectors.length > 0 ? ` Detectors: ${source.detectors.join(", ")}.` : "";
     perSource.push({
       type: "indicator",

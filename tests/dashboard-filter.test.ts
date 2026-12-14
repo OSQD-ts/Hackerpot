@@ -167,6 +167,15 @@ describe("what it refuses to do", () => {
     }
   });
 
+  // Found by the fuzzer (tests/fuzz/corpus/dashboard-query): the text reader accepts nesting the
+  // compiler refuses, and the refusal threw out of the feed's render.
+  it("never throws on nesting deeper than the compiler takes, and matches nothing", () => {
+    const deep = `${"$not (ip:203.0.113.0/24 $or ".repeat(20)}path:wp-login`;
+    expect(() => parseQuery(deep)).not.toThrow();
+    expect(() => queryMatcher(deep)).not.toThrow();
+    expect(matches(deep)).toBe(false);
+  });
+
   it("matches everything when nothing was asked", () => {
     expect(matches("")).toBe(true);
     expect(matches("   ")).toBe(true);

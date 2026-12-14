@@ -360,6 +360,26 @@ key_file = ""
 # Retired keys, kept so lines they sealed still read (HIT_LOG_OLD_KEYS, comma-separated).
 # After a rotation run `hackerpot store rekey`, then drop the old key from here.
 old_keys = []
+# A reputation verdict arrives after its hit was written. With annotations on, it is kept by
+# appending an annotation line ({"annotates":"<hit id>",...}, sealed like every other line)
+# that every read merges into the hit. Off by default: log shippers tailing this file would
+# see a line that is not an incident. Off, the verdict reaches only later hits. Experimental.
+annotations = false
+# Envelope encryption: a key service holds the key that wraps the data key, in place of
+# key/key_file (experimental; env: HIT_LOG_KMS). One of
+#   "aws-kms:arn:aws:kms:eu-central-1:111122223333:key/<id>"
+#   "gcp-kms:projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>"
+#   "azure-kv-key:<vault>/<key>"          "vault-transit:<mount>/<key>"
+# Logins come from [secrets]. The data key is made on first start, kept wrapped in
+# kms_key_file, unwrapped once per process (memory only), and rotated by
+# `hackerpot store rekey`. Also seals the triage file and the honeytoken registry.
+# Back the key file up with the data: without it nothing opens. See
+# docs/operations/privacy.md, "Keys in a key service".
+kms = ""
+# Where the wrapped data keys are kept. Empty: <path>.keys.json. May hold {tenant}.
+kms_key_file = ""
+# One data key per [sensor] tenant, each wrapped with the tenant bound as context.
+kms_per_tenant = false
 
 [store.redis]
 # Share scores across replicas behind a load balancer. Setting a url enables it.
@@ -517,6 +537,7 @@ region = ""                 # env: AWS_REGION; an ARN's own region wins for that
 # Overrides, for a VPC endpoint or a test double. Empty: the regional defaults.
 endpoint = ""
 sts_endpoint = ""
+kms_endpoint = ""           # [store.file] kms = "aws-kms:…"; empty: https://kms.<key region>.amazonaws.com
 imds_endpoint = "http://169.254.169.254"
 # "auto" tries AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, then web identity
 # (AWS_WEB_IDENTITY_TOKEN_FILE + AWS_ROLE_ARN, as EKS IRSA sets them), then IMDSv2.
@@ -528,6 +549,9 @@ credentials = "auto"
 credentials_file = ""
 endpoint = "https://secretmanager.googleapis.com"
 metadata_endpoint = "http://metadata.google.internal"
+# Cloud KMS, for [store.file] kms = "gcp-kms:…". A regional endpoint
+# (https://cloudkms.<location>.rep.googleapis.com) keeps the calls in the key's location.
+kms_endpoint = "https://cloudkms.googleapis.com"
 
 [secrets.azure]
 # "managed-identity" (IMDS, or App Service's IDENTITY_ENDPOINT), "client-credentials" or
@@ -542,6 +566,30 @@ endpoint = ""
 authority = "https://login.microsoftonline.com"
 imds_endpoint = "http://169.254.169.254"
 federated_token_file = ""   # env: AZURE_FEDERATED_TOKEN_FILE
+
+# ── Data residency (off by default, experimental) ─────────────────────────────
+# With region set, startup refuses a configuration that would send data (stores, SIEM
+# sinks, webhooks, paging, reputation lookups, the key service, secret providers in use)
+# to an endpoint not declared in that region. A host is in a region when hosts or
+# allowed_hosts say so, when its name says so (kms.eu-central-1.amazonaws.com,
+# api.eu.opsgenie.com, *.europe-west3.rep.googleapis.com), or when it is a private
+# address. Everything else is refused until declared. This checks configuration only:
+# it cannot prove where a service stores data. See docs/operations/residency.md, and
+# `hackerpot residency check` for the table.
+[residency]
+# eu, uk, ch, us, ca, au, jp… Empty: off.
+region = ""
+# Hosts, or .suffixes, declared to be in region.
+allowed_hosts = []
+# Host or .suffix → region, for endpoints whose name does not say: { "acme.atlassian.net" = "eu" }.
+hosts = {}
+# Sections allowed to send outside the region on purpose: warned, not refused.
+# e.g. ["reputation.abuseipdb"] (AbuseIPDB and GreyNoise serve from the US only).
+exceptions = []
+# Tenant → region, replacing region on a sensor whose [sensor] tenant is listed.
+tenant_regions = {}
+# Loopback, private and link-local addresses count as in the region (your own network).
+private_is_local = true
 
 
 # ── Threat-intel ingest (off by default) ─────────────────────────────────────
@@ -1884,6 +1932,14 @@ webhook_global_max_per_minute = 0
 # tls_ca = "/etc/hackerpot/tls/clients-ca.pem"
 client_auth = "none"
 client_cert_auth_only = false
+# Request budgets (experimental). Each admitted identity (a key, a token's subject, the
+# client certificate) may make rate_limit requests a minute: a bucket holding one minute's
+# allowance that refills evenly. Past it the answer is 429 with Retry-After, counted as
+# hackerpot_management_refused_total{reason="throttled"}. A key's own rate_limit wins; 0
+# there is unlimited. tenant_rate_limit is shared by every key and token bound to a tenant.
+# 0 is unlimited. Changing these needs a restart; a key's own limit reloads with the keys.
+rate_limit = 0
+tenant_rate_limit = 0
 
 # Named keys with scopes. api_keys above stay full-access keys; these may read only what
 # their scopes allow, and a call outside them is answered 403 (a wrong key is 401). The
@@ -1909,6 +1965,49 @@ client_cert_auth_only = false
 # feed and /metrics (their own counters only); routes that cannot be limited to a
 # tenant (/oplog) refuse it. Leave it out for a key that reads every tenant.
 # tenants = ["acme"]
+# Requests per minute for this key, overriding [management] rate_limit; 0 is unlimited.
+# rate_limit = 120
+
+# Bearer tokens from your identity provider (experimental), accepted beside the keys:
+# short-lived, named for a person or workload, and revoked by disabling the identity. A
+# token is verified against the provider's JWKS (fetched with a deadline, cached for
+# jwks_refresh_seconds, fetched again early when a token names a key it lacks); iss must
+# equal issuer, aud name one of audience, and exp, nbf and iat hold within clock_skew_seconds.
+# Only asymmetric algorithms are accepted (none and HS* never are; FIPS mode drops EdDSA).
+# The subject is the actor: the operator log records it as jwt:<subject>. Setting issuer
+# turns it on; changing anything here needs a restart.
+[management.jwt]
+# enabled = true            # on when issuer is set
+issuer = ""
+# issuer = "https://auth.example.com/application/o/hackerpot/"
+audience = []
+# audience = ["hackerpot-management"]
+jwks_url = ""
+# jwks_url = "https://auth.example.com/application/o/hackerpot/jwks/"
+algorithms = []             # empty: RS256, ES256, EdDSA
+clock_skew_seconds = 60
+# A token living longer than this (exp - iat) is refused, so a provider issuing day-long
+# tokens does not quietly make them as durable as a key. 60 to 604800.
+max_lifetime_seconds = 86400
+subject_claim = "sub"
+# Claims whose values are looked up in [management.jwt.scopes]: a space-separated string
+# (scope) or an array (scp, groups, roles). Dotted paths reach nested claims
+# ("realm_access.roles"). Values not in the table grant nothing; a token granted nothing is 403.
+scope_claims = ["scope", "scp"]
+# With tenant_claims set, a token must map to at least one tenant in
+# [management.jwt.tenants]; "*" there means every tenant.
+tenant_claims = []
+# tenant_claims = ["groups"]
+jwks_refresh_seconds = 3600
+jwks_timeout_ms = 5000
+# Requests per minute per subject; unset takes [management] rate_limit, 0 is unlimited.
+# rate_limit = 60
+# [management.jwt.scopes]
+# "hackerpot:read" = ["incidents:read", "stats:read"]
+# "hackerpot-admins" = ["admin"]
+# [management.jwt.tenants]
+# "acme-soc" = ["acme"]
+# "provider-soc" = ["*"]
 
 # ── Operator log ─────────────────────────────────────────────────────────────
 # An append-only record of what operators did: SIGHUP reloads and what they changed,
@@ -1928,6 +2027,26 @@ keep = 10
 # Also send every entry to the [syslog] collector, when one is configured. A copy kept
 # off this host is what shows a log whose newest entries were cut off.
 syslog = true
+# Also send every entry to the [splunk] and [kafka] sinks (experimental), whole, with its
+# seq, hash and prev, so the collector can recompute each hash and check every link. Splunk
+# gets sourcetype hackerpot:oplog; Kafka the key hackerpot-oplog, one partition, in order.
+ship = false
+
+# Anchoring (experimental): the chain head time-stamped by an RFC 3161 authority, so a
+# rewritten chain or a cut-off tail is found by `hackerpot oplog verify`, not only an edit.
+# Only the 32-byte head hash is sent. Tokens are verified against ca_file before they are
+# kept, in <path>.anchors beside the log. A tick with nothing new sends nothing.
+# `hackerpot oplog anchor` anchors now. Setting tsa_url turns it on.
+[oplog.anchor]
+# enabled = true            # on when tsa_url is set
+tsa_url = ""
+# tsa_url = "http://timestamp.example.com/tsa"
+# The PEM bundle the authority's certificate chains to. Required.
+ca_file = ""
+# ca_file = "/etc/hackerpot/tsa-ca.pem"
+interval = "1h"             # 0: only `hackerpot oplog anchor`; else at least 60 seconds
+# policy = "1.3.6.1.4.1.4146.2.3"   # a policy OID to ask for; unset leaves it to the authority
+timeout_ms = 10000
 
 # ── Security ─────────────────────────────────────────────────────────────────
 # FIPS mode: only FIPS 140-3 approved algorithms. With it on, the service refuses to
@@ -1977,6 +2096,241 @@ retention = 0
 # How often the suppression list is re-read from the store, so a suppression made on
 # another replica or dashboard applies here within this many seconds (at most 3600).
 refresh_seconds = 10
+
+# ── Several replicas ─────────────────────────────────────────────────────────
+# More than one copy of this service behind a load balancer, sharing [store.redis].
+# Redis already shares scores, blocks, triage and policy history; this stops every
+# replica from running the same timers. One replica holds a lease (SET NX PX on the
+# [store.redis] connection, renewed, fenced) and alone runs the Redis and Elasticsearch
+# retention sweeps, the triage expiry sweep and the paging sinks' resolve, forget and
+# hourly-summary sweep; the paging sinks keep their groups in Redis, so an attack opens
+# one alert across every replica and the hourly cap is shared. A Redis error falls back
+# to this replica alone (an alert twice, never none) and is counted. Leadership never
+# affects /ready. Needs [store.redis]. See docs/operations/high-availability.md.
+# Changing anything here needs a restart.
+[cluster]
+enabled = false
+# How long the lease lasts without renewal, ms (1000 to 300000). A leader that crashes is
+# replaced within lease_ms + renew_ms; a leader that cannot reach Redis stops running the
+# jobs slightly before its lease could expire on the server.
+lease_ms = 15000
+# How often the leader renews and the others poll, ms: at least 200 and at most half of
+# lease_ms, so one failed renewal never loses the lease.
+renew_ms = 5000
+# This replica's name in the lease and in log lines. Empty: host name, process id and a
+# random suffix. HACKERPOT_REPLICA_ID overrides it (the Helm chart sets the pod name).
+replica_id = ""
+# ── Cases ────────────────────────────────────────────────────────────────────
+# Explicit cases on top of triage: an analyst (or an assignment rule below) opens a case,
+# merges incidents and whole addresses or actors into it, splits them out again, links
+# related cases, and works it with a severity, owner, assignee group, tags, a timeline
+# and a comment thread. Kept in the triage store above, so it needs [triage] enabled and
+# shares its backend and encryption. Read and changed at /cases on the management API
+# (incidents:read to read, triage:write to change), on the dashboard's Cases screen (the
+# triage control), and read with `hackerpot cases list|show`. See docs/operations/cases.md.
+[cases]
+enabled = false
+# Cases kept (at most 100000); past this the least recently updated closed case goes first.
+max_cases = 5000
+# Incidents one case holds (at most 5000); past it an add is refused, not rotated in.
+max_incidents = 500
+# Timeline events one case keeps (10 to 2000); past it the oldest rotate out and are counted.
+max_timeline = 200
+# How often response-time targets are checked (1 to 3600 seconds, or "1m").
+check_seconds = 60
+# Recorded incidents waiting for the assignment rules (at most 100000). The rules run off
+# the request path; past this new incidents skip them and are counted.
+max_queue = 1000
+
+# Response-time targets per severity: time to acknowledge (the case leaves "new") and time
+# to resolve (it is resolved or closed as a false positive), counted from when the case was
+# opened. 0 is no target. A passed target is a breach: recorded once on the case, counted in
+# hackerpot_case_sla_breaches_total{severity,kind}, shown on the dashboard, and escalated
+# once to [cases.escalation]. At most "90d". Every process with cases checks targets; see
+# the docs for running several replicas.
+[cases.sla.critical]
+acknowledge = 0
+resolve = 0
+# [cases.sla.critical]
+# acknowledge = "15m"
+# resolve = "4h"
+[cases.sla.high]
+acknowledge = 0
+resolve = 0
+[cases.sla.medium]
+acknowledge = 0
+resolve = 0
+[cases.sla.low]
+acknowledge = 0
+resolve = 0
+
+# Who is told about a breach, once per breach. webhook_url receives a POST of
+# {"type":"case-sla-breach","breach":{...}}, signed with webhook_secret like the incident
+# webhooks (X-Hackerpot-Signature and -V2). paging names running paging sinks
+# ("pagerduty", "opsgenie", "servicenow", "jira"), each of which must be enabled; a breach
+# opens one alert through that sink's own queue and retries. max_per_hour caps escalations
+# across every case (0 sends none); a breach past it is still recorded and counted.
+[cases.escalation]
+webhook_url = ""
+webhook_secret = ""
+timeout_ms = 10000
+paging = []
+max_per_hour = 30
+
+# Assignment rules: a recorded incident matching a rule opens a case, or joins the rule's
+# open case for the same source (group_by = "source"), actor ("actor", the fingerprint,
+# else the address) or for everything the rule matches ("rule"). First match wins; every
+# criterion given must match, and a list matches any of its entries. A rule must give at
+# least one of detector, site, sensor_tag, tenant or min_score. Suppressed incidents are
+# skipped. Evaluated from a bounded queue, never on the request path.
+# [[cases.rules]]
+# name = "credential-stuffing"
+# detector = ["credential-stuffing", "honeytoken"]
+# site = ["eu-west"]
+# sensor_tag = ["edge"]
+# tenant = ["acme"]
+# min_score = 60
+# severity = "high"
+# owner = "alice"
+# group = "soc-l1"
+# tags = ["credentials"]
+# group_by = "source"
+# title = "Credential stuffing"
+# ── Block push ───────────────────────────────────────────────────────────────
+# Experimental. Puts proven attackers on your own edge's blocklists: a Cloudflare list,
+# an AWS WAF IP set, an Azure WAF custom rule, or a feed your firewall polls from the
+# management API. Each entry expires after `ttl` and each list stays under `max_entries`
+# (oldest sighting evicted first). Changes are batched and rate-limited, retried, and every
+# one goes into the operator log. A vendor that fails never touches the request path. Only
+# lists you own, for traffic aimed at your own systems. Changing it needs a restart. One
+# process should push: replicas would each add their own entries. See
+# docs/responses/block-push.md.
+[blockpush]
+enabled = false
+# Decide and log everything, call no vendor. Turn it on first.
+dry_run = false
+# Push only hits with a proof detection (`certain`). A score is a sum of guesses, and a
+# guess at the edge refuses a customer the whole site.
+require_proof = true
+# The address's cumulative score must reach this too.
+min_score = 0
+# How long an entry stays after its latest hit, e.g. "24h". At least 60 seconds.
+ttl = 86400
+# Entries per list (at most 100000; Cloudflare lists and AWS IP sets hold 10000, the
+# Azure rule 600). Past it the entry with the oldest hit is removed first.
+max_entries = 5000
+# Vendor calls a minute, per connector (1–600).
+max_calls_per_minute = 30
+# Never pushed, besides the private, loopback, link-local, CGNAT and multicast ranges built
+# in and the [allowlist]: your offices, partners, monitoring.
+never_block = []
+# Never push an address inside a published crawler range, when the crawler-verification
+# detector has loaded them.
+skip_crawlers = true
+# Hold each candidate until `approvers_min` people (management key names) other than its
+# proposer approve it. A hand nomination always needs approval by somebody else.
+require_approval = false
+approvers_min = 1
+# A candidate not approved within this expires; an address rejected or unblocked by hand is
+# held back for as long.
+approval_ttl = 86400
+max_pending = 1000
+batch_size = 100
+flush_interval_ms = 5000
+# Failed calls retried this often before the batch is dropped (and logged).
+max_attempts = 5
+timeout_ms = 10000
+# Where the entries and their expiry are kept, so a restart still removes what it added.
+# Empty: entries pushed before a restart stay until removed at the vendor.
+state_path = ""
+
+# Each connector takes dry_run, require_proof, min_score, ttl, max_entries and
+# max_calls_per_minute of its own, defaulting to the values above.
+[blockpush.cloudflare]
+enabled = false
+# "list": items on an account IP list a WAF rule references (ip.src in $list).
+# "access_rules": one IP Access Rule per address, on zone_id or the account.
+mode = "list"
+# A token with Account Filter Lists Edit (or Firewall Access Rules Edit). Best as a
+# secret reference; falls back to CLOUDFLARE_API_TOKEN.
+api_token = ""
+account_id = ""
+list_id = ""
+zone_id = ""
+endpoint = "https://api.cloudflare.com/client/v4"
+# Overrides of the [blockpush] policy for this connector alone:
+# dry_run = false
+# require_proof = true
+# min_score = 0
+# ttl = 86400
+# max_entries = 5000
+# max_calls_per_minute = 30
+
+[blockpush.aws]
+enabled = false
+# Credentials come from [secrets.aws]: wafv2:GetIPSet and wafv2:UpdateIPSet on the sets.
+# Empty region: [secrets.aws] region, then AWS_REGION. CLOUDFRONT is always us-east-1.
+region = ""
+scope = "REGIONAL"
+ip_set_name = ""
+ip_set_id = ""
+# An IP set holds one family: IPv6 addresses need a set of their own.
+ip_set_v6_name = ""
+ip_set_v6_id = ""
+endpoint = ""
+# Overrides of the [blockpush] policy for this connector alone:
+# dry_run = false
+# require_proof = true
+# min_score = 0
+# ttl = 86400
+# max_entries = 5000
+# max_calls_per_minute = 30
+
+[blockpush.azure]
+enabled = false
+# "front-door" or "application-gateway" (priority 1–100 there). The token comes from
+# [secrets.azure], for Resource Manager.
+kind = "front-door"
+subscription_id = ""
+resource_group = ""
+policy_name = ""
+# The custom rule kept in the policy: created with the first address, removed with the last.
+rule_name = "HackerpotBlock"
+priority = 90
+endpoint = "https://management.azure.com"
+# Overrides of the [blockpush] policy for this connector alone:
+# dry_run = false
+# require_proof = true
+# min_score = 0
+# ttl = 86400
+# max_entries = 600   # the most one Azure match condition holds
+# max_calls_per_minute = 30
+
+[blockpush.edl]
+enabled = false
+# The feed at GET /blockpush/edl.txt (scope edl:read). With a secret, each response carries
+# X-Hackerpot-Signature: sha256=<HMAC of the body>.
+secret = ""
+# Overrides of the [blockpush] policy for this connector alone:
+# dry_run = false
+# require_proof = true
+# min_score = 0
+# ttl = 86400
+# max_entries = 5000
+# max_calls_per_minute = 30
+
+# ── Rule packs ───────────────────────────────────────────────────────────────
+# Experimental. Signed packs of declarative detection rules, verified and loaded at
+# startup and on a SIGHUP that changes this section. A pack that fails verification
+# stops the service. See docs/detection/rules-as-code.md.
+[rules]
+# Pack directories or .tar/.tgz files.
+packs = []
+# PEM public keys (paths or inline PEM) whose signatures are trusted: Ed25519, or ECDSA
+# P-256/P-384 (only ECDSA in FIPS mode).
+signers = []
+# Load packs with no signature. For a lab only.
+allow_unsigned = false
 
 # ── Metrics only ─────────────────────────────────────────────────────────────
 # A listener that serves the same Prometheus exposition at `path`, plus the /health
@@ -2036,7 +2390,7 @@ title = "hackerpot"
 # username = "ops"
 # password = "…"            # or DASHBOARD_PASSWORD
 # token = "…"               # or DASHBOARD_TOKEN, at least 16 characters
-# auth = "none"             # or "oidc" / "forward_auth": see the two sections below
+# auth = "none"             # or "oidc" / "saml" / "forward_auth": see the sections below
 # What the one username/password or token account may do: "viewer" (read only),
 # "analyst" (also try a request and preview a policy) or "admin" (every control
 # granted below). Single sign-on and forward auth take roles from their [roles].
@@ -2092,9 +2446,10 @@ suppress = false
 retire_honeytokens = false
 
 # Single sign-on against an OpenID Connect provider (authentik, Keycloak, Okta, Entra
-# ID), used when [dashboard] auth = "oidc". The authorization code flow with PKCE; the ID
-# token is verified here (signature against the provider's keys, issuer, audience,
-# expiry, nonce) and a session is kept on the server. The browser gets an opaque cookie:
+# ID), used when [dashboard] auth = "oidc" (for SAML 2.0, see [dashboard.saml] below).
+# The authorization code flow with PKCE; the ID token is verified here (signature against
+# the provider's keys, issuer, audience, expiry, nonce) and a session is kept on the
+# server. The browser gets an opaque cookie:
 # HttpOnly, SameSite=Lax, and Secure with the __Host- prefix when redirect_uri is https.
 # Plain http is accepted only on a loopback host. See docs/operations/single-sign-on.md.
 [dashboard.oidc]
@@ -2178,6 +2533,84 @@ viewer = []
 # [dashboard.forward_auth.tenants]
 # "*" = ["soc-analysts"]
 # acme = ["acme-security"]
+
+# Single sign-on against a SAML 2.0 identity provider (authentik, Keycloak, Entra ID,
+# Okta), used when [dashboard] auth = "saml". SP-initiated: the AuthnRequest goes out by
+# HTTP-Redirect and the Response comes back by HTTP-POST to <base_path>/auth/saml/acs.
+# The XML signature (on the Response or the Assertion) is verified against the identity
+# provider's certificates with Exclusive C14N and RSA-SHA256 or ECDSA-SHA256; SHA-1 is
+# refused, encrypted assertions are refused (turn assertion encryption off for this
+# application), and the response must answer a request this browser started. Sessions,
+# roles and tenants work as for [dashboard.oidc]. This dashboard's own metadata is served
+# at <base_path>/auth/saml/metadata. Sign-out is local. See docs/operations/single-sign-on.md.
+[dashboard.saml]
+# The identity provider's metadata: a URL (https) or a file read at startup. Either
+# gives its entity id, its HTTP-Redirect sign-on URL and its signing certificates.
+# idp_metadata_url = "https://auth.example.com/application/saml/hackerpot/metadata/"
+# idp_metadata_file = "/etc/hackerpot/idp-metadata.xml"
+# Without metadata, all three of these; with it, each overrides the metadata's.
+# idp_certificates pins the signing certificates (PEM text or PEM file paths), so a
+# metadata URL that starts serving another key changes nothing.
+idp_entity_id = ""
+idp_sso_url = ""
+idp_certificates = []
+# This dashboard's entity id at the identity provider (the Audience it must name) and its
+# assertion consumer service URL: <base_path>/auth/saml/acs as a browser reaches it,
+# https except on a loopback host.
+# sp_entity_id = "https://hackerpot.example.com/saml"
+# acs_url = "https://hackerpot.example.com/auth/saml/acs"
+# Which attributes hold the name people read (empty: the Subject's NameID), the email
+# and the groups. Entra ID: "http://schemas.microsoft.com/ws/2008/06/identity/claims/groups";
+# authentik: "http://schemas.xmlsoap.org/claims/Group".
+name_attribute = ""
+email_attribute = "email"
+groups_attribute = "groups"
+# The NameIDPolicy Format to ask for. Empty asks for none in particular.
+name_id_format = ""
+default_role = "none"
+# Require the Assertion itself to be signed, not only the Response around it.
+want_assertions_signed = false
+session_idle_ms = 1800000
+# Also capped by the assertion's SessionNotOnOrAfter.
+session_max_ms = 43200000
+max_sessions = 1000
+# At most 300000: a longer window is an allowance for replaying old assertions.
+clock_skew_ms = 60000
+# How long fetched metadata is trusted; a failed refresh keeps the metadata in use.
+metadata_ttl_ms = 3600000
+
+# Identity provider groups per role, as for [dashboard.oidc.roles].
+[dashboard.saml.roles]
+admin = []
+analyst = []
+viewer = []
+
+# Groups per tenant from the groups attribute, as for [dashboard.oidc.tenants].
+# [dashboard.saml.tenants]
+# "*" = ["soc-analysts"]
+# acme = ["acme-security"]
+
+# SCIM 2.0 provisioning of the people who sign in, at <base_path>/scim/v2 (Users and
+# Groups: create, get, list with `userName eq`, PATCH, PUT, DELETE). With it enabled, a
+# single sign-on sign-in (auth = "oidc", "saml" or "forward_auth") needs a provisioned,
+# active user, every request re-checks it, and deactivating, deleting or regrouping
+# somebody at the identity provider ends their dashboard sessions at once. Groups pushed
+# by SCIM add to the ones the sign-in carries, for the role and tenant maps. See
+# docs/operations/scim.md.
+[dashboard.scim]
+enabled = false
+# The bearer token the identity provider presents: 32 characters or more, or a secret
+# reference. Or token_sha256, its SHA-256 in hex, so this file never holds it.
+# token = "…"               # or DASHBOARD_SCIM_TOKEN
+token_sha256 = ""
+# "memory" forgets everybody on restart (the identity provider pushes again on its next
+# cycle); "file" keeps one JSON file (mode 0600); "redis" shares [store.redis] between
+# dashboards, which notice each other's changes within a second.
+store = "memory"
+path = "data/scim.json"
+max_users = 10000
+max_groups = 1000
+max_members = 10000
 
 # Several sensors read as one, for `hackerpot dashboard` (serve's own dashboard reads
 # only its own engine). Every row says which sensor recorded it, counts are summed,

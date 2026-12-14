@@ -1,7 +1,8 @@
 import { applyQuery } from "./query.js";
+import type { ExclusiveRunner } from "../cluster/coordinator.js";
 import { usableScore } from "./scores.js";
 import { DEFAULT_SWEEP_INTERVAL_MS, startSweeper, type RetentionSweep } from "./retention.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import { ecsStoreDocument, hitFromEcs, isEcsDocument } from "../notify/siem.js";
 
@@ -201,6 +202,12 @@ export interface ElasticStoreOptions {
    * sweep covers every document, as before.
    */
   retentionTenant?: string;
+  /**
+   * Runs the retention sweep timer's ticks, when given: a cluster coordinator's `runExclusive`,
+   * so with several replicas only the one holding the lease sweeps. A direct `sweep()` call is
+   * never gated. @experimental
+   */
+  exclusive?: ExclusiveRunner;
 }
 
 /**
@@ -211,6 +218,12 @@ export interface ElasticStoreOptions {
 const SWEEP_MAX_DOCS = 10_000;
 /** Most documents a subject export returns: the largest `size` a plain search allows. */
 const MAX_SUBJECT_EXPORT = 10_000;
+/**
+ * Most documents one annotation may touch. A hit id is unique, so one is the expected count;
+ * the bound is there for an index another writer filled with copies, and for the text-mapped
+ * `id` of an old native index, whose candidates the script then refuses one by one.
+ */
+const MAX_ANNOTATED_DOCS = 100;
 
 /**
  * Elasticsearch / OpenSearch-backed store — dependency-free, talking to the cluster's
@@ -238,6 +251,8 @@ export class ElasticStore implements HitStore {
   private readonly stopSweeper: (() => void) | undefined;
   private policyInstalled = false;
   private readonly retentionTenant: string | undefined;
+  /** Set once the cluster refused an annotation (401/403): reported once, then not tried again. */
+  private annotateRefused = false;
 
   constructor(options: ElasticStoreOptions) {
     this.node = options.node.replace(/\/+$/, "");
@@ -261,7 +276,9 @@ export class ElasticStore implements HitStore {
     this.onSweep = options.onSweep;
     if (this.retentionSeconds > 0) {
       const report = (error: Error): void => this.onError?.(error);
-      this.stopSweeper = startSweeper(options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS, () => this.sweep(), report);
+      // The index is shared by every replica, so with several of them only one sweeps.
+      const exclusive = options.exclusive;
+      this.stopSweeper = startSweeper(options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS, () => (exclusive ? exclusive(() => this.sweep()) : this.sweep()), report);
     }
   }
 
@@ -559,6 +576,54 @@ export class ElasticStore implements HitStore {
     } catch (err) {
       this.onError?.(err instanceof Error ? err : new Error(String(err)));
       return [];
+    }
+  }
+
+  /**
+   * Adds a late field (a reputation verdict) to a document already indexed, with an
+   * `_update_by_query` on the hit's id: `id` (and its dynamic `.keyword` sub-field) in the native
+   * schema, `hackerpot.id` in the ECS one, where the verdict is kept under `hackerpot.reputation`
+   * as `ecsStoreDocument` writes it. Documents are indexed under ids the cluster picks, so the
+   * hit's own id is found by search rather than addressed directly.
+   *
+   * The script checks the stored id itself before it writes, so a loose match (the analysed
+   * text of an old index's `id`) can never annotate another incident. A verdict that arrives
+   * before the cluster's refresh made its document searchable matches nothing; the index is
+   * then refreshed once and the update tried once more, which is two requests and a refresh
+   * per verdict at most, and verdicts are bounded by the reputation lookups themselves.
+   *
+   * A key the cluster refuses the update (401/403: a key allowed to index and search but not
+   * to update) is reported once, and annotation stops for the life of the store rather than
+   * logging the same refusal for every verdict. Off the request path; may reject.
+   * @experimental
+   */
+  async annotate(id: string, patch: HitAnnotation): Promise<void> {
+    if (patch.reputation === undefined || this.annotateRefused || id === "") return;
+    await this.ensureIndex();
+    const ecs = this.schema === "ecs";
+    const body = {
+      query: ecs ? { term: { "hackerpot.id": id } } : { bool: { should: [{ term: { "id.keyword": id } }, { term: { id } }], minimum_should_match: 1 } },
+      script: {
+        lang: "painless",
+        source: ecs
+          ? "if (ctx._source.hackerpot == null || ctx._source.hackerpot.id != params.id) { ctx.op = 'noop' } else { ctx._source.hackerpot.reputation = params.r }"
+          : "if (ctx._source.id != params.id) { ctx.op = 'noop' } else { ctx._source.reputation = params.r }",
+        params: { id, r: patch.reputation },
+      },
+    };
+    const qs = `?conflicts=proceed&max_docs=${MAX_ANNOTATED_DOCS}${this.refresh ? "&refresh=true" : ""}`;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const res = await this.request("POST", `/${this.index}/_update_by_query${qs}`, body);
+      if (res.status === 404) return;
+      if (res.status === 401 || res.status === 403) {
+        this.annotateRefused = true;
+        throw new Error(`the cluster refused an update to ${this.index} (${res.status}); reputation verdicts will reach only incidents recorded after them. Grant the key the write privilege on the index to annotate earlier ones.`);
+      }
+      if (!res.ok) throw new Error(`annotate update_by_query failed: ${res.status} ${await res.text()}`);
+      const json = (await res.json()) as { updated?: number; noops?: number; total?: number };
+      if ((Number(json.updated) || 0) > 0 || attempt === 1) return;
+      const refreshed = await this.request("POST", `/${this.index}/_refresh`);
+      if (!refreshed.ok) return;
     }
   }
 

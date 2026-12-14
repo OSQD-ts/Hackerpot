@@ -435,7 +435,9 @@ JSON written by hand, in a batch queue of its own (the log queue's `batch_size`,
 
 The response action itself runs in the front end once evaluation has returned, so its time is not
 a span; which action ran is on the root as `hackerpot.response`. A session span never carries a
-command, a credential or anything else the peer typed.
+command, a credential or anything else the peer typed. A planted honeytoken in `url.path` is masked the way
+the stored incident masks it, and with [`[privacy] scope`](privacy.md) including `"sinks"`, every
+`client.address` is a pseudonym.
 
 **Sampling is decided at the end of a request, not the start.** A recording costs a few clock reads
 and a small array; ids are generated and spans serialised only for a trace that is kept. That is

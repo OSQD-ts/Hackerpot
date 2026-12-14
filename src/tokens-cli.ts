@@ -31,6 +31,7 @@ export const TOKENS_USAGE = `tokens commands
 
 tokens new options
   --owner <name>  --system <name>  --tag <tag> (repeatable)  --expires <date>
+  --tenant <id>         the customer the token is planted for (only readers bound to it see it)
   --host <host>         database: the host the URL names (default [honeytokens] database_host)
   --engine postgres|mysql  --database <name>    database: engine and database name
   --prefix <prefix>     bearer: the part before "_" (default "api")
@@ -51,7 +52,7 @@ const defaultIo: Io = {
 };
 
 /** Flags that take a value, and whether they may repeat. */
-const VALUE_FLAGS = new Set(["location", "owner", "system", "tag", "expires", "host", "engine", "database", "prefix", "public-url", "zone", "format", "title", "out"]);
+const VALUE_FLAGS = new Set(["location", "owner", "system", "tenant", "tag", "expires", "host", "engine", "database", "prefix", "public-url", "zone", "format", "title", "out"]);
 
 function parseFlags(argv: string[], command: string): { positional: string[]; values: Map<string, string[]>; json: boolean } {
   const positional: string[] = [];
@@ -106,7 +107,7 @@ async function openRegistry(config: HackerpotConfig, io: Io): Promise<{ registry
 
 function row(view: HoneytokenView): string {
   const used = view.uses > 0 ? `${view.uses} use(s), last ${view.lastUsedAt ?? "?"}` : "unused";
-  return `${view.id.padEnd(16)} ${view.kind.padEnd(9)} ${view.status.padEnd(9)} ${view.fingerprint}  ${used}  ${view.location}${view.owner !== undefined ? ` (owner ${view.owner})` : ""}\n`;
+  return `${view.id.padEnd(16)} ${view.kind.padEnd(9)} ${view.status.padEnd(9)} ${view.fingerprint}  ${used}  ${view.location}${view.owner !== undefined ? ` (owner ${view.owner})` : ""}${view.tenant !== undefined ? ` [tenant ${view.tenant}]` : ""}\n`;
 }
 
 /** `hackerpot tokens <list|new|retire|report> …`. Resolves to the exit code. */
@@ -135,6 +136,8 @@ export async function tokensCommand(config: HackerpotConfig, argv: string[], io:
     if (owner !== undefined) options.owner = owner;
     const system = one("system");
     if (system !== undefined) options.system = system;
+    const tenant = one("tenant");
+    if (tenant !== undefined) options.tenant = tenant;
     const tags = values.get("tag");
     if (tags) options.tags = tags;
     const expires = one("expires");

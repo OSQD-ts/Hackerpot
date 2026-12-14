@@ -50,6 +50,13 @@ export interface HoneytokenRecord {
   owner?: string;
   /** The system it sits in: "github", "confluence", "jenkins". */
   system?: string;
+  /**
+   * The customer it was planted for. Readers bound to tenants see, and may retire, only tokens
+   * of theirs; a token with no tenant only unbound readers see. Matching is unaffected: a token
+   * is watched on every sensor, because an attacker replays bait wherever they like.
+   * @experimental
+   */
+  tenant?: string;
   tags?: string[];
   /** ISO-8601. */
   createdAt: string;
@@ -92,6 +99,15 @@ export interface HoneytokenHitInfo {
 export function honeytokenView(record: HoneytokenRecord): HoneytokenView {
   const { value: _value, sha256: _sha256, ...view } = record;
   return view;
+}
+
+/**
+ * True when a token is visible to a reader bound to `tenants` (undefined: unbound, every token).
+ * A token with no tenant is never in a bound reader's scope.
+ * @experimental
+ */
+export function honeytokenInScope(token: { tenant?: string | undefined }, tenants: ReadonlySet<string> | undefined): boolean {
+  return tenants === undefined || (token.tenant !== undefined && tenants.has(token.tenant));
 }
 
 /**

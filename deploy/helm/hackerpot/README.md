@@ -14,7 +14,7 @@ The full guide, including why each default is what it is, is
 
 | Object | What it is for |
 | --- | --- |
-| Deployment | uid 1000, non-root, read-only root filesystem, every capability dropped, seccomp `RuntimeDefault`, no service-account token; `/data` on an emptyDir or a PVC, `/tmp` on a small memory emptyDir |
+| Deployment | uid 65532, non-root, read-only root filesystem, every capability dropped, seccomp `RuntimeDefault` (or the shipped `Localhost` profile), no service-account token, `preStop` without a shell; `/data` on an emptyDir or a PVC, `/tmp` on a small memory emptyDir |
 | ConfigMap | `hackerpot.toml`: your `config`, plus the `[metrics]`, `[ssh]`, `[ftp]`, `[telnet]` and `[smtp]` tables the chart writes from the values. Its checksum is a pod annotation, so a change rolls the pods |
 | Secret | management API keys, dashboard credentials, Redis URL, each only when its feature is on. Skipped when `secrets.existingSecret` names your own |
 | Service (public) | the HTTP honeypot and any enabled protocol honeypot. `LoadBalancer` with `externalTrafficPolicy: Local` by default, so hits carry the real client address |
@@ -45,11 +45,20 @@ work:
 - `probes.target=management` without the management API, `serviceMonitor.enabled` without
   metrics.
 
+## More than one replica
+
+Redis makes scores and blocks shared; it does not stop every replica from running the same
+timers. Add `[cluster] enabled = true` to `config` as well: one pod then holds a lease and runs
+the retention, triage and paging sweeps, and the paging sinks keep their groups in Redis so an
+attack opens one alert, not one per pod. The chart sets `HACKERPOT_REPLICA_ID` to the pod's name,
+so the lease and its log lines name the pod. Leadership never affects readiness. See
+[high availability](../../../docs/operations/high-availability.md).
+
 ## Values
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `replicaCount` | `1` | Pods. Above 1 needs Redis (see Refusals) |
+| `replicaCount` | `1` | Pods. Above 1 needs Redis (see Refusals), and wants `[cluster] enabled = true` in `config` (see [More than one replica](#more-than-one-replica)) |
 | `image.repository` | `ghcr.io/osqd-ts/hackerpot` | Image |
 | `image.tag` | chart `appVersion` | Tag, when no digest is set |
 | `image.digest` | `""` | `sha256:…`; wins over the tag. Verify it with `cosign verify` first |
@@ -123,8 +132,8 @@ work:
 | `podAnnotations`, `podLabels` | `{}` | |
 | `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints` | empty | Scheduling |
 | `priorityClassName` | `""` | |
-| `podSecurityContext` | uid/gid 1000, non-root, seccomp `RuntimeDefault` | |
-| `securityContext` | no privilege escalation, read-only root, drop `ALL` | |
+| `podSecurityContext` | uid/gid/fsGroup 65532, non-root, seccomp `RuntimeDefault` | `seccompProfile: {type: Localhost, localhostProfile: hackerpot/seccomp-hackerpot.json}` for the narrower profile in `deploy/security/`, once it is on every node ([kubernetes.md](../../../docs/integration/kubernetes.md#the-seccomp-profile)); a listener port below 1024 adds the `net.ipv4.ip_unprivileged_port_start` sysctl |
+| `securityContext` | non-root, not privileged, no privilege escalation, read-only root, drop `ALL` | A listener port below 1024 adds `NET_BIND_SERVICE` |
 
 ## Secrets as files
 
@@ -143,7 +152,7 @@ config: |
   refresh_seconds = "5m"
 ```
 
-Files are mode 0440 and owned by the pod's `fsGroup`, so the service (uid/gid 1000) reads
+Files are mode 0440 and owned by the pod's `fsGroup`, so the service (uid/gid 65532) reads
 them and nothing else in the pod does. When the Secret changes, the kubelet updates the
 mounted file within its sync period; with `[secrets] refresh_seconds` set, the keys that can
 be swapped live (management keys, dashboard credentials, webhook secrets, sink tokens) take

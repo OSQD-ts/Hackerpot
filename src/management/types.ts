@@ -2,6 +2,7 @@ import type { AlertFormat } from "./alerts.js";
 import type { HoneypotHit } from "../types.js";
 import type { ClientAuthMode } from "../internal/tls.js";
 import type { ManagementKey } from "./keys.js";
+import type { ManagementJwtOptions } from "./jwt.js";
 
 export type { ClientAuthMode };
 
@@ -130,6 +131,26 @@ export interface ManagementConfig {
    * See `ManagementTlsOptions` for how client certificates combine with API keys.
    */
   tls?: ManagementTlsOptions;
+  /**
+   * Bearer tokens from the identity provider, accepted alongside the keys. See
+   * `src/management/jwt.ts`.
+   *
+   * @experimental
+   */
+  jwt?: ManagementJwtOptions;
+  /**
+   * Requests per minute per admitted identity (a key, a token subject, the client certificate)
+   * that has no limit of its own. Unset or 0: unlimited. Past it, `429` with `Retry-After`.
+   *
+   * @experimental
+   */
+  rateLimit?: number;
+  /**
+   * Requests per minute per tenant, across every key and token bound to it. Unset or 0: unlimited.
+   *
+   * @experimental
+   */
+  tenantRateLimit?: number;
 }
 
 /**

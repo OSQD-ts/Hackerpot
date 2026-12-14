@@ -169,15 +169,15 @@ describe("dashboard page", () => {
   it("makes every tab a keyboard-reachable tab bound to its panel", () => {
     const tabs = DASHBOARD_MARKUP.match(/<button[^>]*role="tab"[^>]*>/g) ?? [];
     // One per screen: the six sections, Fleet (removed unless the source has sensors to describe),
-    // Suppressions (removed unless triage is configured), Honeytokens (removed unless the source
-    // has a registry), plus Policy and Reference, which the client removes when no policy control
-    // was granted and never, respectively.
-    expect(tabs).toHaveLength(11);
+    // Suppressions (removed unless triage is configured), Cases (removed unless case management
+    // is), Honeytokens (removed unless the source has a registry), plus Policy and Reference, which
+    // the client removes when no policy control was granted and never, respectively.
+    expect(tabs).toHaveLength(12);
     for (const tab of tabs) {
       expect(tab).toMatch(/aria-controls="pane-[a-z]+"/);
       expect(tab).toMatch(/type="button"/);
     }
     expect(DASHBOARD_MARKUP).toContain('role="tablist"');
-    expect(DASHBOARD_MARKUP.match(/role="tabpanel"/g)).toHaveLength(11);
+    expect(DASHBOARD_MARKUP.match(/role="tabpanel"/g)).toHaveLength(12);
   });
 });

@@ -5,7 +5,9 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { HitStore } from "../types.js";
 import { extractApiKey } from "./auth.js";
-import { hasScope, KeyRing, RouteScopes, type KeyCheck, type ManagementKey, type RouteAccess, type RouteTenancy } from "./keys.js";
+import { hasScope, KeyRing, RouteScopes, unversionedPath, type AuthenticatedKey, type KeyCheck, type ManagementKey, type RouteAccess, type RouteTenancy } from "./keys.js";
+import { looksLikeJwt, ManagementJwtVerifier } from "./jwt.js";
+import { ManagementRateLimiter } from "./rate-limit.js";
 import { AuthFailureRecorder, type OperatorLog, type OperatorLogEntry, type OperatorLogQuery } from "../oplog.js";
 import { IncidentBroker } from "./broker.js";
 import { WebhookDispatcher } from "./webhooks.js";
@@ -28,12 +30,18 @@ import { VERSION } from "../version.js";
 import { effectiveTenants, inTenantScope, MAX_COUNTED_TENANTS, parseTenantParam, tenantView } from "../tenancy.js";
 import { mergeExpositions } from "../dashboard/merged.js";
 import { readBody } from "../internal/http.js";
-import { caseSubject, incidentSubject, TriageError, TriageService, type TriageSubject } from "../triage/service.js";
+import { caseSubject, caseTenant, incidentSubject, TriageError, TriageService, type TriageSubject } from "../triage/service.js";
 import { isTriageStatus, TRIAGE_LIMITS, type TriageQuery } from "../triage/types.js";
 import type { PolicyChanges } from "../policy/changes.js";
 import { handlePolicyRoute } from "./policy-routes.js";
 import { handleHoneytokenRoute } from "./honeytokens.js";
+import { handleCaseRoute } from "./case-routes.js";
+import type { CaseService } from "../triage/case-service.js";
+import { handleBlockPushRoute } from "../blockpush/routes.js";
+import type { BlockPushService } from "../blockpush/service.js";
+import type { EdlConnector } from "../blockpush/edl.js";
 import type { HoneytokenAdmin } from "../honeytokens/admin.js";
+import { buildOpenApiDocument } from "./openapi.js";
 
 /**
  * Routes that act on personal data rather than read the incident feed, and so need the
@@ -121,6 +129,12 @@ export interface ManagementServerOptions extends ManagementConfig {
    */
   triage?: TriageService;
   /**
+   * Explicit cases: the `/cases`, `/cases/bulk`, `/cases/breaches` and `/cases/c_…` routes, and
+   * the case series on `/metrics`. Without it those routes answer 404. See `CaseService`.
+   * @experimental
+   */
+  cases?: CaseService;
+  /**
    * Controlled policy changes: what `/policy/versions`, `/policy/diff`, `/policy/proposals`
    * and `/policy/rollback/:id` read and write. Without it those routes answer 404. See
    * `PolicyChanges`.
@@ -137,6 +151,11 @@ export interface ManagementServerOptions extends ManagementConfig {
    * operator log writes are recorded in. Without it those routes answer 404.
    */
   honeytokens?: HoneytokenAdmin;
+  /**
+   * Block push: what `/blockpush` and its routes read and change, and the EDL feed
+   * `/blockpush/edl.txt` serves. Without it those routes answer 404. See `BlockPushService`.
+   */
+  blockPush?: { service: BlockPushService; edl?: EdlConnector | undefined };
 }
 
 /** Why a management request was refused, for `hackerpot_management_refused_total`. */
@@ -152,6 +171,10 @@ export class ManagementServer {
   readonly broker: IncidentBroker;
   private readonly store: HitStore;
   private keyRing: KeyRing;
+  /** Bearer tokens from the identity provider, when `jwt` is configured. */
+  private readonly jwt: ManagementJwtVerifier | undefined;
+  /** Per-identity and per-tenant request budgets. */
+  private readonly rateLimiter: ManagementRateLimiter;
   /**
    * Which scope each route needs. Public so a route added beside the built-in ones registers
    * its scope here; anything unregistered needs `admin`.
@@ -174,8 +197,11 @@ export class ManagementServer {
   private readonly intelExport: ResolvedIntelExportOptions;
   private readonly sensorSummary: (() => SensorSummary | Promise<SensorSummary>) | undefined;
   private readonly triage: TriageService | undefined;
+  private readonly cases: CaseService | undefined;
   private policyChanges: PolicyChanges | undefined;
   private readonly honeytokens: HoneytokenAdmin | undefined;
+  private blockPush: BlockPushService | undefined;
+  private edl: EdlConnector | undefined;
   private readonly startedAt = Date.now();
   private readonly tracer: Tracer | undefined;
   /** Requests admitted with a key or certificate, so their span may continue the caller's trace. */
@@ -195,6 +221,8 @@ export class ManagementServer {
   /** How long a viewer may stay over that ceiling before it is disconnected. */
   private static readonly WS_STALL_MS = 20_000;
   private streamDroppedTotal = 0;
+  /** `GET /openapi.json`, serialised on first request. Depends on nothing per server. */
+  private static openApiText: string | undefined;
   /** `/metrics` numbers, counted as incidents are published rather than read from the store. */
   private readonly counters = new IncidentCounters();
   /**
@@ -224,6 +252,8 @@ export class ManagementServer {
       counters.record(incident);
     });
     this.keyRing = new KeyRing(options.apiKeys ?? [], options.keys ?? []);
+    this.jwt = options.jwt !== undefined ? new ManagementJwtVerifier(options.jwt) : undefined;
+    this.rateLimiter = new ManagementRateLimiter({ perMinute: options.rateLimit ?? 0, tenantPerMinute: options.tenantRateLimit ?? 0 });
     this.operatorLog = options.operatorLog;
     this.authRecorder = options.operatorLog ? new AuthFailureRecorder(options.operatorLog) : undefined;
     this.host = options.host ?? "127.0.0.1";
@@ -237,9 +267,12 @@ export class ManagementServer {
     this.engineCounters = options.engineCounters;
     this.sensorSummary = options.sensor;
     this.triage = options.triage;
+    this.cases = options.cases;
     this.policyChanges = options.policyChanges;
     this.tracer = options.tracer;
     this.honeytokens = options.honeytokens;
+    this.blockPush = options.blockPush?.service;
+    this.edl = options.blockPush?.edl;
     this.privacy = options.privacy;
     this.revealAddress = options.revealAddress;
     this.outgoing = options.outgoing;
@@ -328,6 +361,15 @@ export class ManagementServer {
     this.policyChanges = changes;
   }
 
+  /**
+   * Attaches block push after construction, for the standalone service, which builds it once the
+   * operator log and the engine exist.
+   */
+  useBlockPush(service: BlockPushService | undefined, edl?: EdlConnector): void {
+    this.blockPush = service;
+    this.edl = edl;
+  }
+
   /** Requests refused so far, by reason. */
   get refusals(): Readonly<Record<ManagementRefusal, number>> {
     return { ...this.refused };
@@ -345,14 +387,17 @@ export class ManagementServer {
    * Authenticates and authorises one request. Answers what to refuse with, or the key. The
    * HTTP and upgrade paths both go through here, so a scope cannot be enforced on one and
    * forgotten on the other.
+   *
+   * Asynchronous only for a bearer token whose signing key has to be fetched from the identity
+   * provider; a management key is checked without waiting on anything.
    */
-  private admit(
+  private async admit(
     req: http.IncomingMessage,
     path: string,
     access: RouteAccess,
     tenancy: RouteTenancy = "refused",
     search?: URLSearchParams,
-  ): { status: 400 | 401 | 403 | 429; error: string } | { status: 200; key: string | undefined; tenants: ReadonlySet<string> | undefined } {
+  ): Promise<{ status: 400 | 401 | 403 | 429 | 503; error: string; retryAfter?: number } | { status: 200; key: string | undefined; tenants: ReadonlySet<string> | undefined }> {
     if (access === "public") return { status: 200, key: undefined, tenants: undefined };
     // Rate-limit API-key brute force per peer IP. Keyed on the real socket address
     // (never a client header — this API is private and directly connected), so it
@@ -360,7 +405,7 @@ export class ManagementServer {
     const peerIp = req.socket.remoteAddress ?? "unknown";
     if (this.tooManyAuthFailures(peerIp)) {
       this.refused.throttled += 1;
-      return { status: 429, error: "too many failed authentications" };
+      return { status: 429, error: "too many failed authentications", retryAfter: 60 };
     }
     const certificate = this.certificateVerdict(req);
     if (certificate === "refused") {
@@ -369,26 +414,76 @@ export class ManagementServer {
       this.authRecorder?.record({ actor: "anonymous", action: "auth.refused", target: path, peer: peerIp, detail: { reason: "certificate" } });
       return { status: 401, error: "unauthorized" };
     }
-    if (certificate === "sufficient") return this.scopeTenants(req, path, "client-certificate", undefined, tenancy, search);
-    const check: KeyCheck = this.keyRing.authenticate(extractApiKey(req));
-    if (!check.ok) {
-      this.recordAuthFailure(peerIp);
-      this.refused[check.reason === "expired" ? "expired" : "unauthenticated"] += 1;
-      this.authRecorder?.record({
-        actor: check.name ?? "anonymous",
-        action: "auth.refused",
-        target: path,
-        peer: peerIp,
-        detail: { reason: check.reason },
-      });
-      return { status: 401, error: check.reason === "expired" ? "this key has expired" : "unauthorized" };
+    if (certificate === "sufficient") return this.throttle(path, peerIp, this.scopeTenants(req, path, "client-certificate", undefined, tenancy, search), undefined);
+    const presented = extractApiKey(req);
+    let key: AuthenticatedKey;
+    if (this.jwt !== undefined && presented !== undefined && looksLikeJwt(presented)) {
+      // A bearer token from the identity provider. Its subject is the actor everywhere a key's
+      // name would be: the operator log, four-eyes approval, the rate limit.
+      const check = await this.jwt.verify(presented);
+      if (!check.ok) {
+        if (check.reason === "forbidden") {
+          this.refused.forbidden += 1;
+          this.authRecorder?.record({ actor: "anonymous", action: "auth.forbidden", target: path, peer: peerIp, detail: { reason: "jwt", why: check.detail } });
+          return { status: 403, error: check.detail };
+        }
+        // An unreachable identity provider is not the caller's fault and not a guess: it is
+        // neither counted against the peer's failure budget nor answered as a bad credential.
+        if (check.reason === "unavailable") {
+          this.refused.unauthenticated += 1;
+          this.authRecorder?.record({ actor: "anonymous", action: "auth.refused", target: path, peer: peerIp, detail: { reason: "jwt-unavailable" } });
+          return { status: 503, error: "the identity provider's signing keys are unavailable; try again shortly", retryAfter: 10 };
+        }
+        this.recordAuthFailure(peerIp);
+        this.refused[check.reason === "expired" ? "expired" : "unauthenticated"] += 1;
+        this.authRecorder?.record({ actor: "anonymous", action: "auth.refused", target: path, peer: peerIp, detail: { reason: check.reason === "expired" ? "jwt-expired" : "jwt", why: check.detail } });
+        return { status: 401, error: check.reason === "expired" ? "this token has expired" : "unauthorized" };
+      }
+      key = check.token;
+    } else {
+      const check: KeyCheck = this.keyRing.authenticate(presented);
+      if (!check.ok) {
+        this.recordAuthFailure(peerIp);
+        this.refused[check.reason === "expired" ? "expired" : "unauthenticated"] += 1;
+        this.authRecorder?.record({
+          actor: check.name ?? "anonymous",
+          action: "auth.refused",
+          target: path,
+          peer: peerIp,
+          detail: { reason: check.reason },
+        });
+        return { status: 401, error: check.reason === "expired" ? "this key has expired" : "unauthorized" };
+      }
+      key = check.key;
     }
-    if (!hasScope(check.key, access)) {
+    if (!hasScope(key, access)) {
       this.refused.forbidden += 1;
-      this.authRecorder?.record({ actor: check.key.name, action: "auth.forbidden", target: path, peer: peerIp, detail: { needs: access } });
-      return { status: 403, error: `this key does not have the ${access} scope` };
+      this.authRecorder?.record({ actor: key.name, action: "auth.forbidden", target: path, peer: peerIp, detail: { needs: access } });
+      return { status: 403, error: `this ${key.name.startsWith("jwt:") ? "token" : "key"} does not have the ${access} scope` };
     }
-    return this.scopeTenants(req, path, check.key.name, check.key.tenants, tenancy, search);
+    return this.throttle(path, peerIp, this.scopeTenants(req, path, key.name, key.tenants, tenancy, search), key);
+  }
+
+  /**
+   * The rate-limit half of admitting a request, once the identity and its tenants are known.
+   * Spent only by requests that would otherwise be answered, so a refused scope or tenant does
+   * not use up a budget. The budget is per identity and per tenant the identity is bound to;
+   * `?tenant=` narrows what is read, not whose budget pays for it.
+   */
+  private throttle(
+    path: string,
+    peer: string,
+    admitted: { status: 400 | 403; error: string } | { status: 200; key: string; tenants: ReadonlySet<string> | undefined },
+    key: AuthenticatedKey | undefined,
+  ): { status: 400 | 403 | 429; error: string; retryAfter?: number } | { status: 200; key: string; tenants: ReadonlySet<string> | undefined } {
+    if (admitted.status !== 200) return admitted;
+    const own = key?.rateLimit;
+    if (own === undefined && this.rateLimiter.idle) return admitted;
+    const decision = this.rateLimiter.take(admitted.key, own, key?.tenants);
+    if (decision.ok) return admitted;
+    this.refused.throttled += 1;
+    this.authRecorder?.record({ actor: admitted.key, action: "auth.throttled", target: path, peer, detail: { limit: decision.limit, retryAfter: decision.retryAfterSeconds } });
+    return { status: 429, error: decision.limit === "tenant" ? "this tenant's request budget is spent" : "this identity's request budget is spent", retryAfter: decision.retryAfterSeconds };
   }
 
   /**
@@ -568,7 +663,9 @@ export class ManagementServer {
         this.sendJson(res, 400, { error: "bad request target" });
         return;
       }
-      const path = url.pathname;
+      // `/v1/...` and its unversioned alias are one route: the prefix comes off here, before the
+      // route table, the tenant check and every handler below see the path.
+      const path = unversionedPath(url.pathname);
       const method = req.method ?? "GET";
 
       // Unauthenticated liveness probe.
@@ -588,12 +685,23 @@ export class ManagementServer {
         return;
       }
 
+      // The OpenAPI document: public in the route table, and the same bytes for every
+      // installation of a release, so it is built once and kept.
+      if (method === "GET" && path === "/openapi.json") {
+        ManagementServer.openApiText ??= JSON.stringify(buildOpenApiDocument());
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        res.end(ManagementServer.openApiText);
+        return;
+      }
+
       // 401 is "who are you", 403 is "not with this key": a client told 403 knows its key
       // works and needs a scope, rather than rotating a credential that was never the problem.
       const route = this.routes.lookup(method, path);
-      const admitted = this.admit(req, path, route.access, route.tenants, url.searchParams);
+      const admitted = await this.admit(req, path, route.access, route.tenants, url.searchParams);
       if (admitted.status !== 200) {
-        if (admitted.status === 429) res.setHeader("Retry-After", "60");
+        if ("retryAfter" in admitted && admitted.retryAfter !== undefined) res.setHeader("Retry-After", String(admitted.retryAfter));
         if (admitted.status === 401) res.setHeader("WWW-Authenticate", "Bearer");
         this.sendJson(res, admitted.status, { error: admitted.error });
         return;
@@ -724,10 +832,34 @@ export class ManagementServer {
         }
       }
 
-      if (await this.handleTriage(req, res, method, path, url, admitted.key ?? "management-api")) return;
-      // `honeytokens:read` to list, `admin` to plant or retire (the route table).
+      // Explicit cases, ahead of triage: `/cases/c_…/comments` is a case file's thread, and
+      // everything this does not claim (`/cases/ip:…/triage`) falls through to triage below.
+      const caseAnswer = await handleCaseRoute(
+        {
+          method,
+          path,
+          search: url.searchParams,
+          actor: admitted.key ?? "management-api",
+          body: async () => {
+            try {
+              return JSON.parse((await readBody(req)) ?? "") as unknown;
+            } catch {
+              throw new TriageError("this endpoint takes a JSON object");
+            }
+          },
+          incident: (id) => getIncident(this.store, id),
+        },
+        this.cases,
+      );
+      if (caseAnswer) {
+        this.sendJson(res, caseAnswer.status, caseAnswer.body);
+        return;
+      }
+      if (await this.handleTriage(req, res, method, path, url, admitted.key ?? "management-api", store, tenants)) return;
+      // `honeytokens:read` to list, `admin` to plant or retire (the route table). A bound key
+      // lists, reads, plants and retires only its own tenants' tokens.
       if (path === "/honeytokens" || path.startsWith("/honeytokens/")) {
-        const answer = await handleHoneytokenRoute(req, method, path, this.honeytokens, admitted.key ?? "management-api");
+        const answer = await handleHoneytokenRoute(req, method, path, this.honeytokens, admitted.key ?? "management-api", tenants);
         if (answer) {
           // A create answer carries token material: it must not sit in any cache on the way.
           res.setHeader("Cache-Control", "no-store");
@@ -771,6 +903,24 @@ export class ManagementServer {
         return;
       }
 
+      // Block push, at blocks:read / blocks:write, and the EDL feed at edl:read (the route table).
+      const ifNoneMatch = req.headers["if-none-match"];
+      const blockAnswer = await handleBlockPushRoute(
+        { method, path, search: url.searchParams, key: admitted.key, ifNoneMatch: typeof ifNoneMatch === "string" ? ifNoneMatch : undefined, body: () => readBody(req) },
+        this.blockPush,
+        this.edl,
+      );
+      if (blockAnswer) {
+        for (const [name, value] of Object.entries(blockAnswer.headers ?? {})) res.setHeader(name, value);
+        if (blockAnswer.text !== undefined) {
+          res.statusCode = blockAnswer.status;
+          res.end(blockAnswer.status === 304 ? undefined : blockAnswer.text);
+        } else {
+          this.sendJson(res, blockAnswer.status, blockAnswer.body ?? {});
+        }
+        return;
+      }
+
       // Controlled policy changes, at policy:read / policy:write in the route table.
       const policyAnswer = await handlePolicyRoute({ method, path, search: url.searchParams, key: admitted.key, body: () => readBody(req) }, this.policyChanges);
       if (policyAnswer) {
@@ -789,8 +939,13 @@ export class ManagementServer {
    * The triage routes. Answers false when the path is not one of them. Scopes are in the route
    * table: reads `incidents:read`, status, owner and comments `triage:write`, suppression writes
    * `admin`. Every write is attributed to the key that was admitted.
+   *
+   * `store` is the request's tenant view and `tenants` its effective scope: incidents are looked
+   * up through the view, so another tenant's incident is a 404 before triage is consulted, and
+   * every service call carries the scope, so a record or suppression of another tenant (or of
+   * none) is neither read nor written. A case is opened for the request's one tenant.
    */
-  private async handleTriage(req: http.IncomingMessage, res: http.ServerResponse, method: string, path: string, url: URL, actor: string): Promise<boolean> {
+  private async handleTriage(req: http.IncomingMessage, res: http.ServerResponse, method: string, path: string, url: URL, actor: string, store: HitStore, tenants: ReadonlySet<string> | undefined): Promise<boolean> {
     const isTriagePath = path === "/triage" || path === "/triage/bulk" || path === "/suppressions" || path.startsWith("/suppressions/") || /^\/(incidents|cases)\/[^/]+\/(triage|comments)$/.test(path);
     if (!isTriagePath) return false;
     const triage = this.triage;
@@ -819,7 +974,7 @@ export class ManagementServer {
         if (kind === "incident" || kind === "case") query.kind = kind;
         const limit = Number(url.searchParams.get("limit") ?? "");
         query.limit = Number.isFinite(limit) && limit > 0 ? Math.min(limit, 1000) : 100;
-        this.sendJson(res, 200, { records: await triage.list(query) });
+        this.sendJson(res, 200, { records: await triage.list(query, tenants) });
         return true;
       }
       if (path === "/triage/bulk" && method === "POST") {
@@ -830,27 +985,28 @@ export class ManagementServer {
         if (ids.length > TRIAGE_LIMITS.maxBulk) throw new TriageError(`at most ${TRIAGE_LIMITS.maxBulk} incidents in one change, got ${ids.length}`);
         const subjects: TriageSubject[] = [];
         for (const id of ids) {
-          const incident = await getIncident(this.store, id);
+          // Through the tenant view: another tenant's incident counts as missing, never changed.
+          const incident = await getIncident(store, id);
           if (incident) subjects.push(incidentSubject(incident));
         }
         if (subjects.length === 0) throw new TriageError("none of those incidents exist", 404);
-        this.sendJson(res, 200, { ...(await triage.bulk(subjects, patch, actor)), missing: ids.length - subjects.length });
+        this.sendJson(res, 200, { ...(await triage.bulk(subjects, patch, actor, tenants)), missing: ids.length - subjects.length });
         return true;
       }
       if (path === "/suppressions") {
         if (method === "GET") {
-          this.sendJson(res, 200, { suppressions: await triage.suppressions() });
+          this.sendJson(res, 200, { suppressions: await triage.suppressions(tenants) });
           return true;
         }
         if (method === "POST") {
-          this.sendJson(res, 201, { suppression: await triage.suppress(triage.parseSuppression(await body()), actor) });
+          this.sendJson(res, 201, { suppression: await triage.suppress(triage.parseSuppression(await body()), actor, tenants) });
           return true;
         }
       }
       const ruleMatch = path.match(/^\/suppressions\/([^/]+)$/);
       if (ruleMatch && method === "DELETE") {
         const id = ManagementServer.decodeSegment(ruleMatch[1]!);
-        if (id === undefined || !(await triage.unsuppress(id, actor))) throw new TriageError("no suppression with that id", 404);
+        if (id === undefined || !(await triage.unsuppress(id, actor, tenants))) throw new TriageError("no suppression with that id", 404);
         this.sendJson(res, 200, { removed: id });
         return true;
       }
@@ -859,25 +1015,25 @@ export class ManagementServer {
         const id = ManagementServer.decodeSegment(recordMatch[2]!);
         let subject: TriageSubject | undefined;
         if (id !== undefined && recordMatch[1] === "incidents") {
-          const incident = await getIncident(this.store, id);
+          const incident = await getIncident(store, id);
           subject = incident ? incidentSubject(incident) : undefined;
           if (!subject) throw new TriageError("no incident with that id", 404);
         } else if (id !== undefined) {
-          subject = caseSubject(id);
+          subject = caseSubject(id, caseTenant(tenants));
           if (!subject) throw new TriageError('a case id is "ip:<address>" or "actor:<fingerprint>"');
         }
         if (!subject) throw new TriageError("not found", 404);
         if (recordMatch[3] === "triage" && method === "GET") {
-          this.sendJson(res, 200, { triage: await triage.get(subject) });
+          this.sendJson(res, 200, { triage: await triage.get(subject, tenants) });
           return true;
         }
         if (recordMatch[3] === "triage" && method === "PATCH") {
-          this.sendJson(res, 200, { triage: await triage.update(subject, TriageService.parsePatch(await body()), actor) });
+          this.sendJson(res, 200, { triage: await triage.update(subject, TriageService.parsePatch(await body()), actor, tenants) });
           return true;
         }
         if (recordMatch[3] === "comments" && method === "POST") {
           const payload = (await body()) as { text?: unknown } | null;
-          this.sendJson(res, 201, { triage: await triage.comment(subject, payload?.text, actor) });
+          this.sendJson(res, 201, { triage: await triage.comment(subject, payload?.text, actor, tenants) });
           return true;
         }
       }
@@ -907,8 +1063,19 @@ export class ManagementServer {
   }
 
   private handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Runs inside an event handler: a rejection here would be unhandled, so any failure
+    // closes the socket instead.
+    void this.upgrade(req, socket, head).catch((error: unknown) => {
+      this.onError?.(error instanceof Error ? error : new Error(String(error)));
+      socket.destroy();
+    });
+  }
+
+  private async upgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const url = ManagementServer.parseUrl(req);
-    if (!url || url.pathname !== "/stream" || !this.wss) {
+    // `/v1/stream` is `/stream`, through the same `unversionedPath` as every HTTP route.
+    const path = url === undefined ? undefined : unversionedPath(url.pathname);
+    if (!url || path !== "/stream" || !this.wss) {
       socket.destroy();
       return;
     }
@@ -917,11 +1084,21 @@ export class ManagementServer {
     // unmetered API-key brute-force oracle: an attacker who could reach the management
     // port simply guessed over `GET /stream?api_key=…` forever, and the 20-failures-per
     // -minute ceiling on /incidents never saw a single one of those attempts.
-    const route = this.routes.lookup("GET", url.pathname);
-    const admitted = this.admit(req, url.pathname, route.access, route.tenants, url.searchParams);
+    const route = this.routes.lookup("GET", path);
+    const admitted = await this.admit(req, path, route.access, route.tenants, url.searchParams);
+    if (socket.destroyed) return;
     if (admitted.status !== 200) {
+      const retry = "retryAfter" in admitted && admitted.retryAfter !== undefined ? `\r\nRetry-After: ${admitted.retryAfter}` : "";
       const line =
-        admitted.status === 429 ? "429 Too Many Requests\r\nRetry-After: 60" : admitted.status === 403 ? "403 Forbidden" : admitted.status === 400 ? "400 Bad Request" : "401 Unauthorized";
+        admitted.status === 429
+          ? `429 Too Many Requests${retry}`
+          : admitted.status === 503
+            ? `503 Service Unavailable${retry}`
+            : admitted.status === 403
+              ? "403 Forbidden"
+              : admitted.status === 400
+                ? "400 Bad Request"
+                : "401 Unauthorized";
       socket.write(`HTTP/1.1 ${line}\r\n\r\n`);
       socket.destroy();
       return;
@@ -1047,8 +1224,9 @@ export class ManagementServer {
       "# TYPE hackerpot_management_refused_total counter",
       ...Object.entries(this.refused).map(([reason, count]) => `hackerpot_management_refused_total{reason="${reason}"} ${count}`),
     ].join("\n");
-    const triage = this.triage ? this.triage.metricsText() : "";
-    return `${text.endsWith("\n") ? text : `${text}\n`}${refused}\n${renderKeyExpiry(this.keyRing.expiries())}${renderReadinessMetrics(await this.readiness.report())}${triage}`;
+    const triage = `${this.triage ? this.triage.metricsText() : ""}${this.cases ? this.cases.metricsText() : ""}`;
+    const blockPush = this.blockPush ? this.blockPush.metricsText() : "";
+    return `${text.endsWith("\n") ? text : `${text}\n`}${refused}\n${renderKeyExpiry(this.keyRing.expiries())}${renderReadinessMetrics(await this.readiness.report())}${triage}${blockPush}`;
   }
 
   /**

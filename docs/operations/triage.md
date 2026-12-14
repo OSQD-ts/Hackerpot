@@ -35,6 +35,10 @@ A **triage record** belongs to an incident (`incident:<id>`) or to a **case**, a
 about one source: `case:ip:<address>` or `case:actor:<fingerprint>`. An incident with no record
 is `new`.
 
+These implicit cases follow one address or one actor. For a campaign across several, with a
+severity, an assignee group, a timeline and response-time targets, open an
+[explicit case](cases.md).
+
 | Field | Meaning |
 | --- | --- |
 | `status` | `new`, `acknowledged`, `false_positive` or `resolved`. `new` and `acknowledged` are open |
@@ -42,6 +46,7 @@ is `new`.
 | `comments` | `{ id, author, at, text }`, oldest first, at most `max_comments` of at most `max_comment_chars` each |
 | `createdAt`, `updatedAt`, `updatedBy` | when, and which key or dashboard user, last changed it |
 | `detector`, `ip` | copied from the incident when the record is made, for metrics and erasure |
+| `tenant` | the incident's `sensor.tenant`, or the tenant a case was opened for. Absent on records written before tenants or about unstamped incidents. *Experimental* |
 
 A comment thread that is full refuses the next comment (409) rather than dropping an old one.
 Comments are stored as typed and rendered as text, never as markup.
@@ -58,6 +63,7 @@ A suppression says "this detector, on this traffic, is expected until this date"
 | `fingerprint` | no | an actor fingerprint |
 | `reason` | yes | why, up to 1024 characters |
 | `expiresAt` | yes | an instant in the future, at most `max_suppression_days` away |
+| `tenant` | no | only incidents stamped with this tenant. A reader bound to tenants always gets one (its own); unscoped suppressions are for unbound administrators only. *Experimental* |
 
 Every criterion given must match. A hit is suppressed only when **every** detection on it is
 covered: a decoy-path hit from your uptime checker can be suppressed, but if the same request also
@@ -112,6 +118,23 @@ dashboard user:
 | `DELETE /suppressions/:id` | `admin` | `{ removed }` |
 
 `:case` is `ip:<address>` or `actor:<fingerprint>`. With triage off every route answers 404.
+
+## Tenants
+
+On an installation serving [several customers](multi-tenancy.md), every route above is served to a
+key bound to tenants, filtered to its tenants, and the dashboard does the same for a bound viewer:
+
+- Lists, reads and writes see only records whose `tenant` is one of the reader's. Another tenant's
+  incident, and a record with no tenant, is a `404`, for writes as for reads; a bulk change naming
+  another tenant's incident counts it as `missing`, and the service refuses a whole batch rather
+  than writing part of it if any stored record in it is outside the reader's tenants.
+- A case is the reader's own tenant's: `ip:203.0.113.7` from a key bound to `acme` is stored as
+  `case@acme:ip:203.0.113.7`, so two customers' analysts never share one thread. A key bound to
+  several tenants adds `?tenant=`; an unbound key without it reaches the installation-wide
+  `case:ip:…`, and with `?tenant=acme` acme's.
+- A suppression created by a bound reader is scoped to its tenant (it names one with `tenant` when
+  bound to several, and one outside its tenants is a `403`). It sees and removes only those.
+- An unbound analyst's edit of an old record without a tenant stamps it with its incident's.
 Bad input answers 400 naming the field; a full comment thread or the suppression cap answers 409.
 
 ```sh
@@ -186,6 +209,7 @@ stored record and every sink see the same flags.
 
 ## Related
 
+- [Case management](cases.md) — explicit cases, merge and split, response-time targets, assignment rules
 - [The dashboard](dashboard.md) — roles and controls
 - [Management API](management-api.md) — scoped keys and `triage:write`
 - [The operator log](operator-log.md) — where every triage change is recorded

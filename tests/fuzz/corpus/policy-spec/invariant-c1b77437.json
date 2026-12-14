@@ -1,0 +1,8 @@
+{
+  "target": "policy-spec",
+  "kind": "invariant",
+  "message": "a rule id with U+2028 split a diff line; fixed: U+2028/U+2029 escaped too",
+  "seed": 1,
+  "iteration": 5122,
+  "input": "{\"rules\":[{\"id\":\"c    \",\"respondWith\":\"pass\",\"match\":{\"minConfidence\":0.2,\"maxConfidence\":0.9,\"minTotalScore\":0,\"maxTotalScore\":100,\"detectorResponds\":false}}],\"blockThreshold\":0,\"tarpitThreshold\":0}"
+}

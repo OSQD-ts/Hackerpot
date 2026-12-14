@@ -36,6 +36,7 @@ function schemaKeys(): Array<[string, string]> {
         webhooks: [{ url: "https://example.com/hook" }],
         management: { webhooks: [{ url: "https://example.com/hook" }], keys: [{ name: "k", key: "secret", scopes: ["admin"] }] },
         detectors: { "decoy-path": { decoys: [{ id: "d", path: "/x" }] } },
+        cases: { rules: [{ name: "r", detector: ["d"] }] },
       },
       "<reference>",
     );

@@ -5,6 +5,9 @@ import { clear, el, maybe } from "./dom.js";
 import { fmtInt, fmtTime } from "./format.js";
 import { toast } from "./toast.js";
 
+/** The same words the server answers `/api/policy/versions` with when it has no history. */
+const NO_HISTORY = "this dashboard has no policy history: it reads another process, or was started without one; use that process's management API or `hackerpot policy`";
+
 /**
  * The policy's history and the changes waiting for approval, on the Policy screen.
  *
@@ -92,6 +95,19 @@ export function initChanges(): void {
 export async function refreshChanges(): Promise<void> {
   const history = maybe("policy-history");
   if (history === null) return;
+  // Nothing to ask for: the request would only come back 404, which every browser logs as an
+  // error in the console (the browser suite caught it in Chromium and WebKit).
+  if (BOOT.policyHistory === false) {
+    listing = undefined;
+    proposals = [];
+    for (const id of ["policy-history", "policy-proposals"]) {
+      const host = maybe(id);
+      if (host === null) continue;
+      clear(host);
+      host.append(el("p", "sub", NO_HISTORY));
+    }
+    return;
+  }
   try {
     listing = await getJson<Listing>("/api/policy/versions");
     proposals = (await getJson<{ proposals: Proposal[] }>("/api/policy/proposals")).proposals;

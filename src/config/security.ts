@@ -26,6 +26,7 @@ export function fipsConfigProblems(config: HackerpotConfig): string[] {
     if (hook.secret !== undefined && short(hook.secret)) problems.push(`[${where}] secret for ${hook.url.replace(/\/\/[^/@]*@/, "//")} is shorter than ${FIPS_MIN_HMAC_KEY_BYTES} bytes, below the 112-bit HMAC key floor`);
   }
   if (short(config.blocklist.enforcer.secret)) problems.push(`[blocklist.enforcer] secret is shorter than ${FIPS_MIN_HMAC_KEY_BYTES} bytes, below the 112-bit HMAC key floor`);
+  if (short(config.blockpush.edl.secret)) problems.push(`[blockpush.edl] secret is shorter than ${FIPS_MIN_HMAC_KEY_BYTES} bytes, below the 112-bit HMAC key floor`);
   return problems;
 }
 

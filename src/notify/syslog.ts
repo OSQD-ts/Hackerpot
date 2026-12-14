@@ -138,6 +138,8 @@ const DEFAULT_PORT = 514;
 const DEFAULT_TLS_PORT = 6514;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 1024;
+/** The shortest a free-text field is clipped to while fitting a JSON message under the ceiling. */
+const MIN_FIELD_CHARS = 4;
 const DEFAULT_MAX_QUEUED_BYTES = 1024 * 1024;
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 30_000;
@@ -155,6 +157,15 @@ export function truncateBytes(text: string, maxBytes: number): string {
   let end = maxBytes;
   while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
   return buf.subarray(0, end).toString("utf8");
+}
+
+/** `text` cut to `max` characters with a visible `…`, never inside a surrogate pair. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = Math.max(0, max - 1);
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}…`;
 }
 
 /** Final framing guard: whatever the formatters did, one message is one line. */
@@ -317,22 +328,39 @@ export class SyslogSink {
       // the final truncation in `send` cuts a JSON document into something no parser
       // accepts. Each pass halves the per-field budget, down to 16 characters, which fits an
       // ordinary incident well inside the 2048-byte floor the config enforces for these
-      // formats; only an incident with dozens of detections can still overrun. Measured on the
-      // finished line, envelope included, in bytes, since the ceiling is in bytes and a
-      // captured value can be three bytes a character.
+      // formats. Measured on the finished line, envelope included, in bytes, since the ceiling
+      // is in bytes and a captured value can be three bytes a character, or six once JSON
+      // escapes it: a path of `%00`s decodes to NULs, each written `\u0000`, and sixteen of
+      // them in every field that quotes the path still overran. Past 16 the budget goes on
+      // down to 4, a record clipped hard but still JSON; only an incident with dozens of
+      // detections can overrun that.
       const format = this.format === "ecs" ? ecsFormat : ocsfFormat;
       let budget = this.fieldBudget();
       let line = "";
-      for (let pass = 0; pass < 6; pass += 1) {
+      for (let pass = 0; pass < 8; pass += 1) {
         options.message = format(hit, { includeBody: this.includeBody, maxFieldChars: budget });
         line = syslogLine(hit, options);
-        if (Buffer.byteLength(oneLine(line), "utf8") <= this.maxBytes || budget <= 16) break;
-        budget = Math.max(16, Math.floor(budget / 2));
+        if (Buffer.byteLength(oneLine(line), "utf8") <= this.maxBytes || budget <= MIN_FIELD_CHARS) break;
+        budget = Math.max(MIN_FIELD_CHARS, Math.floor(budget / 2));
       }
       return line;
     }
-    const event = this.event(hit);
-    options.message = this.format === "json" ? JSON.stringify(event) : formatTextLine(event);
+    if (this.format === "json") {
+      // The same reasoning as ECS and OCSF: a JSON line cut at the ceiling is not JSON, and the
+      // path and body are the attacker's to make long, so a request could otherwise choose to
+      // reach the SIEM as an unparseable record. Sent whole when it fits; past the ceiling the
+      // free-text fields are clipped, halving each pass, until it does.
+      let budget = Number.POSITIVE_INFINITY;
+      let line = "";
+      for (let pass = 0; pass < 9; pass += 1) {
+        options.message = JSON.stringify(this.event(hit, budget));
+        line = syslogLine(hit, options);
+        if (Buffer.byteLength(oneLine(line), "utf8") <= this.maxBytes || budget <= MIN_FIELD_CHARS) break;
+        budget = pass === 0 ? this.fieldBudget() : Math.max(MIN_FIELD_CHARS, Math.floor(budget / 2));
+      }
+      return line;
+    }
+    options.message = formatTextLine(this.event(hit));
     return syslogLine(hit, options);
   }
 
@@ -347,25 +375,26 @@ export class SyslogSink {
   }
 
   /** The field set the json/text renderings carry — the same shape the standalone log emits. */
-  private event(hit: HoneypotHit): Record<string, unknown> {
+  private event(hit: HoneypotHit, maxFieldChars = Number.POSITIVE_INFINITY): Record<string, unknown> {
+    const c = (text: string): string => clip(text, maxFieldChars);
     const event: Record<string, unknown> = {
       ts: hit.timestamp,
       kind: "hit",
       id: hit.id,
       ip: hit.ip,
-      method: hit.method,
-      path: hit.path,
+      method: c(hit.method),
+      path: c(hit.path),
       score: hit.score,
       totalScore: hit.totalScore,
       respondedWith: hit.respondedWith,
-      detectors: hit.detections.map((d) => d.detector).join(","),
+      detectors: c(hit.detections.map((d) => d.detector).join(",")),
     };
     if (hit.sensor !== undefined) {
       event["sensor"] = hit.sensor.id;
       if (hit.sensor.site !== undefined) event["site"] = hit.sensor.site;
       if (hit.sensor.tenant !== undefined) event["tenant"] = hit.sensor.tenant;
     }
-    if (this.includeBody && hit.body !== undefined) event["body"] = hit.body;
+    if (this.includeBody && hit.body !== undefined) event["body"] = c(hit.body);
     return event;
   }
 

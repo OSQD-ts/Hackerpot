@@ -91,3 +91,40 @@ describe("the syslog TCP sink drops rather than queueing for a stalled collector
     await server.close();
   }, 30_000);
 });
+
+/** A UDP sink whose datagrams are captured instead of sent: framing is what is under test. */
+function capturing(options: Omit<ConstructorParameters<typeof SyslogSink>[0], "host">): { sink: SyslogSink; lines: string[] } {
+  const lines: string[] = [];
+  const sink = new SyslogSink({ host: "127.0.0.1", protocol: "udp", ...options });
+  (sink as unknown as { sendUdp(line: string): void }).sendUdp = (line: string) => lines.push(line);
+  return { sink, lines };
+}
+
+const messageOf = (line: string): string => line.slice(line.indexOf(" hackerpot: ") + " hackerpot: ".length);
+
+// Found by the fuzzer (tests/fuzz/corpus/syslog).
+describe("JSON syslog messages stay JSON at the byte ceiling", () => {
+  it("json: clips a long path instead of cutting the document", () => {
+    const { sink, lines } = capturing({ format: "json", maxBytes: 1024 });
+    sink.send(hit({ path: `/${"a".repeat(3000)}` }));
+    expect(Buffer.byteLength(lines[0]!)).toBeLessThanOrEqual(1024);
+    expect(() => JSON.parse(messageOf(lines[0]!))).not.toThrow();
+    expect(JSON.parse(messageOf(lines[0]!)).path).toMatch(/^\/a+…$/);
+  });
+
+  it("json: sends a message that fits whole, unclipped, as before", () => {
+    const { sink, lines } = capturing({ format: "json", maxBytes: 1024 });
+    sink.send(hit({ path: "/wp-login.php" }));
+    expect(JSON.parse(messageOf(lines[0]!)).path).toBe("/wp-login.php");
+  });
+
+  it("ecs and ocsf: a path of NULs, six bytes each once escaped, still fits as JSON", () => {
+    for (const format of ["ecs", "ocsf"] as const) {
+      const { sink, lines } = capturing({ format, maxBytes: 2048, includeBody: true });
+      const nul = "\u0000".repeat(400);
+      sink.send(hit({ path: `/${nul}`, body: nul, headers: { "user-agent": nul }, detections: [{ detector: "decoy-path", summary: `probe /${nul}`, score: 10 }, { detector: "payload-injection", summary: `payload /${nul}`, score: 10 }] }));
+      expect(Buffer.byteLength(lines[0]!), format).toBeLessThanOrEqual(2048);
+      expect(() => JSON.parse(messageOf(lines[0]!)), format).not.toThrow();
+    }
+  });
+});

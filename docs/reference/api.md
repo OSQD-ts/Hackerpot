@@ -20,6 +20,7 @@ apart; see [stability](../start/stability.md) for what each promises.
 | `@osqd/hackerpot/adapters` | `createMiddleware`, `dispatch`, `trapFormGuard`, `honeytokenGuard`, `koaHoneypot`, `fastifyHoneypot`, `fetchHoneypot`, `withFetchHoneypot`, `createDashboardHandler`, and their types. Also exported from the root |
 | `@osqd/hackerpot/cli` | `main(argv): Promise<number>`, `readStdin()` |
 | `@osqd/hackerpot/corpus` | the labelled traffic corpus and the harness that runs it against a configuration. See [the corpus](../testing/corpus.md) |
+| `@osqd/hackerpot/client` | `createManagementClient(options)`, `ManagementApiError`, and the types of every answer: a typed client for the management API's `/v1` routes. Not exported from the root. See [the typed client](../integration/client.md). Experimental |
 | `@osqd/hackerpot/element` | `<hackerpot-dashboard>`, the dashboard as a custom element. See [embedding](../operations/embedding.md) |
 
 ESM and CommonJS, with declarations. Node 20 or later.
@@ -119,7 +120,8 @@ See [adapters](../integration/adapters.md).
 | `HoneytokenMatcher`, `tokenFingerprint`, `MIN_SUBSTRING_TOKEN_CHARS`, `MAX_SCAN_CHARS` | the registry's bounded matcher, and the fingerprint tokens are named by |
 | `MemoryHoneytokenRegistry`, `FileHoneytokenRegistry`, `RedisHoneytokenRegistry`, `HoneytokenRegistry`, `HoneytokenRegistryError`, `MAX_HONEYTOKENS`, `MAX_HONEYTOKEN_FIELD_CHARS`, `sanitizeHoneytoken`, `mergeHoneytoken` | the registry backends |
 | `generateHoneytoken`, `HoneytokenGenerateError`, `FAKE_AWS_ACCOUNT_ID`, `buildHtmlDocument`, `buildDocx` | the generators |
-| `createHoneytoken`, `retireHoneytoken`, `parseCreateRequest`, `HoneytokenAdmin`, `CreatedHoneytoken` | what the management routes and the CLI call |
+| `createHoneytoken`, `retireHoneytoken`, `parseCreateRequest`, `HoneytokenAdmin`, `CreatedHoneytoken` | what the management routes and the CLI call. `createHoneytoken(admin, options, by, tenants?)` and `retireHoneytoken(admin, id, by, tenants?)` take a bound caller's scope |
+| `HoneytokenScopeError`, `honeytokenInScope(token, tenants)` | *Experimental.* A plant outside the caller's tenants (403), and whether a token is visible to a reader bound to `tenants`. See [tokens per tenant](../detection/honeytoken-registry.md#tokens-per-tenant) |
 | `applyRegisteredToken`, `honeytokenAwareStore` | registered tokens in protocol honeypot hits |
 | `HONEYTOKEN_KINDS`, `honeytokenView`, `isWatched`, `HoneytokenRecord`, `HoneytokenView`, `HoneytokenHitInfo`, `HoneytokenKind`, `HoneytokenStatus`, `HoneytokenMatch` | |
 | `trapDetector`, `DEFAULT_TRAP_PATHS`, `renderTrapLink`, `renderTrapField`, `trapRobotsEntries` | |
@@ -130,6 +132,16 @@ See [adapters](../integration/adapters.md).
 | `generateRobotsTxt` | |
 
 See [the detectors](../detection/detectors.md) and [writing a detector](../detection/writing-a-detector.md).
+
+| Rule packs (experimental) | |
+| --- | --- |
+| `loadRulePacks(config, { fips? })`, `loadRulePack`, `loadSigners`, `packDetectors(packs)` | read, verify and load [rule packs](../detection/rules-as-code.md) as detectors |
+| `readPackSource`, `parsePack`, `signPack`, `verifyPack`, `signerFromPem`, `keyIdOf` | a pack's files, its manifest and its signature |
+| `parseDetectorRules`, `parseRuleTests`, `ruleDetector`, `regexProblem`, `RULE_LIMITS`, `RuleError` | the declarative rule format and its limits |
+| `runPackTests(pack)` | `hackerpot rules test` |
+| `exportSigma({ packs?, date?, packsOnly? })`, `SIGMA_FIELD_MAPPING` | `hackerpot rules export --format sigma` |
+| `readTar`, `writeTar` | the bounded tar reader packs are read with |
+| `RulePack`, `DetectorRule`, `RuleCondition`, `RuleTest`, `PackTestReport`, `RulesConfig` | |
 
 ## Responses
 
@@ -153,6 +165,16 @@ See [response actions](../responses/actions.md).
 
 See [controlled policy changes](../responses/policy-changes.md).
 
+| Block push (experimental) | |
+| --- | --- |
+| `BlockPushService`, `BlockPushError`, `BLOCK_PUSH_SPECIAL_RANGES`, `MAX_BLOCK_PUSH_ENTRIES`, `MAX_BLOCK_PUSH_PENDING` | decides which addresses go on each list and keeps the lists in step |
+| `cloudflareConnector`, `awsWafConnector`, `azureWafConnector`, `edlConnector` | the connectors |
+| `handleBlockPushRoute`, `isBlockPushRoute` | the management routes |
+| `ipv6Slash64`, `valueKey` | address forms the vendors store |
+| `BlockConnector`, `BlockPushEntry`, `BlockPushPolicy`, `PendingBlock`, `ConnectorStats` | |
+
+See [block push](../responses/block-push.md).
+
 ## State and identity
 
 | Export | |
@@ -168,13 +190,14 @@ See [controlled policy changes](../responses/policy-changes.md).
 
 | Export | |
 | --- | --- |
-| `MemoryStore`, `FileStore`, `RedisStore`, `ElasticStore`, `CompositeStore` | `RedisStore`, `ElasticStore` and `CompositeStore` implement the optional `HitStore.ping()` the readiness probe calls |
+| `MemoryStore`, `FileStore`, `RedisStore`, `ElasticStore`, `CompositeStore` | `RedisStore`, `ElasticStore` and `CompositeStore` implement the optional `HitStore.ping()` the readiness probe calls. Every one (and `PseudonymizingStore`) implements `HitStore.annotate(id, patch)`; the file store only with `FileStoreOptions.annotations` (*experimental*). See [the verdict on the first incident](../operations/reputation.md#the-verdict-on-the-first-incident) |
 | `ECS_INDEX_MAPPINGS`, `ecsIndexTemplate(index)`, `ElasticSchema` | the ECS layout `ElasticStore` writes with `schema: "ecs"`; see [stores](../operations/stores.md#ecs-documents) |
 | `RotatingJsonlWriter`, `ScoreLedger` | the file store's writer and score checkpoint |
 | `queryHits`, `applyQuery`, `matchesQuery`, `takeLatest` | the shared `HitQuery` semantics |
 | `MemoryBlocklist`, `RedisBlocklist`, `CompositeBlocklist` | |
 | `EnforcingBlocklist`, `commandEnforcer`, `webhookEnforcer` | firewall enforcement |
 | `RecordCipher`, `parseFileKey`, `fileKeyId`, `ENCRYPTED_LINE_PREFIX`, `RecordCipherOptions` | the file store's per-line AES-256-GCM |
+| `applyDataKeys(config, keyService)`, `rotateDataKey`, `pruneRetiredDataKeys`, `readDataKeyFile`, `dataKeyFilePath`, `DATA_KEY_FILE_FORMAT`, `MAX_DATA_KEYS`, `DataKeyEntry`, `DataKeyFile`, `DataKeyResolution` | experimental: the file store's data keys when `[store.file] kms` names a key service; `resolveConfigSecrets` calls `applyDataKeys` for you. See [keys in a key service](../operations/privacy.md#keys-in-a-key-service) |
 | `RetentionSweep`, `DEFAULT_SWEEP_INTERVAL_MS`, `MAX_SUBJECT_EXPORT` | retention sweeps; the file store's export cap |
 | `SubjectExport`, `SubjectErasure` | what a store's optional `exportSubject` / `eraseSubject` return |
 
@@ -210,13 +233,18 @@ address from the engine's memory (the blocklist excepted).
 | `extractApiKey`, `isAuthorized` | management authentication |
 | `KeyRing`, `MANAGEMENT_SCOPES`, `hasScope` | [scoped keys](../operations/management-api.md#scoped-keys): constant-time lookup by digest, expiry |
 | `RouteScopes`, `DEFAULT_ROUTE_SCOPES`, `RouteTenancy` | the route-to-scope table; unmapped routes need `admin`. An entry's `tenants: "filtered"` admits keys bound to tenants; any other route refuses them. See [tenants](../operations/management-api.md#tenants) |
-| `FileOperatorLog`, `verifyOperatorLog`, `rotatedOperatorLogs`, `hashOperatorEntry`, `formatOperatorEntry`, `AuthFailureRecorder`, `NO_OPERATOR_LOG`, `GENESIS_HASH`, `MAX_OPLOG_QUERY`, `MAX_OPLOG_DETAIL_BYTES` | the [operator log](../operations/operator-log.md); `OperatorLog` is the interface to record through |
+| `MANAGEMENT_API_PREFIX`, `unversionedPath(path)` | `"/v1"`, and the path with it taken off once: what the server does before the route table sees a request. See [versions](../operations/management-api.md#versions-v1). Experimental |
+| `buildOpenApiDocument()`, `MANAGEMENT_OPERATIONS`, `MANAGEMENT_SCHEMAS`, `MANAGEMENT_API_VERSION`, `operationAccess(operation)`, and the types `ManagementOperation`, `OperationParameter`, `OperationResponse`, `JsonSchema` | the management API as data, and the OpenAPI 3.1 document built from it; `operationAccess` looks an operation's scope and tenancy up in the route table. See [the OpenAPI document](../operations/management-api.md#the-openapi-document). Experimental |
+| `ManagementJwtVerifier`, `looksLikeJwt`, `managementJwtProblem`, `jwtActorName`, `MANAGEMENT_JWT_ALGORITHMS`, `DEFAULT_MANAGEMENT_JWT_ALGORITHMS`, and the types `ManagementJwtOptions`, `ManagementJwtAlgorithm`, `ManagementJwtCheck`, `VerifiedManagementToken` | experimental: [bearer tokens](../operations/management-api.md#bearer-tokens-from-your-identity-provider) from an identity provider; `verify(token)` never throws. Pass the options as `jwt` to `ManagementServer` |
+| `ManagementRateLimiter`, `MAX_RATE_BUCKETS`, and the types `ManagementRateLimitOptions`, `RateDecision` | experimental: per-identity and per-tenant [request budgets](../operations/management-api.md#request-budgets); `take(identity, perMinute, tenants)`. `ManagementServer` takes `rateLimit` and `tenantRateLimit`, a key `rateLimit` |
+| `FileOperatorLog` (`chainHead`, `chainSeq`), `verifyOperatorLog` (`onEntry` sees each verified entry), `rotatedOperatorLogs`, `hashOperatorEntry`, `formatOperatorEntry`, `AuthFailureRecorder`, `NO_OPERATOR_LOG`, `GENESIS_HASH`, `MAX_OPLOG_QUERY`, `MAX_OPLOG_DETAIL_BYTES` | the [operator log](../operations/operator-log.md); `OperatorLog` is the interface to record through |
+| `OperatorLogAnchor`, `requestTimestamp`, `verifyTimeStampToken`, `buildTimeStampRequest`, `parseTimeStampResponse`, `verifyAnchors`, `readAnchors`, `appendAnchor`, `anchorsPathFor`, and the types `OperatorLogAnchorOptions`, `OperatorLogAnchorRecord`, `AnchorVerification`, `TimeStampResponse`, `TimeStampVerification`, `VerifiedTimeStamp` | experimental: [RFC 3161 anchors](../operations/operator-log.md#anchoring-with-a-time-stamping-authority) for the operator log; verification never throws |
 | `redactIncident`, `isSecretHeader`, `REDACTED` | |
 | `renderAlert`, `renderAnomaly`, `renderOperatorEntry`, `escapeSlack`, `escapeDiscord` | Slack and Discord |
 | `SyslogSink`, `truncateBytes` | syslog over UDP, TCP or TLS; `setTls()` replaces the certificates for the next connection |
 | `cefFormat`, `syslogLine` | CEF and RFC 3164 |
 | `ecsDocument`, `ecsFormat`, `leefFormat`, `ocsfEvent`, `ocsfFormat`, `hitFromEcs`, `ECS_VERSION`, `OCSF_VERSION`, `SiemFormatOptions`, `SiemRecordFormat` | ECS, LEEF 2.0 and OCSF; see [field mappings](field-mappings.md) |
-| `SplunkHecSink`, `KafkaSink`, `KafkaClientMissingError`, `OtlpExporter`, `SinkStats`, `SinkCounters` | the SIEM sinks; see [alert sinks](../operations/alert-sinks.md#splunk-http-event-collector) |
+| `SplunkHecSink`, `KafkaSink`, `KafkaClientMissingError`, `OtlpExporter`, `SinkStats`, `SinkCounters` | the SIEM sinks; see [alert sinks](../operations/alert-sinks.md#splunk-http-event-collector). `SplunkHecSink` and `KafkaSink` also take `sendOperatorEntry(entry)` ([shipping](../operations/operator-log.md#shipping-to-a-siem)) |
 | `PagerDutySink`, `OpsgenieSink`, `ServiceNowSink`, `JiraSink`, and their `…Adapter` classes and `…SinkOptions` | the paging and ticketing sinks; see [paging and ticketing](../operations/paging.md) |
 | `PagingSink`, `PagingAdapter`, `PagingSinkOptions`, `PagingSinkStats`, `PagingContent`, `PagingResolution`, `PagingGroupRef`, `PagingGroupBy`, `PagingLevel` | the grouping, hourly cap and request queue they share, for a service of your own |
 | `groupKey`, `pagingContent`, `pagingLevel`, `dashboardLink`, `alertSuppressed`, `jiraWikiText`, `serviceNowText`, `adfDocument` | the dedup key, the alert content and the per-format escaping, as pure functions |
@@ -239,11 +267,22 @@ address from the engine's memory (the blocklist excepted).
 | `DETECTOR_ATTACK_TECHNIQUES` | which ATT&CK technique each detector evidences |
 | `handleTaxii`, `TAXII_MEDIA_TYPE`, `STIX_MEDIA_TYPE`, `TAXII_MAX_LIMIT`, `INTEL_EXPORT_SCOPE` | the read-only TAXII 2.1 server, for a listener of your own |
 | `DEFAULT_INDICATOR_TTL_SECONDS`, `DEFAULT_TO_IDS_SCORE`, `MAX_INDICATOR_TTL_SECONDS`, `MAX_EXPORT_SOURCES`, `TLP_LEVELS` | export defaults and ceilings |
-| `TriageService`, `TriageError`, `incidentSubject`, `caseSubject` | [incident triage](../operations/triage.md): status, owner, comments, suppressions, metrics, erasure; `start()`, `update()`, `bulk()`, `comment()`, `suppress()`, `unsuppress()`, `mark(hit)`, `metricsText()`. Pass as `triage` to `ManagementServer` and the dashboard |
+| `TriageService`, `TriageError`, `incidentSubject`, `caseSubject` | [incident triage](../operations/triage.md): status, owner, comments, suppressions, metrics, erasure; `start()`, `update()`, `bulk()`, `comment()`, `suppress()`, `unsuppress()`, `mark(hit)`, `metricsText()`. Pass as `triage` to `ManagementServer` and the dashboard. Every read and write takes an optional `TriageScope` as its last argument |
+| `caseTenant(scope)`, `TriageScope` | *Experimental.* The tenants a request may read triage for, and the tenant a case is opened for (`caseSubject(id, tenant)` keys it `case@<tenant>:…`). See [triage: tenants](../operations/triage.md#tenants) |
+| `createBackup(config, out, options)`, `restoreBackup(config, file, options)`, `BACKUP_FORMAT`, `MAX_BACKUP_REDIS_KEYS`, `MAX_BACKUP_REDIS_BYTES`, and the types `BackupOptions`, `BackupResult`, `BackupHeader`, `BackupManifest`, `BackupPart`, `BackupPartSummary`, `BackupRedis`, `RestoreOptions`, `RestoreReport` | experimental: `hackerpot backup`; a verified, optionally sealed bundle of the registry, triage, policy history, operator log and Redis keys. See [backup and restore](../operations/backup.md) |
+| `residencyReport(config)`, `enforceResidency(config)`, `classifyHost`, `defaultResidencyConfig`, `RESIDENCY_SECTIONS`, and the types `ResidencyConfig`, `ResidencyEndpoint`, `ResidencyReport` | experimental: `[residency]`, every endpoint data is sent to and its region; `loadConfig` and `resolveConfigSecrets` call `enforceResidency`. See [data residency](../operations/residency.md) |
 | `MemoryTriageStore`, `FileTriageStore`, `RedisTriageStore` | the triage stores, behind the `TriageStore` interface |
 | `withSuppressions(store, marker)`, `SuppressionSet`, `globMatch` | marking suppressed hits before they are recorded; the matcher; the linear path glob |
 | `TRIAGE_STATUSES`, `OPEN_TRIAGE_STATUSES`, `isTriageStatus`, `TRIAGE_LIMITS` | statuses and hard ceilings |
 | `TriageRecord`, `TriageSummary`, `TriageComment`, `TriageStatus`, `Suppression`, `SuppressionInput`, `TriageStore`, `TriageQuery` | |
+| `RedisLeaseCoordinator`, `SingleReplicaCoordinator`, `createClusterCoordinator`, `defaultReplicaId`, `replicaIdProblem`, `leaseTimingProblem`, `LEASE_LIMITS`, `LEASE_RENEW_SCRIPT`, `LEASE_RELEASE_SCRIPT`, `MAX_REPLICA_ID_CHARS` | [several replicas](../operations/high-availability.md): the leader lease on a Redis connection (`start()`, `isLeader()`, `runExclusive(job)`, `stats()`, `close()`), and the always-leader no-op. Pass `runExclusive` as `exclusive` to `RedisStore`, `ElasticStore` or `TriageService` to gate their sweeps |
+| `ClusterCoordinator`, `ClusterStats`, `ClusterCounters`, `ExclusiveRunner`, `LeaseGrant`, `LeaseRedisClient`, `RedisLeaseCoordinatorOptions`, `ClusterConfig` (types) | `ClusterCounters` is what `OperationalCounters.cluster` carries into `/metrics` |
+| `PagingSharedOptions`, `PagingRedisClient` (types) | `PagingSinkOptions.shared`: paging groups kept in Redis, opened once across replicas |
+| `CaseService`, `caseSlaState` | [case management](../operations/cases.md): explicit cases over a `TriageStore`; `start()`, `create()`, `update()`, `bulk()`, `comment()`, `merge()`, `split()`, `link()`, `list()`, `breaches()`, `check()` (the response-time targets), `observe(hit)` (the assignment rules), `metricsText()`, `eraseSubject()`; `isLeader` is the leader-election hook. Pass as `cases` to `ManagementServer` and the dashboard |
+| `withCaseRules(store, cases)` | the hit store, with each recorded hit queued for the assignment rules after it is stored |
+| `WebhookEscalation`, `pagingEscalation(name, sink)` | breach escalation targets: a signed webhook, and a paging sink by name (`PagingSink.escalate(key, content)`) |
+| `CASE_SEVERITIES`, `isCaseSeverity`, `CASE_LIMITS` | severities and hard ceilings |
+| `CaseFile`, `CaseSummary`, `CaseListing`, `CaseEvent`, `CaseBreach`, `CaseBreachEntry`, `CaseBreachNotice`, `CaseEscalationTarget`, `CaseInput`, `CasePatch`, `CaseMembers`, `CaseIncidentRef`, `CaseQuery`, `CaseRule`, `CaseSeverity`, `CaseSlaState`, `CaseSlaTarget`, `CaseServiceOptions`, `WebhookEscalationOptions` | |
 | `Incident`, `ManagementConfig`, `ManagementKey`, `ManagementScope`, `OperatorLog`, `OperatorLogEntry`, `WebhookConfig`, `StatsSummary`, `IocEntry`, `AttackSession`, `ActorGroup`, `TrafficAnomaly`, `AuditCheck`, … | |
 
 See [operations](../operations/index.md).
@@ -261,6 +300,9 @@ See [operations](../operations/index.md).
 | `renderDashboardPage`, `DASHBOARD_CSS`, `DASHBOARD_MARKUP` | the page itself |
 | `DashboardOptions`, `DashboardAuth`, `DashboardRefusal`, `DashboardSections`, `DashboardRedaction`, `DashboardSource`, … | |
 | `DashboardOidcOptions`, `DashboardForwardAuthOptions`, `DashboardRole`, `DashboardRoleMap`, `DashboardAuthorizeAnswer` | [single sign-on](../operations/single-sign-on.md), forward auth and [roles](../operations/dashboard.md#roles) |
+| `DashboardSamlOptions` (`auth: { saml }`) | experimental: [SAML 2.0 sign-in](../operations/single-sign-on.md#saml-20) |
+| `DashboardScimOptions` (`scim`), `MemoryScimStore`, `FileScimStore(path)`, `RedisScimStore({ client, keyPrefix?, ownsClient? })`, `ScimDirectoryStore`, `ScimUserRecord`, `ScimGroupRecord` | experimental: [SCIM provisioning](../operations/scim.md) and where its directory is kept |
+| `DashboardServer.refusalCounts()` | experimental: refused SAML sign-ins, SCIM requests and directory refusals by `<kind>:<reason>` |
 | `DashboardAccessEvent`, `DashboardIdentity`, `dashboardAccessLine(event)` | what `onAccess` reports, and the flat log line the service writes for it |
 | `DashboardSource.forTenants(tenants)`, `emptySource`, `mapTenants`, `DashboardTenantMap` | tenant-bound viewers: a source narrowed to some tenants, a source holding nothing, and groups to tenants. See [multiple customers on one installation](../operations/multi-tenancy.md#dashboard-viewers) |
 
@@ -290,11 +332,14 @@ See [protocols](../protocols/index.md).
 | `createStore`, `createBlocklist`, `createManagementServer`, `createOperatorLog`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | |
 | `buildPseudonymizer(config)`, `fileEncryption(config)`, `parseDuration`, `StoreHooks`, `PrivacyConfig` | `[privacy]`, the file store's keys, retention durations |
 | `createStore`, `createBlocklist`, `createManagementServer`, `createSyslogSink`, `createPortScanSentinel`, `createSmtpHoneypot`, `createSshHoneypot`, `createFtpHoneypot`, `createTelnetHoneypot` | |
+| `createBlockPush(config, deps)`, `configuredRulePacks(config)` | `[blockpush]`: the service and the EDL connector, or `undefined` when off; `[rules]`: the verified packs, a refusal as a `ConfigError`. Experimental |
 | `createTriageService(config, { redis?, operatorLog?, onError? })` | `[triage]`: the store and the service, or `undefined` when off; `{ service, close() }` |
+| `createCaseService(config, triage, { operatorLog?, onError?, pagingSinks?, isLeader? })` | `[cases]`: a `CaseService` over the triage service's store, or `undefined` when off; not started |
 | `planReload` | |
 | `loadResolvedConfig(options)`, `resolveConfigSecrets(config, options)` | load and resolve `file:`, `env:`, `vault:`, `aws-sm:`, `gcp-sm:`, `azure-kv:` references; `loadConfig` alone returns them as written |
 | `checkSecretReferences(config)`, `SecretResolver`, `MAX_SECRET_REFERENCES` | `hackerpot secrets check`; a resolver whose provider tokens survive between refreshes |
 | `parseSecretReference`, `isSecretReference`, `SecretReferenceError`, `SECRET_SCHEMES`, `LITERAL_PREFIX`, `MAX_REFERENCE_CHARS`, `MAX_SECRET_BYTES` | the reference grammar |
+| `KeyService`, `parseKmsReference`, `KMS_SCHEMES`, `KmsReference`, `KmsScheme`, `WrappedDataKey` | experimental: data keys made or wrapped by AWS KMS, Cloud KMS, Azure Key Vault keys or Vault Transit, on the `[secrets]` logins: `generate(kms, context)`, `unwrap(wrapped)` |
 | `ConfigError`, `Section`, `toRegExp` | the reader |
 | `DEPRECATED_CONFIG_KEYS`, `applyConfigDeprecations`, `ConfigDeprecation`, `DeprecatedConfigKey` | deprecated keys and their replacements; a resolved config's `deprecations` lists the ones its file used. See [stability](../start/stability.md#deprecation) |
 | `applySecurityConfig`, `fipsConfigProblems`, `FIPS_MIN_HMAC_KEY_BYTES`, `SecurityConfig` | `[security]`: switch FIPS mode on from a config, or say why it cannot be |

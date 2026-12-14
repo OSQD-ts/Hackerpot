@@ -229,6 +229,10 @@ two replicas, restart them one at a time.
 
 See [privacy and data governance](privacy.md#encryption-at-rest).
 
+With `[store.file] kms` (experimental) there is no key in config to rotate: `hackerpot store rekey`,
+with the service stopped, makes a new data key with the key service, re-seals everything under it
+and drops the retired one. See [keys in a key service](privacy.md#keys-in-a-key-service).
+
 ### Pseudonymisation key
 
 A token is an HMAC of an address, so a new key gives every address a new token and, left alone,

@@ -1,8 +1,9 @@
 import { Redis, type RedisOptions } from "ioredis";
+import type { ExclusiveRunner } from "../cluster/coordinator.js";
 import { applyQuery, isFiltered } from "./query.js";
 import { usableScore } from "./scores.js";
 import { DEFAULT_SWEEP_INTERVAL_MS, startSweeper, type RetentionSweep } from "./retention.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import { PSEUDONYM_TOKENS, remapPseudonymText } from "../privacy/pseudonym.js";
 
@@ -34,7 +35,12 @@ export interface RedisStoreOptions {
   /** Reported sweep failures. A failing sweep is retried on the next tick. */
   onError?: (error: Error) => void;
   /** Where "now" comes from for retention. Default `Date.now`. */
-  now?: () => number;
+  now?: () => number;  /**
+   * Runs the retention sweep timer's ticks, when given: a cluster coordinator's `runExclusive`,
+   * so with several replicas only the one holding the lease sweeps. A direct `sweep()` call is
+   * never gated. @experimental
+   */
+  exclusive?: ExclusiveRunner;
 }
 
 /**
@@ -96,6 +102,25 @@ return 1
 `;
 
 /**
+ * Replaces one hit-log entry, found by exact value searching from the tail (`RANK -1`), where an
+ * annotation's hit almost always is. Answers 0 when another replica trimmed or rewrote the entry
+ * in the meantime, so a stale read can never overwrite anything but the exact line it read.
+ */
+const ANNOTATE_ENTRY_SCRIPT = `
+local at = redis.call('LPOS', KEYS[1], ARGV[1], 'RANK', -1)
+if not at then return 0 end
+redis.call('LSET', KEYS[1], at, ARGV[2])
+return 1
+`;
+
+/**
+ * Newest hit-log entries `annotate` searches for the hit it names. A reputation verdict arrives
+ * within seconds of its hit, so the hit is near the tail; a hit further back than this (a log
+ * flooded meanwhile) keeps its first form, which is what every store did before annotations.
+ */
+const REDIS_ANNOTATE_WINDOW = 1000;
+
+/**
  * Redis-backed store for scores and the hit log, so suspicion is shared across
  * every honeypot instance pointing at the same Redis — essential when the
  * honeypot runs behind a load balancer or as several replicas, since an
@@ -125,7 +150,9 @@ export class RedisStore implements HitStore {
     this.maxHits = options.maxHits ?? 10_000;
     this.now = options.now ?? Date.now;
     this.onSweep = options.onSweep;
-    if (this.retentionSeconds > 0) this.stopSweeper = startSweeper(options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS, () => this.sweep(), options.onError);
+    // The hit log is shared by every replica, so with several of them only one sweeps.
+    const exclusive = options.exclusive;
+    if (this.retentionSeconds > 0) this.stopSweeper = startSweeper(options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS, () => (exclusive ? exclusive(() => this.sweep()) : this.sweep()), options.onError);
   }
 
   /**
@@ -291,6 +318,34 @@ export class RedisStore implements HitStore {
       if (rewritten !== line) hits += Number(await this.redis.eval(REPLACE_ENTRY_SCRIPT, 1, this.hitsKey, line, rewritten)) || 0;
     }
     return { scores, hits };
+  }
+
+  /**
+   * Adds a late field (a reputation verdict) to a hit already in the log: the entry is found
+   * among the newest `REDIS_ANNOTATE_WINDOW`, merged, and swapped in by exact value with one
+   * atomic script, so a concurrent `RPUSH`, trim or erasure on another replica can make the
+   * annotation miss, never land on the wrong entry. Off the request path; may reject.
+   * @experimental
+   */
+  async annotate(id: string, patch: HitAnnotation): Promise<void> {
+    if (patch.reputation === undefined) return;
+    const tail = await this.redis.lrange(this.hitsKey, -REDIS_ANNOTATE_WINDOW, -1);
+    for (let i = tail.length - 1; i >= 0; i -= 1) {
+      const line = tail[i]!;
+      // The id is a plain string inside the JSON, so a cheap substring test skips almost every
+      // entry without parsing it.
+      if (!line.includes(id)) continue;
+      let stored: HoneypotHit;
+      try {
+        stored = JSON.parse(line) as HoneypotHit;
+      } catch {
+        continue;
+      }
+      if (stored === null || typeof stored !== "object" || stored.id !== id) continue;
+      const next = JSON.stringify({ ...stored, reputation: patch.reputation });
+      if (next !== line) await this.redis.eval(ANNOTATE_ENTRY_SCRIPT, 1, this.hitsKey, line, next);
+      return;
+    }
   }
 
   /** Stops the retention sweep and closes the connection — only if this store created it. */

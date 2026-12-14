@@ -6,7 +6,7 @@ import { ENCRYPTED_LINE_PREFIX, RecordCipher, type RecordCipherOptions } from ".
 import { matchesQuery } from "./query.js";
 import { forEachLine, rewriteSegment } from "./rewrite.js";
 import { ScoreLedger } from "./scores.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import { redactIncident } from "../management/redact.js";
 
@@ -68,6 +68,41 @@ export interface FileStoreOptions {
    * encrypted lines still read. See `cipher.ts` for the format.
    */
   encryption?: RecordCipherOptions;
+  /**
+   * Keep fields that arrive after a hit was written (a reputation verdict) by appending an
+   * annotation line, `{"annotates":"<hit id>","at":…,"reputation":{…}}`, sealed like every other
+   * line, which every read of this store merges into the hit it names. Default false: the file
+   * is append-only JSON Lines that log shippers tail, and a line that is not an incident would
+   * reach every parser reading it. Off, `annotate` does nothing and the verdict reaches only
+   * later hits, as before.
+   * @experimental
+   */
+  annotations?: boolean;
+}
+
+/** An annotation line, as `FileStore.annotate` writes it and its readers merge it. */
+interface AnnotationLine {
+  annotates: string;
+  at?: string;
+  reputation?: HoneypotHit["reputation"];
+}
+
+/**
+ * The annotation a parsed line carries, or undefined when the line is a hit (or anything else).
+ * A hit always has an `ip`; an annotation never does, so neither can be taken for the other.
+ */
+function annotationOf(parsed: unknown): AnnotationLine | undefined {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const line = parsed as Record<string, unknown>;
+  if (typeof line["annotates"] !== "string" || "ip" in line) return undefined;
+  return line as unknown as AnnotationLine;
+}
+
+/** `hit` with an annotation's fields merged in. Only the fields an annotation may carry are read. */
+function applyAnnotation(hit: HoneypotHit, annotation: AnnotationLine): HoneypotHit {
+  const reputation = annotation.reputation;
+  if (reputation === undefined || reputation === null || typeof reputation !== "object" || typeof reputation.verdict !== "string") return hit;
+  return { ...hit, reputation };
 }
 
 /**
@@ -98,6 +133,7 @@ export class FileStore implements HitStore {
   private readonly cipher: RecordCipher | undefined;
   /** Lines skipped because they are encrypted and no configured key opens them. */
   undecryptable = 0;
+  private readonly annotations: boolean;
 
   constructor(options: FileStoreOptions) {
     this.path = options.path;
@@ -108,6 +144,7 @@ export class FileStore implements HitStore {
     this.secretHeaders = options.secretHeaders ?? [];
     this.includeHeaders = options.includeHeaders ?? true;
     this.includeBody = options.includeBody ?? true;
+    this.annotations = options.annotations ?? false;
     this.cipher = options.encryption && (options.encryption.key !== undefined || (options.encryption.oldKeys?.length ?? 0) > 0) ? new RecordCipher(options.encryption) : undefined;
     mkdirSync(dirname(this.path), { recursive: true });
     this.checkpointPath = `${this.path}.scores.json`;
@@ -142,12 +179,18 @@ export class FileStore implements HitStore {
     return text;
   }
 
-  /** One stored line as a hit, or undefined for a damaged or unreadable one. */
-  private parseLine(line: string): HoneypotHit | undefined {
+  /**
+   * One stored line as a hit or an annotation, or undefined for a damaged or unreadable one.
+   * Every reader goes through this, so an annotation line is never shown as an incident.
+   */
+  private parseRecord(line: string): { hit: HoneypotHit } | { annotation: AnnotationLine } | undefined {
     const text = this.decode(line);
     if (text === undefined) return undefined;
     try {
-      return upgradeHit(JSON.parse(text) as HoneypotHit);
+      const parsed: unknown = JSON.parse(text);
+      const annotation = annotationOf(parsed);
+      if (annotation !== undefined) return { annotation };
+      return { hit: upgradeHit(parsed as HoneypotHit) };
     } catch {
       return undefined;
     }
@@ -254,6 +297,8 @@ export class FileStore implements HitStore {
       if (text === undefined) return;
       try {
         const hit = JSON.parse(text) as HoneypotHit;
+        // An annotation line names a hit, not an address, and carries no score.
+        if (typeof hit?.ip !== "string" || annotationOf(hit) !== undefined) return;
         this.scores.add(hit.ip, hit.score);
       } catch {
         // Skip a corrupt/partial line rather than failing startup.
@@ -294,6 +339,22 @@ export class FileStore implements HitStore {
   }
 
   /**
+   * Appends an annotation line naming the hit, when `annotations` is on; does nothing otherwise.
+   * The hit's own line is never rewritten: the file stays append-only, and the readers merge
+   * the annotation into the hit as they stream past it. A reader that sees the annotation but
+   * not its hit (the hit rolled into an archive, or fell outside the read window) ignores it.
+   * @experimental
+   */
+  annotate(id: string, patch: HitAnnotation): Promise<void> | undefined {
+    if (!this.annotations || patch.reputation === undefined || id === "") return undefined;
+    // A placeholder in the score queue: the writer reports durable lines by count, and this
+    // line must take its place in that count without adding a score to anybody.
+    this.inFlight.push({ ip: "", score: 0 });
+    const json = JSON.stringify({ annotates: id, at: new Date().toISOString(), reputation: patch.reputation } satisfies AnnotationLine);
+    return this.writer.append(this.cipher ? this.cipher.seal(json) : json);
+  }
+
+  /**
    * The copy of a hit that is written: redacted, and without headers or body when those are
    * off. The caller's object is never changed, because the engine still hands it to the
    * other stores, the notifier and the response action after this.
@@ -310,7 +371,7 @@ export class FileStore implements HitStore {
 
   /** Moves the oldest `count` queued hits into the ledger, now that they are on disk. */
   private commitScores(count: number): void {
-    for (const entry of this.inFlight.splice(0, count)) this.scores.add(entry.ip, entry.score);
+    for (const entry of this.inFlight.splice(0, count)) if (entry.ip !== "") this.scores.add(entry.ip, entry.score);
   }
 
   /**
@@ -338,6 +399,8 @@ export class FileStore implements HitStore {
     if (from > 0) this.truncated = true;
 
     const hits: HoneypotHit[] = [];
+    // Where each hit sits, for an annotation line further down. As large as `hits` at most.
+    const at = new Map<string, number>();
     let first = true;
     this.eachLine(from, (line) => {
       // A non-zero offset almost certainly lands mid-record; drop that partial line
@@ -348,8 +411,15 @@ export class FileStore implements HitStore {
       }
       if (!line.trim()) return;
       // Skip a corrupt/partial line rather than failing every read.
-      const hit = this.parseLine(line);
-      if (hit) hits.push(hit);
+      const record = this.parseRecord(line);
+      if (record === undefined) return;
+      if ("annotation" in record) {
+        const index = at.get(record.annotation.annotates);
+        if (index !== undefined) hits[index] = applyAnnotation(hits[index]!, record.annotation);
+        return;
+      }
+      at.set(record.hit.id, hits.length);
+      hits.push(record.hit);
     });
     return hits;
   }
@@ -374,6 +444,9 @@ export class FileStore implements HitStore {
     // record is O(limit) per record, so a large file with `?limit=1000` would spend
     // more time re-indexing the window than reading the file. Writes here are O(1).
     const ring: HoneypotHit[] = [];
+    // Which slot each retained hit is in, for an annotation line further down. Kept in step
+    // with the ring, so it never holds more entries than the window does.
+    const slots = new Map<string, number>();
     let next = 0;
     let seen = 0;
     const keep = (hit: HoneypotHit): void => {
@@ -382,11 +455,19 @@ export class FileStore implements HitStore {
       if (limit === 0) return;
       seen += 1;
       if (limit === Infinity) {
+        slots.set(hit.id, ring.length);
         ring.push(hit);
         return;
       }
-      if (ring.length < limit) ring.push(hit);
-      else ring[next] = hit;
+      if (ring.length < limit) {
+        slots.set(hit.id, ring.length);
+        ring.push(hit);
+      } else {
+        const evicted = ring[next]!;
+        if (slots.get(evicted.id) === next) slots.delete(evicted.id);
+        ring[next] = hit;
+        slots.set(hit.id, next);
+      }
       next = (next + 1) % limit;
     };
     let first = true;
@@ -398,9 +479,17 @@ export class FileStore implements HitStore {
       }
       if (!line.trim()) return;
       // A damaged record is not a reason to stop serving the intact ones.
-      const hit = this.parseLine(line);
-      if (!hit || !matchesQuery(hit, query)) return;
-      keep(hit);
+      const record = this.parseRecord(line);
+      if (record === undefined) return;
+      if ("annotation" in record) {
+        // An annotation changes no field a query filters on, so it only ever updates a hit
+        // already kept.
+        const slot = slots.get(record.annotation.annotates);
+        if (slot !== undefined) ring[slot] = applyAnnotation(ring[slot]!, record.annotation);
+        return;
+      }
+      if (!matchesQuery(record.hit, query)) return;
+      keep(record.hit);
     });
     // Unwrap the ring back into chronological order. Once it has wrapped, the oldest
     // retained record sits at `next`; before that it is already in order.
@@ -426,15 +515,24 @@ export class FileStore implements HitStore {
     // Lets a roll in progress finish, so a segment is never read half-compressed.
     await this.writer.flush();
     const hits: HoneypotHit[] = [];
+    const at = new Map<string, number>();
     let truncated = false;
     for (const segment of this.segments()) {
       await forEachLine(segment, (line) => {
-        const hit = this.parseLine(line);
-        if (!hit || hit.ip !== ip) return;
+        const record = this.parseRecord(line);
+        if (record === undefined) return;
+        if ("annotation" in record) {
+          const index = at.get(record.annotation.annotates);
+          if (index !== undefined) hits[index] = applyAnnotation(hits[index]!, record.annotation);
+          return;
+        }
+        const hit = record.hit;
+        if (hit.ip !== ip) return;
         if (hits.length >= MAX_SUBJECT_EXPORT) {
           truncated = true;
           return false;
         }
+        at.set(hit.id, hits.length);
         hits.push(hit);
       });
       if (truncated) break;
@@ -456,6 +554,9 @@ export class FileStore implements HitStore {
     const report: SubjectErasure = { store: "file", removed: 0, scores: 0, files: 0 };
     const errors: string[] = [];
     let unreadable = 0;
+    // Ids of the hits removed so far, oldest segment first, so an annotation written after its
+    // hit (in the same segment or a later one) is removed too.
+    const erasedIds = new Set<string>();
     await this.writer.exclusive(async () => {
       for (const segment of this.segments()) {
         try {
@@ -466,7 +567,14 @@ export class FileStore implements HitStore {
               return line;
             }
             try {
-              return (JSON.parse(text) as HoneypotHit).ip === ip ? undefined : line;
+              const parsed = JSON.parse(text) as HoneypotHit;
+              // An annotation of an erased hit goes with it: it names the hit, and the verdict
+              // it carries is about the address being erased.
+              const annotation = annotationOf(parsed);
+              if (annotation !== undefined) return erasedIds.has(annotation.annotates) ? undefined : line;
+              if (parsed.ip !== ip) return line;
+              if (typeof parsed.id === "string" && erasedIds.size < MAX_SUBJECT_EXPORT) erasedIds.add(parsed.id);
+              return undefined;
             } catch {
               return line;
             }

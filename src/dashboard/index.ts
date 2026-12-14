@@ -4,6 +4,9 @@ export { dashboardAccessLine } from "./access.js";
 export { brokerSource, emptySource, engineSource, managementApiSource, managementServerSource, storeSource, toDashboardSource } from "./source.js";
 // Tenant-bound viewers: groups to tenants, for single sign-on and forward auth.
 export { mapTenants } from "./roles.js";
+// SCIM provisioning: where the directory of people who may sign in is kept.
+export { FileScimStore, MemoryScimStore, RedisScimStore } from "./scim.js";
+export type { RedisScimStoreOptions } from "./scim.js";
 export type { DashboardSource, DashboardSourceLike, ManagementApiSourceOptions, StoreSourceOptions } from "./source.js";
 // Several sensors read as one, and the Fleet screen's status and drift.
 export { DOWN_AFTER_MS, MAX_MERGED_ROWS, MAX_MERGED_TIMELINE, detectDrift, mergeActors, mergeExpositions, mergeIoc, mergeSessions, mergeStats, mergedSource } from "./merged.js";
@@ -25,6 +28,11 @@ export type {
   DashboardOidcOptions,
   DashboardRole,
   DashboardRoleMap,
+  DashboardSamlOptions,
+  DashboardScimOptions,
+  ScimDirectoryStore,
+  ScimGroupRecord,
+  ScimUserRecord,
   DashboardControls,
   DashboardHandlerOptions,
   DashboardOptions,

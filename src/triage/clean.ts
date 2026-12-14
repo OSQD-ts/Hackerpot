@@ -1,3 +1,4 @@
+import { tenantNameProblem } from "../tenancy.js";
 import { isTriageStatus, TRIAGE_LIMITS, type Suppression, type TriageComment, type TriageRecord } from "./types.js";
 
 /**
@@ -10,6 +11,8 @@ import { isTriageStatus, TRIAGE_LIMITS, type Suppression, type TriageComment, ty
  */
 
 const str = (value: unknown, max: number = TRIAGE_LIMITS.maxFieldChars): string | undefined => (typeof value === "string" && value.length <= max ? value : undefined);
+/** A tenant id read back, or undefined when absent or unusable: a record with a bad tenant is nobody's to show a tenant. */
+const tenant = (value: unknown): string | undefined => (typeof value === "string" && tenantNameProblem(value) === undefined ? value : undefined);
 const iso = (value: unknown): string | undefined => (typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value)) ? value : undefined);
 
 function cleanComment(value: unknown): TriageComment | undefined {
@@ -42,6 +45,8 @@ export function cleanRecord(value: unknown): TriageRecord | undefined {
   if (ip !== undefined && ip !== "") record.ip = ip;
   const detector = str(v["detector"]);
   if (detector !== undefined && detector !== "") record.detector = detector;
+  const scoped = tenant(v["tenant"]);
+  if (scoped !== undefined) record.tenant = scoped;
   return record;
 }
 
@@ -60,6 +65,13 @@ export function cleanSuppression(value: unknown): Suppression | undefined {
   for (const key of ["path", "address", "fingerprint"] as const) {
     const field = str(v[key]);
     if (field !== undefined && field !== "") rule[key] = field;
+  }
+  // A scope that does not read back must not turn into no scope, which would widen the rule to
+  // every tenant's incidents: such a rule is dropped instead.
+  if (v["tenant"] !== undefined) {
+    const scoped = tenant(v["tenant"]);
+    if (scoped === undefined) return undefined;
+    rule.tenant = scoped;
   }
   return rule;
 }

@@ -40,6 +40,7 @@ const ENTRIES = [
   { name: "@osqd/hackerpot/adapters", declarations: "adapters/index.d.ts", project: "tsconfig.json" },
   { name: "@osqd/hackerpot/corpus", declarations: "corpus/index.d.ts", project: "tsconfig.json" },
   { name: "@osqd/hackerpot/cli", declarations: "cli.d.ts", project: "tsconfig.json" },
+  { name: "@osqd/hackerpot/client", declarations: "client/index.d.ts", project: "tsconfig.json" },
   { name: "@osqd/hackerpot/element", declarations: "element/index.d.ts", project: "tsconfig.element.json" },
 ] as const;
 

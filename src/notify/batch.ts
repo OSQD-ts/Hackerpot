@@ -183,11 +183,16 @@ export class BatchQueue<T> {
         },
         (error: unknown) => {
           const attempts = job.attempts + 1;
-          const delay = Math.min(this.backoffMs * 2 ** (attempts - 1), this.maxBackoffMs);
+          // A sender may mark a failure as one a repeat cannot fix, or say how long the far side
+          // asked it to wait (Retry-After); the wait still stops at maxBackoffMs.
+          const hint = (typeof error === "object" && error !== null ? error : {}) as { retryable?: unknown; retryAfterMs?: unknown };
+          let delay = Math.min(this.backoffMs * 2 ** (attempts - 1), this.maxBackoffMs);
+          if (typeof hint.retryAfterMs === "number" && hint.retryAfterMs > delay) delay = Math.min(hint.retryAfterMs, this.maxBackoffMs);
           this.backoffUntil = Date.now() + delay;
           const reason = error instanceof Error ? error.message : String(error);
-          this.observe(job.batch.length, attempts, attempts >= this.maxRetries ? "dropped" : "retry", startMs, reason);
-          if (attempts >= this.maxRetries) {
+          const final = attempts >= this.maxRetries || hint.retryable === false;
+          this.observe(job.batch.length, attempts, final ? "dropped" : "retry", startMs, reason);
+          if (final) {
             this.stats.failed += job.batch.length;
             this.lose(job.batch.length, `${this.opts.name}: a batch of ${job.batch.length} failed ${attempts} time(s) and was dropped (${reason})`);
           } else {

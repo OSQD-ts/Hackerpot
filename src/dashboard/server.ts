@@ -16,8 +16,12 @@ import { FeedCounts, type CountsSnapshot } from "./counts.js";
 import { MAX_COUNTED_TENANTS } from "../tenancy.js";
 import { cleanSavedFilter, SavedFilterStore } from "./saved-filters.js";
 import { createAccessGate, validateAccess, type Admission, type DashboardCredentialRotation } from "./access.js";
+import { handleScim, MemoryScimStore, ScimDirectory, scimError, scimTokenDigest, scimTokenMatches, type DirectoryChange } from "./scim.js";
 import { controlsFor, mayWriteShared } from "./roles.js";
-import { caseSubject, incidentSubject, TriageError, TriageService, type TriageSubject } from "../triage/service.js";
+import { caseSubject, caseTenant, incidentSubject, TriageError, TriageService, type TriageScope, type TriageSubject } from "../triage/service.js";
+import { honeytokenInScope } from "../honeytokens/types.js";
+import { handleCaseRoute } from "../management/case-routes.js";
+import type { CaseFile } from "../triage/cases.js";
 import { isTriageStatus, TRIAGE_LIMITS, type Suppression, type TriageQuery, type TriageRecord, type TriageSummary } from "../triage/types.js";
 import { dashboardActor, handleDashboardPolicy, isPolicyChangePath, isPolicyChangeWrite } from "./policy-changes.js";
 import { draftSpec } from "../policy/spec.js";
@@ -42,8 +46,10 @@ import type {
   DashboardRedaction,
   DashboardRefusal,
   DashboardRequestHandler,
+  DashboardScimOptions,
   DashboardSections,
   DashboardServer,
+  ScimDirectoryStore,
 } from "./types.js";
 
 /**
@@ -142,6 +148,7 @@ interface Dashboard {
   readonly clients: number;
   close(): Promise<void>;
   rotateCredentials(credentials: DashboardCredentialRotation): boolean;
+  refusalCounts(): Record<string, number>;
 }
 
 function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptions, host: string | undefined): Dashboard {
@@ -164,6 +171,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
   sections.honeytokens = sections.honeytokens && source.honeytokens !== undefined;
   const controls = resolveControls(options.controls, auth, options.triage !== undefined);
   const triage = options.triage;
+  const cases = options.cases;
   const redaction: Required<DashboardRedaction> = { credentials: options.redact?.credentials !== false, maskIp: options.redact?.maskIp === true };
   const maxClients = Math.max(1, options.maxClients ?? 16);
   const maxEventsPerSecond = Math.max(0, options.maxEventsPerSecond ?? DEFAULT_EVENTS_PER_SECOND);
@@ -179,6 +187,22 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       /* an audit hook that throws must not take the dashboard with it */
     }
   };
+  // Refusals the metrics count: SAML sign-ins, SCIM requests, sign-ins the directory turned
+  // away. Keys are `<kind>:<reason>` from fixed vocabularies, so the map stays small.
+  const refusals = new Map<string, number>();
+  const countRefusal = (kind: string, reason: string): void => {
+    const key = `${kind}:${reason}`;
+    if (refusals.has(key) || refusals.size < 64) refusals.set(key, (refusals.get(key) ?? 0) + 1);
+  };
+  // SCIM provisioning: the directory sign-in consults, and the endpoint that fills it.
+  const scim = resolveScim(options.scim, auth);
+  let endSessions: (ids: ReadonlySet<string>) => number = () => 0;
+  const directory =
+    scim === undefined
+      ? undefined
+      : new ScimDirectory(scim.store, scim.limits, clock, onError, (affected) => {
+          endSessions(new Set(affected));
+        });
   // Who is asking, in every mode: the older ones name an admin, as they always meant; single
   // sign-on and forward auth bring a role from the identity provider. See access.ts.
   const gate = createAccessGate(auth, {
@@ -188,7 +212,15 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     onError,
     failed: (address) => throttle.failed(address),
     emit: emitAccess,
+    directory,
+    refused: countRefusal,
   });
+  endSessions = (ids) => gate.endSessions?.(ids) ?? 0;
+  /** A SCIM change: the sessions it ends, and the operator log entry naming both. */
+  const scimChanged = (change: DirectoryChange): void => {
+    const ended = change.affected.length > 0 ? endSessions(new Set(change.affected)) : 0;
+    options.operatorLog?.record({ actor: "scim", action: change.action, target: change.target, detail: { ...change.detail, ...(ended > 0 ? { sessionsEnded: ended } : {}) } });
+  };
 
   const bootstrap: DashboardBootstrap = {
     base: basePath === "/" ? "" : basePath,
@@ -201,6 +233,8 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     source: source.description,
     redaction,
     triage: triage !== undefined,
+    cases: cases !== undefined,
+    policyHistory: options.policyChanges !== undefined,
   };
   const page = renderDashboardPage(bootstrap);
   const bootstrapJson = JSON.stringify(bootstrap);
@@ -243,7 +277,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
    */
   const viewerBootstrap = (admission: Admission): DashboardBootstrap | undefined => {
     const { identity, session } = admission;
-    const named = identity.name !== "" || identity.via === "oidc" || identity.via === "forward-auth";
+    const named = identity.name !== "" || identity.via === "oidc" || identity.via === "saml" || identity.via === "forward-auth";
     if (!named && identity.role === "admin") return undefined;
     const viewer: NonNullable<DashboardBootstrap["viewer"]> = { name: identity.name, role: identity.role };
     if (gate.signOutPath !== undefined) viewer.signOut = gate.signOutPath;
@@ -251,14 +285,18 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     if (identity.tenants === undefined) return { ...bootstrap, controls: controlsFor(identity.role, controls), viewer };
     // A tenant-bound viewer's page names only what they may read: the narrowed source's own
     // description (never the full list of sensors), no section their source cannot fill, and
-    // none of the controls that act on the whole engine.
+    // none of the controls that act on the whole engine. Triage, suppressions and planted
+    // tokens are kept per tenant, so those controls stay as the role grants them, acting on
+    // the viewer's own tenants' records only.
     viewer.tenants = [...identity.tenants];
     const view = viewFor(admission);
     return {
       ...bootstrap,
       source: view?.source.description ?? "",
-      sections: { ...bootstrap.sections, fleet: bootstrap.sections.fleet && view?.fleet !== undefined, honeytokens: false },
-      controls: { ...controlsFor(identity.role, controls), testRequest: false, editPolicy: false, triage: false, suppress: false, retireHoneytokens: false },
+      sections: { ...bootstrap.sections, fleet: bootstrap.sections.fleet && view?.fleet !== undefined },
+      controls: { ...controlsFor(identity.role, controls), testRequest: false, editPolicy: false },
+      // Cases are shared by every tenant until they are filtered by theirs, so the screen is not offered.
+      cases: false,
       viewer,
     };
   };
@@ -295,7 +333,31 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     if (!redaction.maskIp) return record;
     const shaped = { ...record };
     if (shaped.ip !== undefined) shaped.ip = maskIp(shaped.ip);
-    if (shaped.target.startsWith("case:ip:")) shaped.target = `case:ip:${maskIp(shaped.target.slice("case:ip:".length))}`;
+    // `case:ip:…` and a tenant's `case@<tenant>:ip:…` alike.
+    const caseIp = /^(case(?:@[^:]+)?:ip:)(.*)$/.exec(shaped.target);
+    if (caseIp !== null) shaped.target = `${caseIp[1]}${maskIp(caseIp[2]!)}`;
+    return shaped;
+  };
+  /**
+   * A case as a masked page gets it: implicit `ip:` members masked, and addresses in the title,
+   * the rule key and the timeline (a rule names its case after the source) masked where they are
+   * IPv4 or one of the case's own members.
+   */
+  const shapeCase = (record: CaseFile): CaseFile => {
+    if (!redaction.maskIp) return record;
+    const known = record.cases.filter((member) => member.startsWith("ip:")).map((member) => member.slice(3));
+    const scrub = (text: string): string => {
+      let out = text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (address) => maskIp(address));
+      for (const address of known) if (address.includes(":")) out = out.split(address).join(maskIp(address));
+      return out;
+    };
+    const shaped: CaseFile = {
+      ...record,
+      title: scrub(record.title),
+      cases: record.cases.map((member) => (member.startsWith("ip:") ? `ip:${maskIp(member.slice(3))}` : member)),
+      timeline: record.timeline.map((entry) => (entry.detail !== undefined ? { ...entry, detail: scrub(entry.detail) } : entry)),
+    };
+    if (record.key !== undefined) shaped.key = scrub(record.key);
     return shaped;
   };
   const shapeRule = (rule: Suppression): Suppression => (redaction.maskIp && rule.address !== undefined ? { ...rule, address: maskIp(rule.address) } : rule);
@@ -429,7 +491,30 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       refuse(request, response, refusal, () => sendText(response, 421, "421 misdirected request\n\nThis dashboard answers only the host names it was configured for. Add yours with `allowedHosts`.\n"));
       return;
     }
-    if (request.method !== undefined && UNSAFE_METHODS.has(request.method) && !isSameOrigin(request)) {
+    // SCIM is called by the identity provider's servers with a bearer token, which a browser
+    // never attaches on its own, so there is no cross-site request to forge and it answers
+    // before the same-origin check. Every refusal counts toward the throttle above.
+    if (path !== undefined && (path === "/scim/v2" || path.startsWith("/scim/v2/"))) {
+      if (directory === undefined || scim === undefined) {
+        sendText(response, 404, "404 not found\n");
+        return;
+      }
+      if (!scimTokenMatches(request, scim.digest)) {
+        throttle.failed(peer);
+        countRefusal("scim", "token");
+        if (request.headers.authorization !== undefined) emitAccess({ kind: "login-failed", address: peer, reason: "a wrong SCIM token" });
+        response.setHeader("www-authenticate", 'Bearer realm="hackerpot scim"');
+        scimError(response, SECURITY_HEADERS, 401, "a valid bearer token is required");
+        return;
+      }
+      throttle.succeeded(peer);
+      await handleScim(request, response, url, path.slice("/scim/v2".length), { directory, root: `${basePath === "/" ? "" : basePath}/scim/v2`, securityHeaders: SECURITY_HEADERS, changed: scimChanged });
+      if (response.statusCode >= 400) countRefusal("scim", String(response.statusCode));
+      return;
+    }
+    // The SAML ACS is posted to by the identity provider's page, from its origin: the sign-in
+    // state cookie and the signed response are what protect it, not the origin.
+    if (request.method !== undefined && UNSAFE_METHODS.has(request.method) && !isSameOrigin(request) && !(path !== undefined && gate.crossSitePaths?.has(path))) {
       refuse(request, response, refusal, () => sendText(response, 403, "403 cross-site request\n"));
       return;
     }
@@ -476,6 +561,8 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       return;
     }
     const bound = admission.identity.tenants !== undefined;
+    /** The viewer's tenants as the triage service and the registry filter take them. */
+    const scope: TriageScope = admission.identity.tenants === undefined ? undefined : new Set(admission.identity.tenants);
     // A single sign-on session's writes carry the token the page was handed, on top of the
     // same-origin check above and the session cookie's SameSite=Lax.
     if (request.method !== undefined && UNSAFE_METHODS.has(request.method) && !gate.csrfOk(request, admission)) {
@@ -523,9 +610,9 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     // includes it; suppressions need the suppress control, which only an admin role includes.
     if (path === "/api/triage" || path === "/api/triage/bulk" || path === "/api/suppressions" || path.startsWith("/api/suppressions/") || /^\/api\/incidents\/[^/]+\/(triage|comments)$/.test(path)) {
       if (!sections.incidents) return sectionOff(response, "incidents");
-      // Triage records and suppressions carry no tenant and are shared by the whole process, so
-      // tenant-bound viewers neither read nor write them.
-      if (bound) return sendJson(response, 403, { error: "triage and suppressions are shared by every tenant of this installation, so they are not offered to viewers bound to tenants" });
+      // Records and suppressions carry their incident's tenant. A tenant-bound viewer reads and
+      // writes only their own tenants' (every call below passes `scope`), and incidents are
+      // looked up through their narrowed source, so another tenant's incident is not found.
       if (triage === undefined) return sendJson(response, 404, { error: "triage is not configured on this dashboard" });
       const by = viewer !== "" ? viewer : "dashboard";
       const writing = request.method !== "GET" && request.method !== "HEAD";
@@ -549,7 +636,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
           const query: TriageQuery = { limit: MAX_LIST_LIMIT };
           const status = url.searchParams.get("status");
           if (status !== null && isTriageStatus(status)) query.status = status;
-          return sendJson(response, 200, { records: (await triage.list(query)).map(shapeRecord) });
+          return sendJson(response, 200, { records: (await triage.list(query, scope)).map(shapeRecord) });
         }
         if (path === "/api/triage/bulk" && request.method === "POST") {
           const payload = (await body()) as { ids?: unknown };
@@ -558,20 +645,20 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
           if (payload.ids.length > TRIAGE_LIMITS.maxBulk) throw new TriageError(`at most ${TRIAGE_LIMITS.maxBulk} incidents in one change`);
           const subjects: TriageSubject[] = [];
           for (const id of payload.ids as string[]) {
-            const incident = await source.getIncident(id);
+            const incident = await view.source.getIncident(id);
             if (incident !== undefined) subjects.push(incidentSubject(incident));
           }
           if (subjects.length === 0) throw new TriageError("none of those incidents exist", 404);
-          return sendJson(response, 200, await triage.bulk(subjects, patch, by));
+          return sendJson(response, 200, await triage.bulk(subjects, patch, by, scope));
         }
         if (path === "/api/suppressions") {
-          if (!writing) return sendJson(response, 200, { suppressions: (await triage.suppressions()).map(shapeRule) });
-          if (request.method === "POST") return sendJson(response, 201, { suppression: shapeRule(await triage.suppress(triage.parseSuppression(await body()), by)) });
+          if (!writing) return sendJson(response, 200, { suppressions: (await triage.suppressions(scope)).map(shapeRule) });
+          if (request.method === "POST") return sendJson(response, 201, { suppression: shapeRule(await triage.suppress(triage.parseSuppression(await body()), by, scope)) });
         }
         const ruleMatch = /^\/api\/suppressions\/([^/]+)$/.exec(path);
         if (ruleMatch && request.method === "DELETE") {
           const id = decodeSegment(ruleMatch[1]!);
-          if (id === undefined || !(await triage.unsuppress(id, by))) throw new TriageError("no suppression with that id", 404);
+          if (id === undefined || !(await triage.unsuppress(id, by, scope))) throw new TriageError("no suppression with that id", 404);
           return sendJson(response, 200, { removed: id });
         }
         const recordMatch = /^\/api\/incidents\/([^/]+)\/(triage|comments)$/.exec(path);
@@ -580,17 +667,18 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
           // `case:ip:…` and `case:actor:…` ride the same route, so a case is triaged from the
           // incident it was opened on without a second route family.
           let subject: TriageSubject | undefined;
-          if (id !== undefined && id.startsWith("case:")) subject = caseSubject(id.slice("case:".length));
+          // A tenant-bound viewer's case is their own tenant's (`case@<tenant>:…`).
+          if (id !== undefined && id.startsWith("case:")) subject = caseSubject(id.slice("case:".length), caseTenant(scope));
           else if (id !== undefined) {
-            const incident = await source.getIncident(id);
+            const incident = await view.source.getIncident(id);
             if (incident !== undefined) subject = incidentSubject(incident);
           }
           if (subject === undefined) throw new TriageError("no such incident", 404);
-          if (recordMatch[2] === "triage" && !writing) return sendJson(response, 200, { triage: shapeRecord(await triage.get(subject)) });
-          if (recordMatch[2] === "triage" && request.method === "PATCH") return sendJson(response, 200, { triage: shapeRecord(await triage.update(subject, TriageService.parsePatch(await body()), by)) });
+          if (recordMatch[2] === "triage" && !writing) return sendJson(response, 200, { triage: shapeRecord(await triage.get(subject, scope)) });
+          if (recordMatch[2] === "triage" && request.method === "PATCH") return sendJson(response, 200, { triage: shapeRecord(await triage.update(subject, TriageService.parsePatch(await body()), by, scope)) });
           if (recordMatch[2] === "comments" && request.method === "POST") {
             const payload = (await body()) as { text?: unknown } | null;
-            return sendJson(response, 201, { triage: shapeRecord(await triage.comment(subject, payload?.text, by)) });
+            return sendJson(response, 201, { triage: shapeRecord(await triage.comment(subject, payload?.text, by, scope)) });
           }
         }
         return sendJson(response, 405, { error: "no endpoint here takes that method" });
@@ -598,6 +686,47 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
         if (error instanceof TriageError) return sendJson(response, error.status, { error: error.message });
         onError(error);
         return sendJson(response, 502, { error: `triage could not answer: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+
+    // Explicit cases: the Cases screen, part of the Incidents section like triage. Reading needs a
+    // configured service; every write needs the triage control and a role that includes it.
+    if (path === "/api/cases" || /^\/api\/cases\//.test(path)) {
+      if (!sections.incidents) return sectionOff(response, "incidents");
+      // Cases carry a tenant field but are not yet filtered by it, so tenant-bound viewers
+      // neither read nor write them, exactly like the triage records they group.
+      if (bound) return sendJson(response, 403, { error: "cases are shared by every tenant of this installation, so they are not offered to viewers bound to tenants" });
+      if (cases === undefined) return sendJson(response, 404, { error: "case management is not configured on this dashboard" });
+      const writing = request.method !== "GET" && request.method !== "HEAD";
+      if (writing) {
+        if (!controls.triage) return controlOff(response, "triage");
+        if (!allowed.triage) return denied("triage");
+        if (!(headerValue(request, "content-type") ?? "").startsWith("application/json")) return sendJson(response, 415, { error: "this endpoint takes application/json" });
+      }
+      try {
+        const answer = await handleCaseRoute(
+          {
+            method: request.method === "HEAD" ? "GET" : (request.method ?? "GET"),
+            path: path.slice("/api".length),
+            search: url.searchParams,
+            actor: viewer !== "" ? viewer : "dashboard",
+            body: async () => {
+              try {
+                return JSON.parse((await readBody(request)) ?? "") as unknown;
+              } catch {
+                throw new TriageError("this endpoint takes a JSON object");
+              }
+            },
+            incident: (id) => source.getIncident(id),
+            shape: shapeCase,
+          },
+          cases,
+        );
+        if (answer === undefined) return sendJson(response, 404, { error: "not found" });
+        return sendJson(response, answer.status, answer.body);
+      } catch (error) {
+        onError(error);
+        return sendJson(response, 502, { error: `cases could not answer: ${error instanceof Error ? error.message : String(error)}` });
       }
     }
 
@@ -634,12 +763,17 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
     const retireMatch = request.method === "POST" ? /^\/api\/honeytokens\/([A-Za-z0-9_-]{1,64})\/retire$/.exec(path) : null;
     if (retireMatch) {
       if (!sections.honeytokens) return sectionOff(response, "honeytokens");
-      if (bound) return sendJson(response, 403, { error: "the honeytoken registry is shared by every tenant of this installation, so it is not offered to viewers bound to tenants" });
       if (!controls.retireHoneytokens) return controlOff(response, "retireHoneytokens");
       if (!allowed.retireHoneytokens) return denied("retireHoneytokens");
       if (source.retireHoneytoken === undefined) {
         sendJson(response, 404, { error: "this dashboard reads the registry through a management API, which it may only read; retire the token with the management API or `hackerpot tokens retire`" });
         return;
+      }
+      // A tenant-bound viewer retires only a token planted for one of their tenants; another
+      // tenant's (or an untenanted one) is answered exactly like a token that does not exist.
+      if (bound) {
+        const held = ((await source.honeytokens?.()) ?? []).find((token) => token.id === retireMatch[1]);
+        if (held === undefined || !honeytokenInScope(held, scope)) return sendJson(response, 404, { error: "no honeytoken with that id" });
       }
       const by = viewer !== "" ? viewer : "dashboard";
       const retired = await source.retireHoneytoken(retireMatch[1]!, by);
@@ -825,9 +959,9 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
           return;
         }
         if (!sections.honeytokens) return sectionOff(response, "honeytokens");
-        // Planted tokens carry no tenant: where they were planted is the whole installation's.
-        if (bound) return sendJson(response, 403, { error: "the honeytoken registry is shared by every tenant of this installation, so it is not offered to viewers bound to tenants" });
-        return sendJson(response, 200, { honeytokens: (await source.honeytokens()) ?? [] });
+        // A token planted for a tenant is that tenant's: a bound viewer sees only theirs, and
+        // none planted without a tenant.
+        return sendJson(response, 200, { honeytokens: ((await source.honeytokens()) ?? []).filter((token) => honeytokenInScope(token, scope)) });
       }
       if (path === "/api/fleet") {
         if (view.fleet === undefined) {
@@ -853,6 +987,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
 
   return {
     rotateCredentials: (credentials) => gate.rotate?.(credentials) ?? false,
+    refusalCounts: () => Object.fromEntries(refusals),
     serve(request, response) {
       route(request, response).catch((err: unknown) => {
         onError(err);
@@ -868,6 +1003,7 @@ function buildDashboard(sourceLike: DashboardSourceLike, options: DashboardOptio
       streams.clear();
       releaseIfIdle();
       gate.close();
+      await scim?.store.close?.().catch(onError);
       for (const view of tenantSources.values()) await view.source.close?.().catch(onError);
       tenantSources.clear();
       await source.close?.();
@@ -937,6 +1073,7 @@ export async function startDashboard(source: DashboardSourceLike, options: Dashb
       return dashboard.clients;
     },
     rotateCredentials: (credentials) => dashboard.rotateCredentials(credentials),
+    refusalCounts: () => dashboard.refusalCounts(),
     async close() {
       if (closed) return;
       closed = true;
@@ -1134,7 +1271,7 @@ function validateAuth(auth: DashboardAuth | undefined, host: string): DashboardA
   if (auth === false) return false;
   const problem = validateAccess(auth);
   if (problem !== undefined) throw new DashboardConfigError(problem);
-  if ("oidc" in auth || "forwardAuth" in auth) return auth;
+  if ("oidc" in auth || "forwardAuth" in auth || "saml" in auth) return auth;
   if ("username" in auth) {
     if (auth.username === "" || auth.password === "") throw new DashboardConfigError("The dashboard's basic auth needs a non-empty username and password.");
     return auth;
@@ -1145,6 +1282,32 @@ function validateAuth(auth: DashboardAuth | undefined, host: string): DashboardA
   }
   if (typeof auth.authorize !== "function") throw new DashboardConfigError("`auth.authorize` must be a function.");
   return auth;
+}
+
+/** Shortest SCIM token accepted: it is the identity provider's key to who may sign in. */
+const MIN_SCIM_TOKEN_CHARS = 32;
+
+/** SCIM's options checked and filled in, or `undefined` when it is off. */
+function resolveScim(options: DashboardScimOptions | undefined, auth: DashboardAuth): { digest: Buffer; store: ScimDirectoryStore; limits: { maxUsers: number; maxGroups: number; maxMembers: number } } | undefined {
+  if (options === undefined) return undefined;
+  if (auth === false || !("oidc" in auth || "saml" in auth || "forwardAuth" in auth)) {
+    throw new DashboardConfigError("`scim` provisions the people who sign in through single sign-on, so it needs `auth` to be `oidc`, `saml` or `forwardAuth`; with a shared password or token there is nobody for it to provision.");
+  }
+  const hasToken = typeof options.token === "string" && options.token !== "";
+  const hasDigest = typeof options.tokenSha256 === "string" && options.tokenSha256 !== "";
+  if (hasToken === hasDigest) throw new DashboardConfigError("`scim` needs exactly one of `token` and `tokenSha256`.");
+  if (hasToken && options.token!.length < MIN_SCIM_TOKEN_CHARS) throw new DashboardConfigError(`\`scim.token\` is ${options.token!.length} characters. Use at least ${MIN_SCIM_TOKEN_CHARS} from a random source.`);
+  if (hasDigest && !/^[0-9a-fA-F]{64}$/.test(options.tokenSha256!)) throw new DashboardConfigError("`scim.tokenSha256` must be a SHA-256 digest written as 64 hex digits.");
+  const limit = (value: number | undefined, fallback: number, name: string, max: number): number => {
+    const resolved = value ?? fallback;
+    if (!Number.isInteger(resolved) || resolved < 1 || resolved > max) throw new DashboardConfigError(`\`scim.${name}\` must be a whole number between 1 and ${max}.`);
+    return resolved;
+  };
+  return {
+    digest: hasToken ? scimTokenDigest(options.token!) : Buffer.from(options.tokenSha256!, "hex"),
+    store: options.store ?? new MemoryScimStore(),
+    limits: { maxUsers: limit(options.maxUsers, 10_000, "maxUsers", 100_000), maxGroups: limit(options.maxGroups, 1_000, "maxGroups", 10_000), maxMembers: limit(options.maxMembers, 10_000, "maxMembers", 100_000) },
+  };
 }
 
 interface AuthThrottle {

@@ -33,6 +33,8 @@ const OPERATIONAL: EngineCounters = {
     storeErrors: 0,
     retentionSweepFailures: 0,
     oplogWriteErrors: 0,
+    oplogAnchors: { ok: 0, failed: 0 },
+    cluster: { leader: true, acquired: 1, lost: 0, skipped: 0, redisErrors: 0, pagingFallbacks: 0 },
     webhookDropped: { webhooks: 0 },
   },
 };
@@ -69,6 +71,7 @@ describe("the series alerts watch, from the first scrape", () => {
       "hackerpot_store_errors_total 0",
       "hackerpot_retention_sweep_failures_total 0",
       "hackerpot_oplog_write_errors_total 0",
+      'hackerpot_oplog_anchors_total{outcome="failed"} 0',
       'hackerpot_webhook_dropped_total{source="webhooks"} 0',
       'hackerpot_webhook_dropped_total{source="management"} 0',
       'hackerpot_management_refused_total{reason="throttled"} 0',
@@ -194,8 +197,8 @@ describe("the monitoring pack", () => {
       const base = name.replace(/_(bucket|sum|count)$/, "");
       if (base !== name) exposed.add(base);
     }
-    // Present only once an incident or a sink exists, so absent from an idle scrape.
-    for (const later of ["hackerpot_incidents_by_detector", "hackerpot_incidents_by_response", "hackerpot_score_bucket", "hackerpot_evaluation_duration_ms_bucket", "hackerpot_bypassed_total", "hackerpot_refused_blocked_total", "hackerpot_active_blocks", "hackerpot_detector_failures_total"]) exposed.add(later);
+    // Present only once an incident or a sink exists (or a case breach is escalated), so absent from an idle scrape.
+    for (const later of ["hackerpot_incidents_by_detector", "hackerpot_incidents_by_response", "hackerpot_score_bucket", "hackerpot_evaluation_duration_ms_bucket", "hackerpot_bypassed_total", "hackerpot_refused_blocked_total", "hackerpot_active_blocks", "hackerpot_detector_failures_total", "hackerpot_case_escalations_total"]) exposed.add(later);
     exposed.add("up");
     const unknown: string[] = [];
     for (const rule of ruleExprs()) for (const name of seriesIn(rule.expr)) if (!exposed.has(name)) unknown.push(`${rule.alert}: ${name}`);
@@ -320,6 +323,53 @@ describe("the service", () => {
       expect(root, out).toBeDefined();
       expect(root!.traceId).not.toBe("4bf92f3577b34da6a3ce929d0e0e4736");
       expect(root!.attributes.map((a) => a.key)).toContain("hackerpot.trace.incoming");
+    } finally {
+      child.kill("SIGTERM");
+      await exited;
+    }
+  }, 90_000);
+
+  it("gives the trace collector tokens, not addresses, with [privacy] scope including sinks", async () => {
+    const received: Array<{ url: string; body: string }> = [];
+    const collector = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received.push({ url: req.url ?? "", body: Buffer.concat(chunks).toString("utf8") });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", () => resolve()));
+    servers.push({ close: () => new Promise<void>((resolve) => collector.close(() => resolve())) });
+    const dir = mkdtempSync(join(tmpdir(), "hackerpot-monitoring-privacy-"));
+    const configPath = join(dir, "hackerpot.toml");
+    const port = await freePort();
+    writeFileSync(
+      configPath,
+      [
+        `[server]\nhost = "127.0.0.1"\nport = ${port}`,
+        `[logging]\nstartup = false`,
+        `[privacy]\npseudonymize = true\nkey = "a-test-key-of-enough-length"\nscope = ["stores", "sinks"]`,
+        `[otel]\nendpoint = "http://127.0.0.1:${(collector.address() as AddressInfo).port}"\nlogs = false\nmetrics = false\ntraces = true\ntrace_sample_ratio = 1\nflush_ms = 50`,
+      ].join("\n\n"),
+    );
+    const child = spawn(process.execPath, ["--import", "tsx", "src/standalone.ts", "-c", configPath], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+    try {
+      for (let i = 0; i < 150 && !received.some((r) => r.url === "/v1/traces"); i += 1) {
+        await fetch(`http://127.0.0.1:${port}/.env`, { headers: { "user-agent": "curl/8.0" } }).then((r) => r.text()).catch(() => "");
+        await sleep(100);
+      }
+      const traces = received.filter((r) => r.url === "/v1/traces").map((r) => r.body);
+      expect(traces.length, out).toBeGreaterThan(0);
+      const body = traces.join("\n");
+      expect(body).toContain('"client.address"');
+      expect(body).toMatch(/"stringValue":"ph:/);
+      expect(body).not.toContain("127.0.0.1");
     } finally {
       child.kill("SIGTERM");
       await exited;

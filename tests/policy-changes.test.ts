@@ -88,6 +88,17 @@ describe("the rule-level diff", () => {
     expect(text).toContain("~ order: a, b -> b, a");
   });
 
+  // Found by the fuzzer (tests/fuzz/corpus/policy-spec): a rule id is printed into the diff an
+  // approver reads, and one carrying a newline printed a line of its own, a forged `+ rule`
+  // included.
+  it("keeps every change on one line, whatever a rule id holds", () => {
+    const forged = draftSpec({ rules: [{ id: 'x"\n+ rule "harmless', respondWith: "pass", match: { detector: "honeytoken" } }, { id: "y\u2028z", respondWith: "tarpit", match: {} }] });
+    const lines = formatPolicyDiff(diffPolicies(draftSpec({ rules: [] }), forged));
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
+    expect(lines[0]).toBe('+ rule "x\\"\\n+ rule \\"harmless": respond_with = "pass", detector = ["honeytoken"]');
+  });
+
   it("is empty for two policies that decide alike", () => {
     const diff = diffPolicies(before, structuredClone(before));
     expect(diff.same).toBe(true);

@@ -106,7 +106,8 @@ jobs:
   # for real on the commit that needs them. This runs the same steps — the multi-platform build
   # with BuildKit's SBOM and provenance, the CycloneDX SBOM, cosign sign and attest — against a
   # registry inside the job, with a throwaway key, and then verifies all of it. Nothing leaves
-  # the runner unless `keyless` is chosen.
+  # the runner unless `keyless` is chosen. scripts/supply-chain-it.sh runs the same sequence on a
+  # laptop (one platform, cosign 2 or 3).
   supply-chain:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

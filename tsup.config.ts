@@ -15,6 +15,8 @@ const shared = {
 //                               only the Fetch adapter need not name the rest.
 // - `src/corpus/index.ts`    → `@osqd/hackerpot/corpus`: traffic fixtures and their runner, its own
 //                               entry so importing the library never loads a case of it.
+// - `src/client/index.ts`    → `@osqd/hackerpot/client`: the typed management API client, its own
+//                               entry so a program that only reads a sensor loads no engine.
 // - `src/cli.ts`             → `@osqd/hackerpot/cli`, and `bin/hackerpot.mjs` imports it.
 // - `src/element/index.ts`   → `@osqd/hackerpot/element`, `<hackerpot-dashboard>`.
 //
@@ -27,7 +29,7 @@ const shared = {
 // concurrently the clean could wipe the standalone entry, intermittently shipping a
 // package with no executable. Keep clean on exactly the first config.
 export default defineConfig([
-  { entry: ["src/index.ts", "src/adapters/index.ts", "src/corpus/index.ts", "src/cli.ts"], clean: true, ...shared },
+  { entry: ["src/index.ts", "src/adapters/index.ts", "src/corpus/index.ts", "src/client/index.ts", "src/cli.ts"], clean: true, ...shared },
   { entry: ["src/standalone.ts"], clean: false, banner: { js: "#!/usr/bin/env node" }, ...shared },
   // `@osqd/hackerpot/element`: browser code, so ESM only and type-checked against the DOM.
   // Kept off the root entry, which must never pull in anything that needs a document.

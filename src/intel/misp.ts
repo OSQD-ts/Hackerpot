@@ -10,7 +10,7 @@
  *
  * Pure, like the STIX builder: no I/O, no clock. Writing the feed to disk is the CLI's job.
  */
-import { createHash } from "node:crypto";
+import { createHash, getFips } from "node:crypto";
 import { fipsMode } from "../internal/fips.js";
 import { uuidv5 } from "../internal/uuid.js";
 import type { ObservedSource, ResolvedIntelExportOptions, TlpLevel } from "./observations.js";
@@ -154,7 +154,12 @@ export function buildMispEvent(sources: readonly ObservedSource[], options: Misp
 export function buildMispFeed(sources: readonly ObservedSource[], options: MispOptions): MispFeed {
   // MISP's feed format indexes attributes by MD5 and by nothing else, so the feed cannot be
   // written without it; FIPS mode refuses rather than write a feed MISP would read wrongly.
-  if (fipsMode()) throw new Error("the MISP feed format indexes values with MD5, which FIPS mode does not allow; export a single MISP event (--format misp) or STIX instead");
+  // So does a Node whose OpenSSL runs a FIPS provider with [security] fips left off: the
+  // provider refuses MD5 itself, and its "digital envelope routines::unsupported" says nothing
+  // about why (found running the suite under the OpenSSL 3.1.2 FIPS provider, scripts/fips-it.sh).
+  if (fipsMode() || providerInFipsMode()) {
+    throw new Error("the MISP feed format indexes values with MD5, which FIPS mode does not allow (nor does this Node's FIPS provider); export a single MISP event (--format misp) or STIX instead");
+  }
   const event = buildMispEvent(sources, options);
   const { uuid, Orgc, Tag, info, date, analysis, threat_level_id, timestamp } = event.Event;
   const hashes = event.Event.Attribute.map((attribute) => `${createHash("md5").update(attribute.value).digest("hex")},${uuid}\n`).join("");
@@ -163,4 +168,12 @@ export function buildMispFeed(sources: readonly ObservedSource[], options: MispO
     events: [{ uuid, event }],
     hashes,
   };
+}
+
+function providerInFipsMode(): boolean {
+  try {
+    return getFips() === 1;
+  } catch {
+    return false;
+  }
 }

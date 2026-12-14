@@ -38,14 +38,14 @@ spec:
       priorityClassName: {{ . }}
       {{- end }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- include "hackerpot.podSecurityContext" . | nindent 8 }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       containers:
         - name: hackerpot
           image: {{ include "hackerpot.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
+            {{- include "hackerpot.containerSecurityContext" . | nindent 12 }}
           env:
             - name: HACKERPOT_CONFIG
               value: /etc/hackerpot/hackerpot.toml
@@ -53,6 +53,11 @@ spec:
               value: "0.0.0.0"
             - name: PORT
               value: {{ .Values.honeypot.http.port | quote }}
+            # The pod's name as its replica id in the [cluster] lease; unused unless [cluster] is on.
+            - name: HACKERPOT_REPLICA_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             {{- with .Values.persistence.hitLog }}
             - name: HIT_LOG
               value: {{ . | quote }}
@@ -166,10 +171,17 @@ spec:
             {{- toYaml .Values.probes.readiness | nindent 12 }}
           {{- end }}
           {{- if gt (int .Values.preStopSleepSeconds) 0 }}
+          # The image has no shell and no sleep binary. Kubernetes 1.30+ sleeps itself (the
+          # PodLifecycleSleepAction); older clusters run the wait in Node, which the image has.
           lifecycle:
             preStop:
+              {{- if semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
+              sleep:
+                seconds: {{ int .Values.preStopSleepSeconds }}
+              {{- else }}
               exec:
-                command: ["sleep", {{ .Values.preStopSleepSeconds | quote }}]
+                command: ["node", "-e", "setTimeout(() => {}, {{ mul (int .Values.preStopSleepSeconds) 1000 }})"]
+              {{- end }}
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

@@ -26,7 +26,8 @@ docker run --rm -p 4004:4004 \
 | Command | `node dist/standalone.js`: the `hackerpot` command, `serve` by default |
 | Config | `/app/hackerpot.toml`, the shipped defaults; mount yours over it or set `HACKERPOT_CONFIG` |
 | Data | `/data`, a volume owned by the runtime user; the natural place for `[store.file] path` |
-| User | the unprivileged `node` user (uid 1000) |
+| User | uid/gid `65532` (distroless `nonroot`), numeric so `runAsNonRoot` can check it |
+| Base | `gcr.io/distroless/nodejs22-debian13:nonroot`, pinned by digest: Node 22, glibc and CA certificates; no shell, no package manager |
 | Ports | `4004` (HTTP honeypot), `9501` (dashboard); the management API is `9500` |
 
 Any other command runs in its place:
@@ -40,13 +41,21 @@ Environment variables override the file; see [environment](../reference/environm
 
 ### How it is built
 
-Multi-stage: a build stage compiles `dist/`, and the runtime stage installs production dependencies only,
-with `--ignore-scripts`. Nothing in the runtime tree needs a lifecycle script (`ssh2`'s is an optional
-native accelerator with a pure-JS fallback), so running install code there would buy nothing and hand
-every transitive dependency a shell in the build.
+Multi-stage: a build stage compiles `dist/`, a second stage installs production dependencies only, with
+`--ignore-scripts`, and the runtime stage is distroless and receives just those two trees. Nothing in the
+runtime tree needs a lifecycle script (`ssh2`'s is an optional native accelerator with a pure-JS
+fallback), so running install code there would buy nothing and hand every transitive dependency a shell
+in the build.
+
+The runtime image has no shell, no coreutils and no package manager: an attacker who got code execution in
+the process finds no tools to continue with, and there is nothing in it for a scanner to report but Node,
+glibc and the dependencies. Every base image is pinned by the digest of its multi-platform index; the
+digests, and how to move them, are in [supply chain](../operations/supply-chain.md#base-images). The image
+is built reproducibly from the commit time (`SOURCE_DATE_EPOCH`), and checked with a read-only root, no
+capabilities and the shipped seccomp profile by `scripts/image-it.sh`.
 
 `/data` is created and owned in the image. A named volume mounted at a path that does not exist in the
-image is created root-owned, and the container, running as uid 1000, could not write to it: every hit-log
+image is created root-owned, and the container, running unprivileged, could not write to it: every hit-log
 write failed while the startup banner still reported the file store as working.
 
 It shuts down gracefully on `SIGTERM`, answering `/ready` with `503` from the first moment so traffic
@@ -125,15 +134,18 @@ that matches the bounds the code keeps internally:
 
 ```yaml
 cap_drop: [ALL]
-security_opt: [no-new-privileges:true]
+security_opt:
+  - no-new-privileges:true
+  - seccomp=./deploy/security/seccomp-hackerpot.json
 read_only: true
 tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
 mem_limit: 512m
 pids_limit: 256
 ```
 
-It binds only ports above 1024 and runs as uid 1000, so it needs no capabilities, and it writes nothing
-outside `/data`. Memory is the resource an attacker can most directly inflate: the engine caps every map
+It binds only ports above 1024 and runs as uid 65532, so it needs no capabilities, and it writes nothing
+outside `/data`. The seccomp profile is the runtime default narrowed to what Node calls (see
+[the seccomp profile](kubernetes.md#the-seccomp-profile)). Memory is the resource an attacker can most directly inflate: the engine caps every map
 it owns, but a cap the kernel enforces is the one that holds if a future detector forgets to. Raise
 `mem_limit` if you raise store retention. Redis gets the same treatment, starting as the `redis` user so
 it never needs `SETUID` back.
@@ -215,7 +227,9 @@ docker buildx imagetools inspect "$IMAGE" --format '{{ json .Provenance }}'
 ```
 
 A release is signed by `publish.yml` and `edge` by `docker.yml`; narrow the regular expression to the
-one you expect. For the npm package, in a project that installed it:
+one you expect. A release image also carries SLSA Build Level 3 provenance, checked with
+`slsa-verifier verify-image`; [supply chain](../operations/supply-chain.md) has every command, and
+how to rebuild an image or tarball and get the same digest. For the npm package, in a project that installed it:
 
 ```bash
 npm audit signatures     # registry signatures, and provenance for @osqd/hackerpot

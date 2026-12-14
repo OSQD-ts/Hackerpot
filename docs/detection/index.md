@@ -119,4 +119,5 @@ synchronous except `crawler-verification`.
 - [Decoys](decoys.md) · [Traps and honeytokens](traps-and-honeytokens.md) · [Verification](verification.md)
 - [The honeytoken registry](honeytoken-registry.md) — planting, tracking and retiring tokens across your own systems
 - [Shadow mode](shadow-mode.md) — trial a detector before it counts
+- [Rules as code](rules-as-code.md) — Sigma export and signed rule packs
 - [Writing a detector](writing-a-detector.md)

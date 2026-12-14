@@ -21,7 +21,8 @@ import { tenantListProblem } from "../tenancy.js";
  * - `stats:read` — aggregate counts: `/stats`.
  * - `ioc:read` — indicators for a blocklist or a sharing feed: `/ioc`, `/ioc.txt`.
  * - `metrics:read` — the Prometheus exposition: `/metrics`.
- * - `triage:write` — working incidents: status, owner and comments on an incident or a case.
+ * - `triage:write` — working incidents: status, owner and comments on an incident or a case,
+ *   and creating, changing, merging, splitting and linking explicit cases (`/cases`).
  *   Reading triage needs `incidents:read`, like the incidents it is about. The one write
  *   among the scopes, and deliberately narrow: it changes the analysts' notes and nothing the
  *   honeypot does. Creating or removing a suppression, which changes what alerts, is `admin`.
@@ -29,9 +30,13 @@ import { tenantListProblem } from "../tenancy.js";
  * - `policy:write` — propose, approve, reject and roll back: `POST /policy/…`. The key's name
  *   is the identity four-eyes approval compares, so each person needs a key of their own.
  * - `honeytokens:read` — the planted-token inventory, without material: `/honeytokens`.
+ * - `blocks:read` — what block push has on each defence's list and what waits for approval: `GET /blockpush…`.
+ * - `blocks:write` — nominate, approve, reject and unblock: `POST`/`DELETE /blockpush…`. Like
+ *   `policy:write`, the key's name is the identity four-eyes approval compares.
+ * - `edl:read` — the plain-text blocklist feed a firewall polls, and nothing else: `/blockpush/edl.txt`.
  * - `admin` — everything, including the operator log and any route not mapped to a scope.
  */
-export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "triage:write", "policy:read", "policy:write", "honeytokens:read", "admin"] as const;
+export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "triage:write", "policy:read", "policy:write", "honeytokens:read", "blocks:read", "blocks:write", "edl:read", "admin"] as const;
 export type ManagementScope = (typeof MANAGEMENT_SCOPES)[number];
 
 /** A structured key, as `[[management.keys]]` describes it. */
@@ -55,6 +60,13 @@ export interface ManagementKey {
    * filtered that way refuses the key. See `src/tenancy.ts`.
    */
   tenants?: string[];
+  /**
+   * Requests per minute this key may make. Unset: `[management] rate_limit`. 0: unlimited.
+   * See `src/management/rate-limit.ts`.
+   *
+   * @experimental
+   */
+  rateLimit?: number;
 }
 
 /** A key as the server holds it: the digest only, never the secret. */
@@ -65,6 +77,7 @@ interface HeldKey {
   /** Epoch ms, or undefined for a key that never expires. */
   expiresAt: number | undefined;
   tenants: ReadonlySet<string> | undefined;
+  rateLimit: number | undefined;
 }
 
 /** Who a request authenticated as. */
@@ -73,6 +86,8 @@ export interface AuthenticatedKey {
   scopes: ReadonlySet<ManagementScope>;
   /** The tenants this key is bound to, or undefined for a key that reads every tenant. */
   tenants?: ReadonlySet<string> | undefined;
+  /** Its own requests-per-minute limit, when it has one. 0: unlimited. */
+  rateLimit?: number | undefined;
 }
 
 export type KeyCheck =
@@ -105,7 +120,7 @@ export class KeyRing {
   private readonly keys: HeldKey[];
 
   constructor(apiKeys: readonly string[] = [], keys: readonly ManagementKey[] = []) {
-    const held: HeldKey[] = apiKeys.map((secret, i) => ({ name: legacyKeyName(i), digest: sha256(secret), scopes: new Set(["admin"]), expiresAt: undefined, tenants: undefined }));
+    const held: HeldKey[] = apiKeys.map((secret, i) => ({ name: legacyKeyName(i), digest: sha256(secret), scopes: new Set(["admin"]), expiresAt: undefined, tenants: undefined, rateLimit: undefined }));
     for (const key of keys) {
       let digest: Buffer;
       if (key.key !== undefined && key.key !== "") digest = sha256(key.key);
@@ -127,7 +142,8 @@ export class KeyRing {
         if (problem !== undefined) throw new Error(`management key "${key.name}": tenants ${problem}`);
         tenants = new Set(key.tenants);
       }
-      held.push({ name: key.name, digest, scopes: new Set(key.scopes), expiresAt, tenants });
+      if (key.rateLimit !== undefined && (!Number.isInteger(key.rateLimit) || key.rateLimit < 0)) throw new Error(`management key "${key.name}": rate_limit must be a whole number of requests per minute, 0 for unlimited`);
+      held.push({ name: key.name, digest, scopes: new Set(key.scopes), expiresAt, tenants, rateLimit: key.rateLimit });
     }
     this.keys = held;
   }
@@ -148,7 +164,7 @@ export class KeyRing {
     }
     if (found === undefined) return { ok: false, reason: "invalid" };
     if (found.expiresAt !== undefined && now >= found.expiresAt) return { ok: false, reason: "expired", name: found.name };
-    return { ok: true, key: { name: found.name, scopes: found.scopes, ...(found.tenants !== undefined ? { tenants: found.tenants } : {}) } };
+    return { ok: true, key: { name: found.name, scopes: found.scopes, ...(found.tenants !== undefined ? { tenants: found.tenants } : {}), ...(found.rateLimit !== undefined ? { rateLimit: found.rateLimit } : {}) } };
   }
 
   /** Names of the keys already past their date. */
@@ -250,8 +266,9 @@ export class RouteScopes {
  * The built-in routes and their scopes. `/stream` is the WebSocket feed's upgrade request.
  *
  * `tenants: "filtered"` marks the routes whose handler reads only through the request's
- * tenant-scoped view; every other route refuses a tenant-bound key. The operator log is the one
- * built-in read left refused: its entries describe operators and the process, not one tenant.
+ * tenant-scoped view; every other route refuses a tenant-bound key. The operator log and the
+ * policy's history are the built-in reads left refused: the log's entries describe operators
+ * and the process, and one policy serves every tenant.
  */
 export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
   { method: "GET", path: "/health", access: "public" },
@@ -281,16 +298,31 @@ export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
   { method: "DELETE", path: /^\/privacy\/subjects\/[^/]+$/, access: "admin", tenants: "filtered" },
   // Triage: reads go with the incidents they describe; status, owner and comments are
   // `triage:write`; suppressions change what alerts, so creating and removing them is admin.
-  { method: "GET", path: "/triage", access: "incidents:read" },
-  { method: "POST", path: "/triage/bulk", access: "triage:write" },
-  { method: "GET", path: /^\/(incidents|cases)\/[^/]+\/triage$/, access: "incidents:read" },
-  { method: "PATCH", path: /^\/(incidents|cases)\/[^/]+\/triage$/, access: "triage:write" },
-  { method: "POST", path: /^\/(incidents|cases)\/[^/]+\/comments$/, access: "triage:write" },
-  { method: "GET", path: "/suppressions", access: "incidents:read" },
-  { method: "POST", path: "/suppressions", access: "admin" },
-  { method: "DELETE", path: /^\/suppressions\/[^/]+$/, access: "admin" },
+  // Records and suppressions carry the tenant of the incident they are about, and every handler
+  // passes the request's scope to the service: a bound key reads and writes only its own
+  // tenants' records, opens cases for its own tenant, and creates only tenant-scoped suppressions.
+  { method: "GET", path: "/triage", access: "incidents:read", tenants: "filtered" },
+  { method: "POST", path: "/triage/bulk", access: "triage:write", tenants: "filtered" },
+  { method: "GET", path: /^\/(incidents|cases)\/[^/]+\/triage$/, access: "incidents:read", tenants: "filtered" },
+  { method: "PATCH", path: /^\/(incidents|cases)\/[^/]+\/triage$/, access: "triage:write", tenants: "filtered" },
+  { method: "POST", path: /^\/(incidents|cases)\/[^/]+\/comments$/, access: "triage:write", tenants: "filtered" },
+  { method: "GET", path: "/suppressions", access: "incidents:read", tenants: "filtered" },
+  { method: "POST", path: "/suppressions", access: "admin", tenants: "filtered" },
+  { method: "DELETE", path: /^\/suppressions\/[^/]+$/, access: "admin", tenants: "filtered" },
+  // Explicit cases (src/management/case-routes.ts): the same split as triage, reads with the
+  // incidents they group and writes `triage:write`. No `tenants`: a case is refused to a
+  // tenant-bound key until the routes filter by the case's tenant.
+  { method: "GET", path: "/cases", access: "incidents:read" },
+  { method: "POST", path: "/cases", access: "triage:write" },
+  { method: "POST", path: "/cases/bulk", access: "triage:write" },
+  { method: "GET", path: "/cases/breaches", access: "incidents:read" },
+  { method: "GET", path: /^\/cases\/c_[^/]+$/, access: "incidents:read" },
+  { method: "PATCH", path: /^\/cases\/c_[^/]+$/, access: "triage:write" },
+  { method: "POST", path: /^\/cases\/c_[^/]+\/(merge|split|links)$/, access: "triage:write" },
   // Controlled policy changes (see src/management/policy-routes.ts). Reading the rules is its
-  // own scope rather than stats:read: a rule can name the operator's own address ranges.
+  // own scope rather than stats:read: a rule can name the operator's own address ranges. One
+  // policy serves every tenant of the process, so these stay refused to a bound key, reads
+  // included (docs/design/decisions.md, "The policy stays process-wide").
   { method: "GET", path: "/policy/versions", access: "policy:read" },
   { method: "GET", path: /^\/policy\/versions\/[^/]+$/, access: "policy:read" },
   { method: "GET", path: "/policy/diff", access: "policy:read" },
@@ -300,8 +332,46 @@ export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
   { method: "POST", path: /^\/policy\/proposals\/[^/]+\/(approve|reject)$/, access: "policy:write" },
   { method: "POST", path: /^\/policy\/rollback\/[^/]+$/, access: "policy:write" },
   // Where bait is planted, without the bait itself. Planting and retiring change what is watched.
-  { method: "GET", path: "/honeytokens", access: "honeytokens:read" },
-  { method: "GET", path: /^\/honeytokens\/[^/]+$/, access: "honeytokens:read" },
-  { method: "POST", path: "/honeytokens", access: "admin" },
-  { method: "POST", path: /^\/honeytokens\/[^/]+\/retire$/, access: "admin" },
+  // A token planted for a tenant is that tenant's; a bound key sees, plants and retires only its own.
+  { method: "GET", path: "/honeytokens", access: "honeytokens:read", tenants: "filtered" },
+  { method: "GET", path: /^\/honeytokens\/[^/]+$/, access: "honeytokens:read", tenants: "filtered" },
+  { method: "POST", path: "/honeytokens", access: "admin", tenants: "filtered" },
+  { method: "POST", path: /^\/honeytokens\/[^/]+\/retire$/, access: "admin", tenants: "filtered" },
+  // The OpenAPI document describes routes, never data: the same bytes for every installation of
+  // a release, with no version string and nothing from the config. Public so a code generator
+  // or a gateway can read it without being handed a key (see docs/operations/management-api.md).
+  { method: "GET", path: "/openapi.json", access: "public" },
+  // Block push (src/blockpush/routes.ts). Process-wide lists on the operator's edge, so a
+  // tenant-bound key is refused. The feed has a scope of its own: a firewall's key reads it and
+  // nothing captured.
+  { method: "GET", path: "/blockpush", access: "blocks:read" },
+  { method: "GET", path: "/blockpush/entries", access: "blocks:read" },
+  { method: "GET", path: "/blockpush/pending", access: "blocks:read" },
+  { method: "POST", path: "/blockpush/pending", access: "blocks:write" },
+  { method: "POST", path: /^\/blockpush\/pending\/[^/]+\/(approve|reject)$/, access: "blocks:write" },
+  { method: "DELETE", path: /^\/blockpush\/entries\/[^/]+$/, access: "blocks:write" },
+  { method: "GET", path: "/blockpush/edl.txt", access: "edl:read" },
 ];
+
+/**
+ * The version prefix every management route also answers under: `/v1/incidents` is
+ * `/incidents`. The unprefixed paths are the unversioned alias and keep working.
+ * @experimental
+ */
+export const MANAGEMENT_API_PREFIX = "/v1";
+
+/**
+ * A request path with the version prefix taken off, once: `/v1/incidents` → `/incidents`,
+ * `/v1` → `/`, `/v1x` and `/incidents` unchanged. The server calls this before the route
+ * table, the tenant check and every handler see the path, on the HTTP and the WebSocket
+ * upgrade path alike, so `/v1/...` cannot be scoped or filtered differently from its alias:
+ * there is one lookup, on one path. The route table lists unversioned paths only.
+ *
+ * Taken off once, not repeatedly: `/v1/v1/incidents` is `/v1/incidents`, which matches
+ * nothing and needs `admin` like any unmapped path, rather than becoming a second spelling.
+ * @experimental
+ */
+export function unversionedPath(pathname: string): string {
+  if (pathname === MANAGEMENT_API_PREFIX) return "/";
+  return pathname.startsWith(`${MANAGEMENT_API_PREFIX}/`) ? pathname.slice(MANAGEMENT_API_PREFIX.length) : pathname;
+}

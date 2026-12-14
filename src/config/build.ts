@@ -62,10 +62,14 @@ import type { ResponseAction } from "../actions/index.js";
 import type { ResponsePolicy, Rule } from "../policy/index.js";
 import { ManagementServer } from "../management/index.js";
 import { FileOperatorLog, type OperatorLogEntry } from "../oplog.js";
+import { OperatorLogAnchor, type OperatorLogAnchorOptions } from "../oplog-anchor.js";
 import type { IncidentBroker } from "../management/broker.js";
 import type { EngineCounters, ManagementServerOptions } from "../management/index.js";
 import type { Readiness } from "../management/readiness.js";
 import { readFileSync } from "node:fs";
+import { loadRulePacks, packDetectors, type RulePack } from "../rules/pack.js";
+import { RuleError } from "../rules/schema.js";
+import { fipsMode } from "../internal/fips.js";
 import { FileHoneytokenRegistry, RedisHoneytokenRegistry, type HoneytokenRegistry } from "../honeytokens/registry.js";
 import { ReputationService, abuseIpdbProvider, greyNoiseProvider, type ReputationProvider, type ReputationProviderId } from "../reputation/index.js";
 import { CompositeBlocklist, MemoryBlocklist, RedisBlocklist, type Blocklist } from "../blocklist.js";
@@ -89,7 +93,8 @@ import { PagerDutySink } from "../notify/pagerduty.js";
 import { OpsgenieSink, parseOpsgenieResponder, type OpsgenieResponder } from "../notify/opsgenie.js";
 import { ServiceNowSink, type ServiceNowSinkOptions } from "../notify/servicenow.js";
 import { JiraSink, type JiraSinkOptions } from "../notify/jira.js";
-import type { PagingSink, PagingSinkOptions } from "../notify/paging.js";
+import type { PagingSharedOptions, PagingSink, PagingSinkOptions } from "../notify/paging.js";
+import type { ExclusiveRunner } from "../cluster/coordinator.js";
 import type { PagingCommonConfig } from "./paging.js";
 import { type FinishedSpan, SpanKind, Tracer } from "../notify/trace.js";
 import type { DeliveryObserver } from "../notify/batch.js";
@@ -104,13 +109,19 @@ import type { RetentionSweep } from "../stores/retention.js";
 import { RecordCipher, type RecordCipherOptions } from "../stores/cipher.js";
 import { Pseudonymizer } from "../privacy/pseudonym.js";
 import { PseudonymizingStore } from "../privacy/store.js";
-import { dashboardForwardAuthOptions, dashboardOidcOptions, tenantSettingsProblem } from "./schema.js";
+import { dashboardForwardAuthOptions, dashboardOidcOptions, dashboardSamlOptions, managementJwtOptions, tenantSettingsProblem } from "./schema.js";
+import { FileScimStore, MemoryScimStore, RedisScimStore } from "../dashboard/scim.js";
+import type { DashboardSamlOptions, DashboardScimOptions } from "../dashboard/types.js";
 import { expandTenantTemplate } from "../tenancy.js";
 import { FileTriageStore } from "../triage/file.js";
 import { MemoryTriageStore } from "../triage/memory.js";
 import { RedisTriageStore } from "../triage/redis.js";
 import { TriageService } from "../triage/service.js";
 import type { TriageStore } from "../triage/types.js";
+import { CaseService, type CaseRule, type CaseSlaTarget } from "../triage/case-service.js";
+import type { CaseSeverity } from "../triage/cases.js";
+import { pagingEscalation, WebhookEscalation, type CaseEscalationTarget } from "../triage/escalation.js";
+import type { CasesConfig } from "./cases.js";
 import type { OperatorLog } from "../oplog.js";
 import { MAX_DASHBOARD_SOURCES, type ActorLabelConfig, type DashboardSourceConfig, type HackerpotConfig, type PolicyConfig, type PolicyRuleConfig } from "./schema.js";
 import { PolicyChanges, type PolicyChangesOptions } from "../policy/changes.js";
@@ -197,8 +208,26 @@ export function buildDetectors(config: HackerpotConfig, shared: SharedDetectorSt
   if (tokens.length > 0 || registry !== undefined) {
     detectors.push(honeytokenDetector({ ...d.honeytoken.options, tokens, ...(registry !== undefined ? { registry, registryScore: config.honeytokens.score } : {}) }));
   }
+  // Signed rule packs, last: declarative rules add to the built-in detectors, never replace one.
+  if (config.rules.packs.length > 0) detectors.push(...packDetectors(configuredRulePacks(config)));
 
   return detectors;
+}
+
+/**
+ * The packs `[rules] packs` names, read and verified now. A pack that is unsigned (without
+ * `allow_unsigned`), signed by a key not in `signers`, or changed since it was signed is a
+ * `ConfigError`: the start, or the reload, that asked for it fails rather than running without
+ * the rules somebody believes are loaded. In FIPS mode only ECDSA signatures are accepted.
+ * @experimental
+ */
+export function configuredRulePacks(config: HackerpotConfig): RulePack[] {
+  try {
+    return loadRulePacks(config.rules, { fips: fipsMode() || config.security.fips });
+  } catch (err) {
+    if (err instanceof RuleError) throw new ConfigError(`${config.source}: [rules] ${err.message}`);
+    throw err;
+  }
 }
 
 export function buildResponseActions(config: HackerpotConfig): ResponseAction[] {
@@ -406,6 +435,8 @@ export interface BuiltStore {
 export interface StoreHooks {
   /** A retention sweep removed something. */
   onSweep?: (sweep: RetentionSweep) => void;
+  /** Gates the sweeps of shared stores (Redis, Elasticsearch): a cluster coordinator's `runExclusive`. Per-process stores always sweep. */
+  exclusive?: ExclusiveRunner;
 }
 
 /**
@@ -424,6 +455,9 @@ export function fileEncryption(config: HackerpotConfig): RecordCipherOptions | u
     }
     if (key === "") throw new ConfigError(`[store.file] key_file "${settings.keyFile}" is empty`);
   }
+  // With a key service the data key arrives in `key` once resolveConfigSecrets has unwrapped it
+  // (stores/data-keys.ts); a config that skipped that step must not fall back to writing plain.
+  if (settings.encrypt && key === "" && settings.kms !== "") throw new ConfigError("[store.file] kms: the data key has not been unwrapped; build from the config resolveConfigSecrets() returns");
   if (settings.encrypt && key === "") throw new ConfigError("[store.file] encrypt is on but no key is set: set HIT_LOG_KEY, key or key_file (openssl rand -base64 32)");
   // A key without `encrypt` is a decrypt-only key, like `old_keys`: it reads lines written
   // while encryption was on, and nothing new is sealed.
@@ -508,6 +542,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     if (retentionSeconds > 0) {
       options.retentionSeconds = retentionSeconds;
       if (hooks.onSweep) options.onSweep = hooks.onSweep;
+      if (hooks.exclusive) options.exclusive = hooks.exclusive;
       if (onError) options.onError = onError;
     }
     const store = new RedisStore(options);
@@ -534,6 +569,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
       // Several tenants' sensors may share an index, each with its own retention: a sensor
       // with a tenant sweeps only that tenant's documents.
       if (config.sensor.tenant !== "") options.retentionTenant = config.sensor.tenant;
+      if (hooks.exclusive) options.exclusive = hooks.exclusive;
     }
     const store = new ElasticStore(options);
     closers.push(store);
@@ -555,6 +591,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
       secretHeaders: settings.secretHeaders,
       includeHeaders: settings.includeHeaders,
       includeBody: settings.includeBody,
+      annotations: settings.annotations,
     };
     if (onError) options.onError = onError;
     if (encryption) options.encryption = encryption;
@@ -910,7 +947,7 @@ export function createSplunkSink(config: HackerpotConfig, onError?: (error: Erro
 }
 
 /** The options every paging sink takes from its section's shared keys. */
-function pagingOptions(config: HackerpotConfig, key: string, c: PagingCommonConfig, onError?: (error: Error) => void): PagingSinkOptions & { ca?: Buffer } {
+function pagingOptions(config: HackerpotConfig, key: string, c: PagingCommonConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): PagingSinkOptions & { ca?: Buffer } {
   const options: PagingSinkOptions & { ca?: Buffer } = {
     proofOnly: c.proofOnly,
     minScore: c.minScore,
@@ -932,30 +969,31 @@ function pagingOptions(config: HackerpotConfig, key: string, c: PagingCommonConf
   const ca = readCa(`[${key}] ca`, c.ca);
   if (ca !== undefined) options.ca = ca;
   if (onError) options.onError = onError;
+  if (shared) options.shared = shared;
   return options;
 }
 
 /** The PagerDuty sink, if the config turns it on. */
-export function createPagerDutySink(config: HackerpotConfig, onError?: (error: Error) => void): PagerDutySink | undefined {
+export function createPagerDutySink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): PagerDutySink | undefined {
   const c = config.pagerduty;
   if (!c.enabled) return undefined;
-  return new PagerDutySink({ ...pagingOptions(config, "pagerduty", c, onError), routingKey: c.routingKey, url: c.url, severity: c.severity, component: c.component, group: c.group });
+  return new PagerDutySink({ ...pagingOptions(config, "pagerduty", c, onError, shared), routingKey: c.routingKey, url: c.url, severity: c.severity, component: c.component, group: c.group });
 }
 
 /** The Opsgenie sink, if the config turns it on. */
-export function createOpsgenieSink(config: HackerpotConfig, onError?: (error: Error) => void): OpsgenieSink | undefined {
+export function createOpsgenieSink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): OpsgenieSink | undefined {
   const c = config.opsgenie;
   if (!c.enabled) return undefined;
   const responders = c.responders.map(parseOpsgenieResponder).filter((r): r is OpsgenieResponder => r !== undefined);
-  return new OpsgenieSink({ ...pagingOptions(config, "opsgenie", c, onError), apiKey: c.apiKey, region: c.region, ...(c.url !== "" ? { url: c.url } : {}), responders, tags: c.tags, priority: c.priority });
+  return new OpsgenieSink({ ...pagingOptions(config, "opsgenie", c, onError, shared), apiKey: c.apiKey, region: c.region, ...(c.url !== "" ? { url: c.url } : {}), responders, tags: c.tags, priority: c.priority });
 }
 
 /** The ServiceNow sink, if the config turns it on. */
-export function createServiceNowSink(config: HackerpotConfig, onError?: (error: Error) => void): ServiceNowSink | undefined {
+export function createServiceNowSink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): ServiceNowSink | undefined {
   const c = config.servicenow;
   if (!c.enabled) return undefined;
   const options: ServiceNowSinkOptions = {
-    ...pagingOptions(config, "servicenow", c, onError),
+    ...pagingOptions(config, "servicenow", c, onError, shared),
     instance: c.instance,
     table: c.table,
     category: c.category,
@@ -977,11 +1015,11 @@ export function createServiceNowSink(config: HackerpotConfig, onError?: (error: 
 }
 
 /** The Jira sink, if the config turns it on. */
-export function createJiraSink(config: HackerpotConfig, onError?: (error: Error) => void): JiraSink | undefined {
+export function createJiraSink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): JiraSink | undefined {
   const c = config.jira;
   if (!c.enabled) return undefined;
   const options: JiraSinkOptions = {
-    ...pagingOptions(config, "jira", c, onError),
+    ...pagingOptions(config, "jira", c, onError, shared),
     baseUrl: c.baseUrl,
     deployment: c.deployment,
     project: c.project,
@@ -1005,13 +1043,13 @@ export function createJiraSink(config: HackerpotConfig, onError?: (error: Error)
  * Built here rather than at the first incident, so a bad CA path or a missing credential is a
  * startup error.
  */
-export function createPagingSinks(config: HackerpotConfig, onError?: (sink: string, error: Error) => void): PagingSink[] {
+export function createPagingSinks(config: HackerpotConfig, onError?: (sink: string, error: Error) => void, shared?: PagingSharedOptions): PagingSink[] {
   const report = (sink: string) => (onError ? (error: Error) => onError(sink, error) : undefined);
   return [
-    createPagerDutySink(config, report("pagerduty")),
-    createOpsgenieSink(config, report("opsgenie")),
-    createServiceNowSink(config, report("servicenow")),
-    createJiraSink(config, report("jira")),
+    createPagerDutySink(config, report("pagerduty"), shared),
+    createOpsgenieSink(config, report("opsgenie"), shared),
+    createServiceNowSink(config, report("servicenow"), shared),
+    createJiraSink(config, report("jira"), shared),
   ].filter((sink): sink is PagerDutySink | OpsgenieSink | ServiceNowSink | JiraSink => sink !== undefined);
 }
 
@@ -1136,8 +1174,8 @@ export function createManagementServer(
   triage?: TriageService,
   /** Spans per management request. See `createTracer`. */
   tracer?: Tracer,
-  /** The honeytoken routes. See `ManagementServerOptions.honeytokens`. */
-  extras?: Pick<ManagementServerOptions, "honeytokens">,
+  /** The honeytoken and case routes. See `ManagementServerOptions.honeytokens` and `.cases`. */
+  extras?: Pick<ManagementServerOptions, "honeytokens" | "cases">,
 ): ManagementServer | undefined {
   const settings = config.management;
   if (!settings.enabled) return undefined;
@@ -1151,6 +1189,9 @@ export function createManagementServer(
     webhookGlobalMaxPerMinute: settings.webhookGlobalMaxPerMinute,
     keys: settings.keys,
   };
+  if (settings.rateLimit > 0) options.rateLimit = settings.rateLimit;
+  if (settings.tenantRateLimit > 0) options.tenantRateLimit = settings.tenantRateLimit;
+  if (settings.jwt.enabled) options.jwt = managementJwtOptions(settings.jwt);
   const tls = managementTlsOptions(config);
   if (tls) options.tls = tls;
   if (operatorLog) options.operatorLog = operatorLog;
@@ -1168,6 +1209,7 @@ export function createManagementServer(
   if (triage) options.triage = triage;
   if (tracer) options.tracer = tracer;
   if (extras?.honeytokens) options.honeytokens = extras.honeytokens;
+  if (extras?.cases) options.cases = extras.cases;
   return new ManagementServer(options);
 }
 
@@ -1221,6 +1263,39 @@ export function createOperatorLog(config: HackerpotConfig, onError?: (error: Err
     ...(onError ? { onError } : {}),
     ...(onEntry ? { onEntry } : {}),
   });
+}
+
+/**
+ * The time-stamp anchoring `[oplog.anchor]` describes, for a live operator log, or undefined
+ * when it is off. Reads the CA bundle now, so a missing or empty file stops startup rather
+ * than failing every anchor later.
+ */
+export function createOperatorLogAnchor(
+  config: HackerpotConfig,
+  log: FileOperatorLog,
+  callbacks: Pick<OperatorLogAnchorOptions, "onAnchor" | "onError"> = {},
+): OperatorLogAnchor | undefined {
+  const settings = config.oplog.anchor;
+  if (!settings.enabled) return undefined;
+  let trusted: Buffer;
+  try {
+    trusted = readFileSync(settings.caFile);
+  } catch (error) {
+    throw new ConfigError(`[oplog.anchor] ca_file ${settings.caFile}: ${(error as Error).message}`);
+  }
+  try {
+    return new OperatorLogAnchor({
+      log,
+      tsaUrl: settings.tsaUrl,
+      trusted,
+      intervalSeconds: settings.intervalSeconds,
+      policy: settings.policy === "" ? undefined : settings.policy,
+      timeoutMs: settings.timeoutMs,
+      ...callbacks,
+    });
+  } catch (error) {
+    throw new ConfigError(`[oplog.anchor] ca_file ${settings.caFile}: ${(error as Error).message}`);
+  }
 }
 
 export interface BuiltEngineConfig extends BuiltStore {
@@ -1427,7 +1502,10 @@ export interface BuiltTriage {
  * service does); without it, a Redis-backed triage store opens its own from `[store.redis]`,
  * which is what `hackerpot dashboard` does, having no hit store of its own.
  */
-export function createTriageService(config: HackerpotConfig, options: { redis?: Redis | undefined; operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void } = {}): BuiltTriage | undefined {
+export function createTriageService(
+  config: HackerpotConfig,
+  options: { redis?: Redis | undefined; operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void; exclusive?: ExclusiveRunner | undefined } = {},
+): BuiltTriage | undefined {
   const t = config.triage;
   if (!t.enabled) return undefined;
   let store: TriageStore;
@@ -1435,7 +1513,7 @@ export function createTriageService(config: HackerpotConfig, options: { redis?: 
   let ownRedis: Redis | undefined;
   if (t.store === "file") {
     const encryption = fileEncryption(config);
-    store = new FileTriageStore({ path: t.path, maxRecords: t.maxRecords, ...(encryption ? { encryption } : {}), ...(options.onError ? { onError: options.onError } : {}) });
+    store = new FileTriageStore({ path: t.path, maxRecords: t.maxRecords, maxCases: config.cases.maxCases, ...(encryption ? { encryption } : {}), ...(options.onError ? { onError: options.onError } : {}) });
     describe = `file(${t.path}${encryption?.key !== undefined ? ", encrypted" : ""})`;
   } else if (t.store === "redis") {
     const settings = config.store.redis;
@@ -1450,10 +1528,10 @@ export function createTriageService(config: HackerpotConfig, options: { redis?: 
       });
       client = ownRedis;
     }
-    store = new RedisTriageStore({ client, keyPrefix: settings.keyPrefix, maxRecords: t.maxRecords });
+    store = new RedisTriageStore({ client, keyPrefix: settings.keyPrefix, maxRecords: t.maxRecords, maxCases: config.cases.maxCases });
     describe = `redis(${settings.keyPrefix}triage:*)`;
   } else {
-    store = new MemoryTriageStore({ maxRecords: t.maxRecords });
+    store = new MemoryTriageStore({ maxRecords: t.maxRecords, maxCases: config.cases.maxCases });
     describe = "memory";
   }
   const service = new TriageService({
@@ -1466,6 +1544,8 @@ export function createTriageService(config: HackerpotConfig, options: { redis?: 
     maxSuppressionDays: t.maxSuppressionDays,
     retentionMs: t.retentionSeconds * 1000,
     refreshMs: t.refreshSeconds * 1000,
+    // Only a Redis store is shared; a file or memory store belongs to this process and sweeps here.
+    ...(t.store === "redis" && options.exclusive ? { exclusive: options.exclusive } : {}),
   });
   return {
     service,
@@ -1475,6 +1555,64 @@ export function createTriageService(config: HackerpotConfig, options: { redis?: 
       if (ownRedis) await ownRedis.quit().catch(() => ownRedis?.disconnect());
     },
   };
+}
+
+/**
+ * The case service `[cases]` describes, over the triage service's store, or undefined when cases
+ * (or triage) are off. Not started: the caller awaits `start()`.
+ *
+ * Escalation targets are resolved when a breach happens, not here: `pagingSinks` is read then,
+ * so the service can be built before the paging sinks are. `isLeader` is the leader-election
+ * hook; without it every process checks targets (see `CaseService`).
+ * @experimental
+ */
+export function createCaseService(
+  config: HackerpotConfig,
+  triage: TriageService | undefined,
+  options: { operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void; pagingSinks?: () => readonly PagingSink[]; isLeader?: () => boolean } = {},
+): CaseService | undefined {
+  const c = config.cases;
+  if (!c.enabled || triage === undefined) return undefined;
+  const targets: CaseEscalationTarget[] = [];
+  if (c.escalation.webhookUrl !== "") {
+    targets.push(new WebhookEscalation({ url: c.escalation.webhookUrl, ...(c.escalation.webhookSecret !== "" ? { secret: c.escalation.webhookSecret } : {}), timeoutMs: c.escalation.timeoutMs }));
+  }
+  for (const name of c.escalation.paging) targets.push(pagingEscalation(name, () => options.pagingSinks?.().find((sink) => sink.id === name)));
+  const sla: Partial<Record<CaseSeverity, CaseSlaTarget>> = {};
+  for (const [severity, target] of Object.entries(c.sla) as Array<[CaseSeverity, CasesConfig["sla"][CaseSeverity]]>) {
+    if (target.acknowledgeSeconds > 0 || target.resolveSeconds > 0) sla[severity] = { acknowledgeMs: target.acknowledgeSeconds * 1000, resolveMs: target.resolveSeconds * 1000 };
+  }
+  const rules: CaseRule[] = c.rules.map((rule) => ({
+    name: rule.name,
+    ...(rule.detector.length > 0 ? { detector: rule.detector } : {}),
+    ...(rule.site.length > 0 ? { site: rule.site } : {}),
+    ...(rule.sensorTag.length > 0 ? { sensorTag: rule.sensorTag } : {}),
+    ...(rule.tenant.length > 0 ? { tenant: rule.tenant } : {}),
+    ...(rule.minScore > 0 ? { minScore: rule.minScore } : {}),
+    severity: rule.severity,
+    ...(rule.owner !== "" ? { owner: rule.owner } : {}),
+    ...(rule.group !== "" ? { group: rule.group } : {}),
+    ...(rule.tags.length > 0 ? { tags: rule.tags } : {}),
+    groupBy: rule.groupBy,
+    ...(rule.title !== "" ? { title: rule.title } : {}),
+  }));
+  return new CaseService({
+    store: triage.store,
+    ...(options.operatorLog ? { operatorLog: options.operatorLog } : {}),
+    ...(options.onError ? { onError: options.onError } : {}),
+    ...(options.isLeader ? { isLeader: options.isLeader } : {}),
+    maxIncidents: c.maxIncidents,
+    maxTimeline: c.maxTimeline,
+    maxComments: config.triage.maxComments,
+    maxCommentChars: config.triage.maxCommentChars,
+    sla,
+    checkMs: c.checkSeconds * 1000,
+    escalation: targets,
+    maxEscalationsPerHour: c.escalation.maxPerHour,
+    rules,
+    maxQueue: c.maxQueue,
+    ...(config.dashboard.publicUrl !== "" ? { dashboardUrl: config.dashboard.publicUrl } : {}),
+  });
 }
 
 /** The dashboard listener `[dashboard]` describes, for `startDashboard`. */
@@ -1497,6 +1635,8 @@ export function buildDashboardOptions(config: HackerpotConfig): DashboardOptions
   else if (d.auth.kind === "none") options.auth = false;
   else if (d.auth.kind === "oidc") options.auth = { oidc: dashboardOidcOptions(d.oidc) };
   else if (d.auth.kind === "forward_auth") options.auth = { forwardAuth: dashboardForwardAuthOptions(d.forwardAuth) };
+  else if (d.auth.kind === "saml") options.auth = { saml: samlWithFiles(d.saml) };
+  if (d.scim.enabled) options.scim = dashboardScim(config);
   // Only written when it says something: the default is what these modes always meant.
   if (options.auth !== undefined && options.auth !== false && ("username" in options.auth || "token" in options.auth) && d.role !== "admin") options.auth.role = d.role;
   if (options.auth !== undefined && options.auth !== false && ("username" in options.auth || "token" in options.auth) && d.tenants.length > 0) options.auth.tenants = [...d.tenants];
@@ -1507,6 +1647,48 @@ export function buildDashboardOptions(config: HackerpotConfig): DashboardOptions
     options.controls = retireHoneytokens ? { ...rest, retireHoneytokens } : rest;
   }
   return options;
+}
+
+/** `[dashboard.saml]` with the metadata file and the certificate files read. */
+function samlWithFiles(saml: HackerpotConfig["dashboard"]["saml"]): DashboardSamlOptions {
+  const options = dashboardSamlOptions(saml);
+  const read = (path: string, key: string): string => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      throw new ConfigError(`[dashboard.saml] ${key}: cannot read ${path}: ${(error as Error).message}`);
+    }
+  };
+  if (saml.idpMetadataFile !== "") options.idpMetadataXml = read(saml.idpMetadataFile, "idp_metadata_file");
+  // Each entry is the PEM itself or a path to it.
+  if (saml.idpCertificates.length > 0) options.idpCertificates = saml.idpCertificates.map((entry) => (entry.trim().startsWith("-----BEGIN") ? entry : read(entry, "idp_certificates")));
+  return options;
+}
+
+/**
+ * `[dashboard.scim]` as `startDashboard` takes it. A Redis store opens a connection of its own
+ * from `[store.redis]`, lazily, closed with the dashboard.
+ */
+function dashboardScim(config: HackerpotConfig): DashboardScimOptions {
+  const scim = config.dashboard.scim;
+  let store: DashboardScimOptions["store"];
+  if (scim.store === "file") store = new FileScimStore(scim.path);
+  else if (scim.store === "redis") {
+    const settings = config.store.redis;
+    const client = new Redis(settings.url, {
+      lazyConnect: true,
+      maxRetriesPerRequest: settings.maxRetriesPerRequest > 0 ? settings.maxRetriesPerRequest : null,
+      ...(settings.commandTimeoutMs > 0 ? { commandTimeout: settings.commandTimeoutMs } : {}),
+    });
+    store = new RedisScimStore({ client, keyPrefix: settings.keyPrefix, ownsClient: true });
+  } else store = new MemoryScimStore();
+  return {
+    ...(scim.token !== "" ? { token: scim.token } : { tokenSha256: scim.tokenSha256 }),
+    store,
+    maxUsers: scim.maxUsers,
+    maxGroups: scim.maxGroups,
+    maxMembers: scim.maxMembers,
+  };
 }
 
 export interface DashboardSourceOverrides {
@@ -1613,7 +1795,7 @@ export function policyApprovalNotices(config: HackerpotConfig): string[] {
   const notices: string[] = [];
   const d = config.dashboard;
   const dashboardEdits = d.enabled && d.controls.editPolicy;
-  const dashboardDistinct = d.auth.kind === "oidc" || d.auth.kind === "forward_auth";
+  const dashboardDistinct = d.auth.kind === "oidc" || d.auth.kind === "saml" || d.auth.kind === "forward_auth";
   if (dashboardEdits && !dashboardDistinct) {
     const why = d.auth.kind === "basic" ? "one username and password admits everybody under one name" : d.auth.kind === "token" ? "one shared token admits everybody under no name at all" : "the dashboard does not authenticate anybody by name";
     notices.push(`[policy.change] require_approval: the dashboard cannot propose or approve policy changes, because ${why}. Use auth = "oidc" or "forward_auth" for the dashboard, or named [[management.keys]] with policy:write.`);

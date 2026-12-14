@@ -29,6 +29,19 @@ export type { AnomalySeverity, AuditCheck, AuditContext, AuditRecord, AuditWindo
 // records through the same interface, and so a chain can be verified outside the service.
 export { AuthFailureRecorder, FileOperatorLog, GENESIS_HASH, MAX_OPLOG_DETAIL_BYTES, MAX_OPLOG_QUERY, NO_OPERATOR_LOG, formatOperatorEntry, hashOperatorEntry, rotatedOperatorLogs, verifyOperatorLog } from "./oplog.js";
 export type { FileOperatorLogOptions, OperatorAction, OperatorLog, OperatorLogEntry, OperatorLogQuery, OperatorLogVerification, OperatorOutcome } from "./oplog.js";
+// Time-stamp anchors for the operator log (RFC 3161).
+export {
+  OperatorLogAnchor,
+  anchorsPathFor,
+  appendAnchor,
+  buildTimeStampRequest,
+  parseTimeStampResponse,
+  readAnchors,
+  requestTimestamp,
+  verifyAnchors,
+  verifyTimeStampToken,
+} from "./oplog-anchor.js";
+export type { AnchorVerification, OperatorLogAnchorOptions, OperatorLogAnchorRecord, TimeStampResponse, TimeStampVerification, VerifiedTimeStamp } from "./oplog-anchor.js";
 export { DEFAULT_SERVICE_TOKEN_HEADER, MIN_SERVICE_TOKEN_LENGTH, ServiceTokens } from "./service-tokens.js";
 export type { ServiceTokenOptions } from "./service-tokens.js";
 export { CrawlerRanges, PUBLISHED_CRAWLER_RANGES, fetchCrawlerRanges, refreshCrawlerRanges, startCrawlerRangeRefresh, validateRanges } from "./crawler-ranges.js";
@@ -57,10 +70,20 @@ export {
   TriageError,
   TriageService,
   caseSubject,
+  caseTenant,
   globMatch,
   incidentSubject,
   isTriageStatus,
   withSuppressions,
+  // Explicit cases, response-time targets, escalation and assignment rules. See docs/operations/cases.md.
+  CASE_LIMITS,
+  CASE_SEVERITIES,
+  CaseService,
+  WebhookEscalation,
+  caseSlaState,
+  isCaseSeverity,
+  pagingEscalation,
+  withCaseRules,
 } from "./triage/index.js";
 export type {
   FileTriageStoreOptions,
@@ -74,13 +97,37 @@ export type {
   TriageQuery,
   TriageRecord,
   TriageRedisClient,
+  TriageScope,
   TriageServiceOptions,
   TriageStatus,
   TriageStore,
   TriageSubject,
   TriageSummary,
+  CaseBreach,
+  CaseBreachEntry,
+  CaseBreachNotice,
+  CaseEscalationTarget,
+  CaseEvent,
+  CaseFile,
+  CaseIncidentRef,
+  CaseInput,
+  CaseListing,
+  CaseMembers,
+  CasePatch,
+  CaseQuery,
+  CaseRule,
+  CaseServiceOptions,
+  CaseSeverity,
+  CaseSlaState,
+  CaseSlaTarget,
+  CaseSummary,
+  WebhookEscalationOptions,
 } from "./triage/index.js";
 export * from "./secrets/index.js";
+export { BACKUP_FORMAT, MAX_BACKUP_REDIS_BYTES, MAX_BACKUP_REDIS_KEYS, createBackup, restoreBackup } from "./backup.js";
+export type { BackupHeader, BackupManifest, BackupOptions, BackupPart, BackupPartSummary, BackupRedis, BackupResult, RestoreOptions, RestoreReport } from "./backup.js";
+export { RESIDENCY_SECTIONS, classifyHost, defaultResidencyConfig, enforceResidency, residencyReport } from "./residency.js";
+export type { ResidencyConfig, ResidencyEndpoint, ResidencyReport } from "./residency.js";
 // The caps are public so a threshold above one can be refused rather than silently ignored.
 export { ActivityRegistry, DEFAULT_MAX_EVENTS, FingerprintRegistry, IpTracker, MAX_IPS_PER_FINGERPRINT, MAX_PATH_CHARS } from "./state.js";
 export type { RequestEvent } from "./state.js";
@@ -251,3 +298,100 @@ export type {
   RetentionEvidence,
   SweepEvidence,
 } from "./compliance.js";
+// Several replicas sharing [store.redis]: the leader lease once-only jobs run under. See docs/operations/high-availability.md.
+export {
+  LEASE_LIMITS,
+  LEASE_RELEASE_SCRIPT,
+  LEASE_RENEW_SCRIPT,
+  MAX_REPLICA_ID_CHARS,
+  RedisLeaseCoordinator,
+  SingleReplicaCoordinator,
+  defaultReplicaId,
+  leaseTimingProblem,
+  replicaIdProblem,
+} from "./cluster/coordinator.js";
+export type { ClusterCoordinator, ClusterStats, ExclusiveRunner, LeaseGrant, LeaseRedisClient, RedisLeaseCoordinatorOptions } from "./cluster/coordinator.js";
+export type { ClusterCounters } from "./management/metrics.js";
+export type { PagingRedisClient, PagingSharedOptions } from "./notify/paging.js";
+// Pushing proven attackers to the operator's own defences, and detection rules as code. Both
+// experimental. See docs/responses/block-push.md and docs/detection/rules-as-code.md.
+export {
+  BLOCK_PUSH_SPECIAL_RANGES,
+  BlockPushError,
+  BlockPushService,
+  MAX_BLOCK_PUSH_ENTRIES,
+  MAX_BLOCK_PUSH_PENDING,
+  awsWafConnector,
+  azureWafConnector,
+  cloudflareConnector,
+  edlConnector,
+  handleBlockPushRoute,
+  ipv6Slash64,
+  isBlockPushRoute,
+  valueKey,
+} from "./blockpush/index.js";
+export type {
+  AwsIpSetRef,
+  AwsWafConnectorOptions,
+  AzureWafConnectorOptions,
+  BlockConnector,
+  BlockPushConnectorSetup,
+  BlockPushConnectorView,
+  BlockPushEntry,
+  BlockPushEntryView,
+  BlockPushOptions,
+  BlockPushPolicy,
+  BlockPushRouteAnswer,
+  BlockPushRouteRequest,
+  CloudflareConnectorOptions,
+  ConnectorStats,
+  EdlConnector,
+  EdlConnectorOptions,
+  EdlFeed,
+  PendingBlock,
+  PendingBlockView,
+} from "./blockpush/index.js";
+export {
+  RULE_LIMITS,
+  RuleError,
+  SIGMA_FIELD_MAPPING,
+  exportSigma,
+  keyIdOf,
+  loadRulePack,
+  loadRulePacks,
+  loadSigners,
+  packDetectors,
+  parseDetectorRules,
+  parsePack,
+  parseRuleTests,
+  readPackSource,
+  readTar,
+  regexProblem,
+  ruleDetector,
+  runPackTests,
+  signPack,
+  signerFromPem,
+  verifyPack,
+  writeTar,
+} from "./rules/index.js";
+export type {
+  DetectorRule,
+  PackAlgorithm,
+  PackManifest,
+  PackSignature,
+  PackSigner,
+  PackSource,
+  PackTestReport,
+  RuleCondition,
+  RuleField,
+  RuleOp,
+  RulePack,
+  RuleTest,
+  RuleTestRequest,
+  RuleTestResult,
+  RulesConfig,
+  SigmaExportOptions,
+  SigmaFile,
+  TarLimits,
+  VerifyPackOptions,
+} from "./rules/index.js";

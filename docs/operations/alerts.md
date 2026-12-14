@@ -11,7 +11,7 @@ the [metrics page](metrics.md):
 
 | File | What it is |
 | --- | --- |
-| [`deploy/monitoring/prometheus/hackerpot.rules.yml`](../../deploy/monitoring/prometheus/hackerpot.rules.yml) | 18 alert rules in six groups, each with a `runbook_url` linking its section below |
+| [`deploy/monitoring/prometheus/hackerpot.rules.yml`](../../deploy/monitoring/prometheus/hackerpot.rules.yml) | 19 alert rules in six groups, each with a `runbook_url` linking its section below |
 | [`deploy/monitoring/prometheus/hackerpot.rules.test.yml`](../../deploy/monitoring/prometheus/hackerpot.rules.test.yml) | `promtool test rules` cases: each alert fires where it should and stays quiet under its threshold |
 | [`deploy/monitoring/grafana/`](../../deploy/monitoring/grafana) | three dashboards: **Overview**, **Operations**, **Fleet** |
 | Helm `prometheusRule.enabled` | the same rules as a `PrometheusRule` for the Prometheus Operator |
@@ -185,6 +185,12 @@ misconfigured client; it is something trying keys. Find the peer in the operator
 from where it came. Keys are compared as SHA-256 digests in constant time, so the throttle is what
 stands between a guesser and the key space; a long random key makes it irrelevant.
 
+The same reason counts requests refused because an identity spent its
+[request budget](management-api.md#request-budgets) (`auth.throttled` in the operator log, naming
+the key or `jwt:<subject>` rather than a peer). That is a client using a working credential too
+fast: a job in a loop, or a leaked key being drained. Find what holds the credential; raise its
+`rate_limit` if the load is legitimate, revoke it if it is not.
+
 ### HackerpotManagementKeyExpiringSoon
 
 A `[[management.keys]]` entry expires within seven days (the label names it; the secret is never
@@ -219,6 +225,49 @@ The [operator log](operator-log.md) could not append an entry: operator actions 
 without being recorded, and the hash chain has a gap where they should be. Usually a full disk, a
 changed permission, or a volume remounted read-only. The `oplog-error` log line has the error. Fix
 the cause, then run `hackerpot oplog verify` to see where the chain resumes.
+
+### HackerpotOperatorLogAnchorFailing
+
+More than two requests to the [time-stamping authority](operator-log.md#anchoring-with-a-time-stamping-authority)
+failed in three hours. The chain is still written and verifiable; what is missing is the outside
+proof that would show it rewritten or cut short, so entries since the last anchor are only as safe
+as the copies [shipped](operator-log.md#shipping-to-a-siem) elsewhere. The `oplog-anchor-error` log
+line says why: the authority unreachable (network, proxy), refusing the request (status and its
+text), or answering with a token that does not verify against `ca_file` (the authority changed its
+certificate chain: update the bundle, keeping the old one for verifying older anchors). Once fixed,
+`hackerpot oplog anchor` anchors at once.
+
+## Several replicas and cases
+
+### HackerpotClusterNoLeader
+
+Every replica with [`[cluster]`](high-availability.md) on has reported itself a follower for five
+minutes. Nothing breaks on the request path, but the once-only jobs (the Redis and Elasticsearch
+retention sweeps, the triage sweep, paging resolves and the hourly summary, case response-time
+checks) run nowhere. Check that the replicas reach `[store.redis]`:
+`hackerpot_cluster_redis_errors_total` rises on each, and their `cluster-error` log lines say why.
+
+### HackerpotClusterSplitLeadership
+
+More than one replica in a job has reported holding the lease for two minutes. A handover shows two
+for one scrape at most. Longer means the replicas do not share a lease: different Redis servers,
+databases or `[store.redis] key_prefix` values. They then each run the once-only jobs, so expect
+doubled retention entries and pages. Put them on one Redis and prefix, or give them different jobs.
+
+### HackerpotClusterRedisErrors
+
+Lease calls (`hackerpot_cluster_redis_errors_total`) or shared paging-group calls
+(`hackerpot_paging_shared_fallbacks_total`) failed more than five times in ten minutes on one
+replica. A replica that cannot renew stops leading before its lease could expire, so jobs pause
+rather than run twice; paging falls back to the replica's own groups, so an alert may arrive once
+per replica. Fix the Redis connection; nothing needs restarting.
+
+### HackerpotCaseEscalationFailing
+
+A [case](cases.md) missed a response-time target and its escalation to the webhook or paging sink
+named in `target` failed. The breach is written to the case before anybody is told and is not
+escalated again, so open the dashboard's Cases screen (or `GET /v1/cases/breaches`) and handle it by
+hand. The `cases-error` log line says why the target refused.
 
 ## Fleet
 

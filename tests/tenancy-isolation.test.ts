@@ -13,8 +13,12 @@ import { managementApiSource, managementServerSource, storeSource } from "../src
 import { mergedSource } from "../src/dashboard/merged.js";
 import type { DashboardServer, DashboardSource } from "../src/dashboard/index.js";
 import { hit } from "./helpers.js";
-import { TriageService } from "../src/triage/service.js";
+import { incidentSubject, TriageService } from "../src/triage/service.js";
+import { CaseService } from "../src/triage/case-service.js";
 import { MemoryTriageStore } from "../src/triage/memory.js";
+import { MemoryHoneytokenRegistry } from "../src/honeytokens/registry.js";
+import { createHoneytoken, type HoneytokenAdmin } from "../src/honeytokens/admin.js";
+import type { HoneytokenView } from "../src/honeytokens/types.js";
 
 /**
  * The core promise of multi-tenancy: a reader bound to tenant A gets nothing of tenant B's, from
@@ -103,11 +107,20 @@ const SAMPLES: Record<string, Array<{ method?: string; path: string }>> = {
     { method: "DELETE", path: `/privacy/subjects/${GLOBEX.ip}` },
     { method: "DELETE", path: `/privacy/subjects/${SHARED_IP}` },
   ],
-  // Triage and the policy are shared by every tenant of a process: refused to a bound key.
+  // Triage and planted tokens are kept per tenant (served filtered); the policy is shared by
+  // every tenant of a process and refused to a bound key. Triage and the registry are seeded
+  // with tenant B's records in the "per tenant" block below, where these samples run again.
   "/triage": [{ path: "/triage" }],
   "/triage/bulk": [{ method: "POST", path: "/triage/bulk" }],
-  [/^\/(incidents|cases)\/[^/]+\/triage$/.source]: [{ path: "/incidents/globex-1/triage" }, { method: "PATCH", path: `/cases/ip:${GLOBEX.ip}/triage` }],
-  [/^\/(incidents|cases)\/[^/]+\/comments$/.source]: [{ method: "POST", path: "/incidents/globex-1/comments" }],
+  [/^\/(incidents|cases)\/[^/]+\/triage$/.source]: [
+    { path: "/incidents/globex-1/triage" },
+    { path: "/incidents/nobody-1/triage" },
+    { path: `/cases/ip:${GLOBEX.ip}/triage` },
+    { path: `/cases/ip:${GLOBEX.ip}/triage?tenant=globex` },
+    { method: "PATCH", path: `/cases/ip:${GLOBEX.ip}/triage` },
+    { method: "PATCH", path: "/incidents/globex-1/triage" },
+  ],
+  [/^\/(incidents|cases)\/[^/]+\/comments$/.source]: [{ method: "POST", path: "/incidents/globex-1/comments" }, { method: "POST", path: `/cases/actor:${GLOBEX.fingerprint}/comments` }],
   "/suppressions": [{ path: "/suppressions" }, { method: "POST", path: "/suppressions" }],
   [/^\/suppressions\/[^/]+$/.source]: [{ method: "DELETE", path: "/suppressions/s-1" }],
   "/policy/versions": [{ path: "/policy/versions" }],
@@ -117,13 +130,32 @@ const SAMPLES: Record<string, Array<{ method?: string; path: string }>> = {
   [/^\/policy\/proposals\/[^/]+$/.source]: [{ path: "/policy/proposals/p-1" }],
   [/^\/policy\/proposals\/[^/]+\/(approve|reject)$/.source]: [{ method: "POST", path: "/policy/proposals/p-1/approve" }],
   [/^\/policy\/rollback\/[^/]+$/.source]: [{ method: "POST", path: "/policy/rollback/1" }],
+  // Explicit cases carry a tenant but are not filtered by it yet: refused to a bound key.
+  "/cases": [{ path: "/cases" }, { path: "/cases?open=1" }, { method: "POST", path: "/cases" }],
+  "/cases/bulk": [{ method: "POST", path: "/cases/bulk" }],
+  "/cases/breaches": [{ path: "/cases/breaches" }],
+  [/^\/cases\/c_[^/]+$/.source]: [{ path: "/cases/c_0123456789abcdef" }, { method: "PATCH", path: "/cases/c_0123456789abcdef" }],
+  [/^\/cases\/c_[^/]+\/(merge|split|links)$/.source]: [
+    { method: "POST", path: "/cases/c_0123456789abcdef/merge" },
+    { method: "POST", path: "/cases/c_0123456789abcdef/split" },
+    { method: "POST", path: "/cases/c_0123456789abcdef/links" },
+  ],
   "/honeytokens": [{ path: "/honeytokens" }, { method: "POST", path: "/honeytokens" }],
   [/^\/honeytokens\/[^/]+$/.source]: [{ path: "/honeytokens/ht_aaaaaaaaaaaa" }],
   [/^\/honeytokens\/[^/]+\/retire$/.source]: [{ method: "POST", path: "/honeytokens/ht_aaaaaaaaaaaa/retire" }],
+  // Describes routes, never data.
+  "/openapi.json": [{ path: "/openapi.json" }],
+  // Block push lists sit on the operator's edge, shared by every tenant: refused to a bound key.
+  "/blockpush": [{ path: "/blockpush" }],
+  "/blockpush/entries": [{ path: "/blockpush/entries" }],
+  "/blockpush/pending": [{ path: "/blockpush/pending" }, { method: "POST", path: "/blockpush/pending" }],
+  [/^\/blockpush\/pending\/[^/]+\/(approve|reject)$/.source]: [{ method: "POST", path: "/blockpush/pending/bp-1/approve" }],
+  [/^\/blockpush\/entries\/[^/]+$/.source]: [{ method: "DELETE", path: `/blockpush/entries/${GLOBEX.ip}` }],
+  "/blockpush/edl.txt": [{ path: "/blockpush/edl.txt" }],
 };
 
 /** Routes that serve data shared by every tenant of a process, so a bound key is refused outright. */
-const SHARED_ROUTES = /^\/(triage|suppressions|honeytokens|policy\/|incidents\/[^/]+\/(triage|comments)|cases\/)/;
+const SHARED_ROUTES = /^\/(blockpush|policy\/|cases(\?|$|\/(c_|bulk|breaches)))/;
 
 const routeKey = (path: string | RegExp): string => (typeof path === "string" ? path : path.source);
 
@@ -211,7 +243,24 @@ describe("every management route, for a key bound to another tenant", () => {
     expect(remaining.filter((entry) => entry.sensor?.tenant === "globex").map((entry) => entry.id).sort()).toEqual(["globex-1", "globex-2", "shared-globex"]);
   });
 
-  it("refuses a bound key on triage, suppressions and the policy's history, which every tenant shares", async () => {
+  it("answers every sample under /v1 exactly as its unversioned alias: same status, nothing foreign", async () => {
+    for (const route of DEFAULT_ROUTE_SCOPES) {
+      for (const sample of SAMPLES[routeKey(route.path)] ?? []) {
+        const method = sample.method ?? route.method;
+        if (method !== route.method || method === "DELETE") continue;
+        for (const key of ["acme-key-0123456789", "provider-key-0123456789"]) {
+          const plain = await fetch(`${base}${sample.path}`, { method, headers: { ...auth(key), accept: "*/*" } });
+          await plain.arrayBuffer();
+          const versioned = await fetch(`${base}/v1${sample.path}`, { method, headers: { ...auth(key), accept: "*/*" } });
+          const text = (await versioned.text()).replace(/"subject":"[^"]*"/g, "");
+          expect(versioned.status, `${method} /v1${sample.path} with ${key}`).toBe(plain.status);
+          if (key.startsWith("acme")) assertNoForeign(text, `${method} /v1${sample.path}`);
+        }
+      }
+    }
+  });
+
+  it("refuses a bound key on the policy's history, which every tenant shares", async () => {
     for (const route of DEFAULT_ROUTE_SCOPES) {
       for (const sample of SAMPLES[routeKey(route.path)] ?? []) {
         if (!SHARED_ROUTES.test(sample.path) || (sample.method ?? route.method) !== route.method) continue;
@@ -292,6 +341,137 @@ describe("every management route, for a key bound to another tenant", () => {
   });
 });
 
+/**
+ * Triage records, suppressions and planted tokens carry a tenant. Tenant B's (and untenanted
+ * ones, written before tenants) are seeded with B's markers in them, so a route that forgot the
+ * scope on a read shows them; every write a bound key could aim at them is then tried and the
+ * records are checked unchanged.
+ */
+describe("triage, suppressions and planted tokens, per tenant", () => {
+  let triage: TriageService;
+  let registry: MemoryHoneytokenRegistry;
+  let scoped: ManagementServer;
+  let url: string;
+  const ids: { globexRule: string; openRule: string; globexToken: string; openToken: string; acmeToken: string } = { globexRule: "", openRule: "", globexToken: "", openToken: "", acmeToken: "" };
+
+  beforeEach(async () => {
+    triage = new TriageService({ store: new MemoryTriageStore() });
+    registry = new MemoryHoneytokenRegistry();
+    const admin: HoneytokenAdmin = { registry };
+    const provider = "provider";
+    const globexHit = HITS.find((entry) => entry.id === "globex-1")!;
+    await triage.update(incidentSubject(globexHit), { status: "acknowledged", owner: "globex-analyst" }, provider);
+    await triage.comment(incidentSubject(globexHit), `globex note about ${GLOBEX.ip} ${GLOBEX.path}`, provider);
+    await triage.comment({ target: `case@globex:ip:${GLOBEX.ip}`, kind: "case", ip: GLOBEX.ip, tenant: "globex" }, `globex case ${GLOBEX.fingerprint}`, provider);
+    // Written before tenants: no tenant at all, so only unbound readers see it.
+    await triage.comment(incidentSubject(HITS.find((entry) => entry.id === "nobody-1")!), `nobody note ${NOBODY.ip}`, provider);
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    ids.globexRule = (await triage.suppress({ detector: GLOBEX.detector, reason: `globex noise ${GLOBEX.path}`, expiresAt, tenant: "globex" }, provider)).id;
+    ids.openRule = (await triage.suppress({ detector: NOBODY.detector, reason: `everyone ${NOBODY.path}`, expiresAt }, provider)).id;
+    ids.globexToken = (await createHoneytoken(admin, { kind: "aws", location: `globex-repo ${GLOBEX.path}`, tenant: "globex" }, provider)).honeytoken.id;
+    ids.openToken = (await createHoneytoken(admin, { kind: "aws", location: `nobody-wiki ${NOBODY.path}` }, provider)).honeytoken.id;
+    ids.acmeToken = (await createHoneytoken(admin, { kind: "aws", location: "acme-wiki", tenant: "acme" }, provider)).honeytoken.id;
+    scoped = new ManagementServer({ store, host: "127.0.0.1", port: 0, apiKeys: [], keys: KEYS, triage, honeytokens: admin });
+    await scoped.listen();
+    const address = scoped.address();
+    url = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+  });
+
+  afterEach(async () => {
+    await scoped.close();
+    await triage.close();
+  });
+
+  const send = (path: string, method = "GET", body?: unknown, key = "acme-key-0123456789"): Promise<Response> =>
+    fetch(`${url}${path}`, { method, headers: { ...auth(key), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+
+  it("answers every triage and registry sample with nothing of tenant B's or untenanted", async () => {
+    for (const route of DEFAULT_ROUTE_SCOPES) {
+      if (!/triage|suppressions|honeytokens|cases|comments/.test(routeKey(route.path))) continue;
+      for (const sample of SAMPLES[routeKey(route.path)] ?? []) {
+        const method = sample.method ?? route.method;
+        if (method !== route.method) continue;
+        // Concrete ids for the samples' placeholders, so they aim at tenant B's real records.
+        const path = sample.path.replace("s-1", ids.globexRule).replace("ht_aaaaaaaaaaaa", ids.globexToken);
+        const body = method === "GET" || method === "DELETE" ? undefined : path.endsWith("/comments") ? { text: "leak?" } : path === "/suppressions" ? { detector: GLOBEX.detector, reason: "r", expiresAt: new Date(Date.now() + 3_600_000).toISOString(), tenant: "globex" } : path === "/triage/bulk" ? { ids: ["globex-1"], status: "resolved" } : path === "/honeytokens" ? { kind: "aws", location: "x", tenant: "globex" } : { status: "resolved" };
+        const response = await send(path, method, body);
+        // A case answer names the address or fingerprint the request itself gave, on the key's
+        // own tenant's case: that is the requester's input, not anything read from tenant B.
+        let text = await response.text();
+        if (path.startsWith("/cases/")) text = text.replace(/"target":"case@acme:(ip|actor):[^"]*"/g, "").replace(/"ip":"[^"]*"/g, "");
+        expect([200, 201, 400, 403, 404], `${method} ${path}: ${text}`).toContain(response.status);
+        assertNoForeign(text, `${method} ${path} (${response.status})`);
+      }
+    }
+  });
+
+  it("does not let a bound key change another tenant's records", async () => {
+    const globexTarget = "incident:globex-1";
+    const before = JSON.stringify(await triage.store.get(globexTarget));
+    expect((await send("/incidents/globex-1/triage", "PATCH", { status: "false_positive" })).status).toBe(404);
+    expect((await send("/incidents/globex-1/comments", "POST", { text: "mine now" })).status).toBe(404);
+    expect((await send("/triage/bulk", "POST", { ids: ["globex-1"], status: "resolved" })).status).toBe(404);
+    // A mixed batch changes only the key's own incident; the other tenant's counts as missing.
+    const mixed = (await (await send("/triage/bulk", "POST", { ids: ["acme-1", "globex-1"], status: "resolved" })).json()) as { updated: number; missing: number };
+    expect(mixed).toEqual({ updated: 1, missing: 1 });
+    expect(JSON.stringify(await triage.store.get(globexTarget))).toBe(before);
+    // An untenanted record is not claimable either.
+    expect((await send("/incidents/nobody-1/triage", "PATCH", { status: "resolved" })).status).toBe(404);
+    expect((await triage.store.get("incident:nobody-1"))?.status).toBe("new");
+    // A case id names the key's own tenant's case, never tenant B's or the shared one.
+    expect((await send(`/cases/ip:${GLOBEX.ip}/comments`, "POST", { text: "acme's own thread" })).status).toBe(201);
+    expect((await triage.store.get(`case@globex:ip:${GLOBEX.ip}`))?.comments).toHaveLength(1);
+    expect((await triage.store.get(`case@acme:ip:${GLOBEX.ip}`))?.tenant).toBe("acme");
+    expect(await triage.store.get(`case:ip:${GLOBEX.ip}`)).toBeUndefined();
+    expect((await send(`/cases/ip:${GLOBEX.ip}/triage?tenant=globex`)).status).toBe(403);
+  });
+
+  it("scopes suppressions: a bound key sees and removes only its own, and cannot create an unscoped one", async () => {
+    expect((await send(`/suppressions/${ids.globexRule}`, "DELETE")).status).toBe(404);
+    expect((await send(`/suppressions/${ids.openRule}`, "DELETE")).status).toBe(404);
+    expect((await triage.suppressions()).map((rule) => rule.id).sort()).toEqual([ids.globexRule, ids.openRule].sort());
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await send("/suppressions", "POST", { detector: GLOBEX.detector, reason: "theirs", expiresAt, tenant: "globex" })).status).toBe(403);
+    // Naming no tenant scopes it to the key's one tenant: never unscoped.
+    const created = (await (await send("/suppressions", "POST", { detector: ACME.detector, reason: "ours", expiresAt })).json()) as { suppression: { id: string; tenant?: string } };
+    expect(created.suppression.tenant).toBe("acme");
+    expect((await triage.suppressions()).filter((rule) => rule.tenant === undefined).map((rule) => rule.id)).toEqual([ids.openRule]);
+    const listed = (await (await send("/suppressions")).json()) as { suppressions: Array<{ id: string }> };
+    expect(listed.suppressions.map((rule) => rule.id)).toEqual([created.suppression.id]);
+    expect((await send(`/suppressions/${created.suppression.id}`, "DELETE")).status).toBe(200);
+  });
+
+  it("scopes planted tokens: a bound key sees, plants and retires only its own tenant's", async () => {
+    const listed = (await (await send("/honeytokens")).json()) as { honeytokens: HoneytokenView[] };
+    expect(listed.honeytokens.map((token) => token.id)).toEqual([ids.acmeToken]);
+    expect((await send(`/honeytokens/${ids.globexToken}`)).status).toBe(404);
+    expect((await send(`/honeytokens/${ids.openToken}`)).status).toBe(404);
+    expect((await send(`/honeytokens/${ids.globexToken}/retire`, "POST", {})).status).toBe(404);
+    expect((await send(`/honeytokens/${ids.openToken}/retire`, "POST", {})).status).toBe(404);
+    expect(registry.get(ids.globexToken)?.status).toBe("active");
+    expect(registry.get(ids.openToken)?.status).toBe("active");
+    expect((await send("/honeytokens", "POST", { kind: "aws", location: "x", tenant: "globex" })).status).toBe(403);
+    const planted = (await (await send("/honeytokens", "POST", { kind: "aws", location: "acme-ci" })).json()) as { honeytoken: HoneytokenView };
+    expect(planted.honeytoken.tenant).toBe("acme");
+    expect((await send(`/honeytokens/${ids.acmeToken}/retire`, "POST", {})).status).toBe(200);
+  });
+
+  it("still shows a bound key its own records, and an unbound key everything", async () => {
+    await send("/incidents/acme-1/triage", "PATCH", { status: "acknowledged" });
+    const own = (await (await send("/triage")).json()) as { records: Array<{ target: string; tenant?: string }> };
+    expect(own.records.map((record) => record.target)).toEqual(["incident:acme-1"]);
+    expect(own.records[0]?.tenant).toBe("acme");
+    const all = (await (await send("/triage", "GET", undefined, "provider-key-0123456789")).json()) as { records: unknown[] };
+    expect(all.records).toHaveLength(4);
+    const tokens = (await (await send("/honeytokens", "GET", undefined, "provider-key-0123456789")).json()) as { honeytokens: unknown[] };
+    expect(tokens.honeytokens).toHaveLength(3);
+    // ?tenant= narrows an unbound key to one tenant's records.
+    const narrowed = (await (await send("/triage?tenant=globex", "GET", undefined, "provider-key-0123456789")).json()) as { records: Array<{ tenant?: string }> };
+    expect(narrowed.records.length).toBe(2);
+    expect(narrowed.records.every((record) => record.tenant === "globex")).toBe(true);
+  });
+});
+
 describe("the live feed", () => {
   function collect(url: string, key: string): Promise<{ ws: WebSocket; messages: string[] }> {
     return new Promise((resolve, reject) => {
@@ -315,6 +495,16 @@ describe("the live feed", () => {
     expect(acmeIncidents.map((message) => message.incident?.id).sort()).toEqual(["acme-1", "acme-2", "shared-acme"]);
     assertNoForeign(acme.messages.join("\n"), "/stream");
     expect(provider.messages.filter((text) => text.includes('"type":"incident"')).length).toBe(HITS.length);
+  });
+
+  it("filters /v1/stream exactly like /stream", async () => {
+    const acme = await collect(`${base.replace("http", "ws")}/v1/stream`, "acme-key-0123456789");
+    for (const entry of HITS) server.publish(entry);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    acme.ws.close();
+    assertNoForeign(acme.messages.join("\n"), "/v1/stream");
+    expect(acme.messages.filter((text) => text.includes('"type":"incident"')).length).toBe(3);
+    await expect(collect(`${base.replace("http", "ws")}/v1/stream?tenant=globex`, "acme-key-0123456789")).rejects.toThrow(/403/);
   });
 
   it("refuses an upgrade asking for a tenant the key is not bound to", async () => {
@@ -355,6 +545,8 @@ const DASHBOARD_SAMPLES: Record<string, string[]> = {
   "/api/suppressions": ["/api/suppressions"],
   "/api/suppressions/:id": [],
   "/api/policy/versions": ["/api/policy/versions", "/api/policy/proposals", "/api/policy/diff?from=1"],
+  "/api/cases": ["/api/cases", "/api/cases?open=1", "/api/cases/breaches"],
+  "/api/cases/:id": ["/api/cases/c_0123456789abcdef"],
   "/api/honeytokens": ["/api/honeytokens"],
   "/api/honeytokens/:id": [],
 };
@@ -380,28 +572,76 @@ describe("the dashboard, for a viewer bound to another tenant", () => {
     return started;
   }
 
-  it("refuses a bound viewer triage, suppressions and the honeytoken registry, and hides their controls, while an unbound one reads them", async () => {
-    const triage = new TriageService({ store: new MemoryTriageStore() });
-    const planted = { id: "ht_aaaaaaaaaaaa", kind: "aws", match: "substring", fingerprint: "abcdef012345", location: "globex-repo/.env", createdAt: new Date(0).toISOString(), status: "active", uses: 0, updatedAt: new Date(0).toISOString() } as const;
-    const withRegistry: DashboardSource = { ...storeSource({ store, subscribe: () => () => undefined }), honeytokens: async () => [planted], retireHoneytoken: async () => planted };
+  it("serves a bound viewer only their own tenants' triage, suppressions and planted tokens, and refuses writes to anyone else's", async () => {
+    const triageStore = new MemoryTriageStore();
+    const triage = new TriageService({ store: triageStore });
+    const cases = new CaseService({ store: triageStore });
+    const globexHit = HITS.find((entry) => entry.id === "globex-1")!;
+    await triage.comment(incidentSubject(globexHit), `globex note ${GLOBEX.ip}`, "provider");
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const globexRule = await triage.suppress({ detector: GLOBEX.detector, reason: `globex ${GLOBEX.path}`, expiresAt, tenant: "globex" }, "provider");
+    await triage.suppress({ detector: NOBODY.detector, reason: `shared ${NOBODY.path}`, expiresAt }, "provider");
+    const token = (id: string, location: string, tenant?: string): HoneytokenView => ({ id, kind: "aws", match: "substring", fingerprint: "abcdef012345", location, createdAt: new Date(0).toISOString(), status: "active", uses: 0, updatedAt: new Date(0).toISOString(), ...(tenant !== undefined ? { tenant } : {}) });
+    const planted = [token("ht_aaaaaaaaaaaa", "globex-repo/.env", "globex"), token("ht_bbbbbbbbbbbb", "acme-repo/.env", "acme"), token("ht_cccccccccccc", "nobody-wiki")];
+    const retired: string[] = [];
+    const withRegistry: DashboardSource = {
+      ...storeSource({ store, subscribe: () => () => undefined }),
+      honeytokens: async () => planted,
+      retireHoneytoken: async (id: string) => {
+        retired.push(id);
+        return planted.find((entry) => entry.id === id);
+      },
+    };
     const started = await startDashboard(withRegistry, {
       port: 0,
       triage,
+      cases,
       controls: { testRequest: false, previewPolicy: false, editPolicy: false, triage: true, suppress: true, retireHoneytokens: true },
       auth: { authorize: (request) => VIEWERS[String(request.headers["x-viewer"])] ?? false },
     });
     cleanups.push(() => started.close());
-    for (const path of ["api/triage", "api/suppressions", "api/incidents/globex-1/triage", "api/honeytokens"]) {
+    const origin = started.url.replace(/\/$/, "");
+    const write = (path: string, method: string, body: unknown): Promise<Response> => fetch(`${started.url}${path}`, { method, headers: { "x-viewer": "acme", "content-type": "application/json", origin }, body: JSON.stringify(body) });
+    for (const path of ["api/triage", "api/suppressions", "api/honeytokens"]) {
+      const response = await fetch(`${started.url}${path}`, { headers: { "x-viewer": "acme" } });
+      expect(response.status, path).toBe(200);
+      assertNoForeign(await response.text(), `dashboard ${path}`);
+      expect((await fetch(`${started.url}${path}`, { headers: { "x-viewer": "provider" } })).status, path).toBe(200);
+    }
+    const tokens = (await (await fetch(`${started.url}api/honeytokens`, { headers: { "x-viewer": "acme" } })).json()) as { honeytokens: HoneytokenView[] };
+    expect(tokens.honeytokens.map((entry) => entry.id)).toEqual(["ht_bbbbbbbbbbbb"]);
+    expect((await fetch(`${started.url}api/incidents/globex-1/triage`, { headers: { "x-viewer": "acme" } })).status).toBe(404);
+    // The role's controls are the viewer's, acting on their own tenants only.
+    const boot = (await (await fetch(`${started.url}api/bootstrap`, { headers: { "x-viewer": "acme" } })).json()) as { controls: Record<string, boolean>; sections: Record<string, boolean> };
+    expect(boot.controls.triage).toBe(true);
+    expect(boot.controls.suppress).toBe(true);
+    expect(boot.controls.retireHoneytokens).toBe(true);
+    expect(boot.sections.honeytokens).toBe(true);
+    // Writes aimed at tenant B's records, or untenanted ones.
+    expect((await write("api/incidents/globex-1/triage", "PATCH", { status: "resolved" })).status).toBe(404);
+    expect((await write("api/incidents/globex-1/comments", "POST", { text: "x" })).status).toBe(404);
+    expect((await write("api/triage/bulk", "POST", { ids: ["globex-1"], status: "resolved" })).status).toBe(404);
+    expect((await write(`api/suppressions/${globexRule.id}`, "DELETE", {})).status).toBe(404);
+    expect((await write("api/suppressions", "POST", { detector: GLOBEX.detector, reason: "x", expiresAt, tenant: "globex" })).status).toBe(403);
+    expect((await write("api/honeytokens/ht_aaaaaaaaaaaa/retire", "POST", {})).status).toBe(404);
+    expect((await write("api/honeytokens/ht_cccccccccccc/retire", "POST", {})).status).toBe(404);
+    expect(retired).toEqual([]);
+    expect((await triage.store.get("incident:globex-1"))?.status).toBe("new");
+    expect((await triage.suppressions()).length).toBe(2);
+    // And their own.
+    expect((await write("api/incidents/acme-1/triage", "PATCH", { status: "acknowledged" })).status).toBe(200);
+    const rule = (await (await write("api/suppressions", "POST", { detector: ACME.detector, reason: "ours", expiresAt })).json()) as { suppression: { tenant?: string } };
+    expect(rule.suppression.tenant).toBe("acme");
+    expect((await write("api/honeytokens/ht_bbbbbbbbbbbb/retire", "POST", {})).status).toBe(200);
+    expect(retired).toEqual(["ht_bbbbbbbbbbbb"]);
+    // Explicit cases are not filtered by tenant yet, so a bound viewer is refused them outright.
+    for (const path of ["api/cases", "api/cases/breaches"]) {
       expect((await fetch(`${started.url}${path}`, { headers: { "x-viewer": "acme" } })).status, path).toBe(403);
       expect((await fetch(`${started.url}${path}`, { headers: { "x-viewer": "provider" } })).status, path).toBe(200);
     }
-    const boot = (await (await fetch(`${started.url}api/bootstrap`, { headers: { "x-viewer": "acme" } })).json()) as { controls: Record<string, boolean> };
-    expect(boot.controls.triage).toBe(false);
-    expect(boot.controls.suppress).toBe(false);
-    expect(boot.controls.retireHoneytokens).toBe(false);
-    const retire = await fetch(`${started.url}api/honeytokens/ht_aaaaaaaaaaaa/retire`, { method: "POST", headers: { "x-viewer": "acme", "content-type": "application/json", origin: started.url.replace(/\/$/, "") } });
-    expect(retire.status).toBe(403);
-    expect(await retire.text()).toContain("bound to tenants");
+    expect((boot as { cases?: boolean }).cases).toBe(false);
+    expect((await write("api/cases", "POST", { title: "globex campaign" })).status).toBe(403);
+    expect((await triageStore.listCases()).length).toBe(0);
   });
 
   it("has a sample here for every dashboard route", () => {

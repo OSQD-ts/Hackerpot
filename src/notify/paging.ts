@@ -36,6 +36,16 @@ import type { NotifyEvent, NotifySink } from "./types.js";
  * What a group is keyed on is computed from the copy that leaves the process, after redaction,
  * masking and pseudonymisation, so the key can never say more about a source than the alert
  * itself does.
+ *
+ * **Several replicas.** Groups kept in memory are per process, so N replicas behind a load
+ * balancer page N times for one attack. Given {@link PagingSharedOptions}, the groups live in
+ * Redis instead: a group is opened by the one replica whose `SET … NX` on its key succeeds,
+ * follow-ups are counted with `INCR` per fixed `updateWindowMs` window, the hourly cap is one
+ * `INCR` counter per clock hour that every replica spends from, and only the replica holding the
+ * cluster lease resolves quiet groups, forgets old ones and sends the hourly summary (each claimed
+ * with `ZREM` or `SET NX`, so a lease that changes hands mid-sweep still sends each once). Every
+ * Redis failure falls back to the in-memory path for that incident and is counted: an alert sent
+ * twice is the failure, never an alert not sent.
  */
 
 /**
@@ -82,6 +92,43 @@ export interface PagingSinkOptions extends OutgoingOptions {
   maxQueued?: number;
   /** Where losses, recoveries and refusals are reported. Never throws into the caller. */
   onError?: (error: Error) => void;
+  /** Keep groups in Redis, shared by every replica. Omitted: groups live in this process. */
+  shared?: PagingSharedOptions;
+}
+
+/**
+ * The Redis commands shared paging groups use. An ioredis client satisfies it; so does a test double.
+ * @experimental
+ */
+export interface PagingRedisClient {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, px: "PX", ms: number): Promise<unknown>;
+  set(key: string, value: string, px: "PX", ms: number, nx: "NX"): Promise<"OK" | null>;
+  del(...keys: string[]): Promise<number>;
+  incr(key: string): Promise<number>;
+  pexpire(key: string, ms: number): Promise<number>;
+  getset(key: string, value: string): Promise<string | null>;
+  zadd(key: string, score: number, member: string): Promise<unknown>;
+  zscore(key: string, member: string): Promise<string | null>;
+  zrem(key: string, member: string): Promise<number>;
+  zrangebyscore(key: string, min: number | string, max: number | string, limit: "LIMIT", offset: number, count: number): Promise<string[]>;
+  zremrangebyscore(key: string, min: number | string, max: number | string): Promise<number>;
+  zcard(key: string): Promise<number>;
+  zpopmin(key: string, count: number): Promise<string[]>;
+}
+
+/**
+ * Where shared groups live, and who sweeps them.
+ * @experimental
+ */
+export interface PagingSharedOptions {
+  client: PagingRedisClient;
+  /** Key namespace. Default `"hackerpot:"`; a sink's keys sit under `<prefix>paging:<sink id>:`. */
+  keyPrefix?: string;
+  /** Whether this replica runs the sweep: resolves, eviction, the hourly summary. Usually a cluster coordinator's `isLeader`. */
+  isLeader: () => boolean;
+  /** Incidents folded in Redis at once, at most; past it new ones are folded without a request and counted. Default 1000. */
+  maxInFlight?: number;
 }
 
 /**
@@ -97,6 +144,8 @@ export interface PagingSinkStats extends SinkStats {
   opened: number;
   /** Groups resolved after `resolveAfterMs` of silence. */
   resolved: number;
+  /** Shared mode: Redis calls that failed, each incident or sweep step falling back to this process alone. */
+  sharedFallbacks: number;
 }
 
 /**
@@ -189,6 +238,19 @@ export const MAX_TITLE_CHARS = 120;
 export const MAX_VALUE_CHARS = 256;
 /** Most detection summaries in one alert. */
 const MAX_SUMMARIES = 5;
+/** Most groups one shared sweep resolves or evicts; the rest wait for the next tick. */
+const SHARED_SWEEP_BATCH = 100;
+
+/** A shared group's last content, read back from Redis; undefined when absent or damaged. */
+function parseContent(text: string | null): PagingContent | undefined {
+  if (text === null) return undefined;
+  try {
+    const value = JSON.parse(text) as PagingContent;
+    return typeof value === "object" && value !== null && typeof value.title === "string" && Array.isArray(value.detectors) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface GroupState extends PagingGroupRef {
   count: number;
@@ -234,7 +296,12 @@ export class PagingSink implements NotifySink {
   private windowTimer: NodeJS.Timeout | undefined;
   private sweeper: NodeJS.Timeout | undefined;
   private closed = false;
-  private readonly counts = { suppressed: 0, folded: 0, opened: 0, resolved: 0 };
+  private readonly counts = { suppressed: 0, folded: 0, opened: 0, resolved: 0, sharedFallbacks: 0 };
+  private readonly shared: Required<PagingSharedOptions> | undefined;
+  /** Shared mode: `<prefix>paging:<sink id>:`. */
+  private readonly sharedPrefix: string;
+  private inFlight = 0;
+  private sweeping = false;
 
   constructor(adapter: PagingAdapter, options: PagingSinkOptions = {}) {
     this.adapter = adapter;
@@ -247,6 +314,8 @@ export class PagingSink implements NotifySink {
     this.resolveAfterMs = Math.max(0, options.resolveAfterMs ?? 0);
     this.groupTtlMs = Math.max(this.resolveAfterMs, options.groupTtlMs ?? 24 * HOUR_MS, 1000);
     this.maxGroups = Math.max(1, options.maxGroups ?? 1000);
+    this.shared = options.shared ? { keyPrefix: "hackerpot:", maxInFlight: 1000, ...options.shared } : undefined;
+    this.sharedPrefix = `${this.shared?.keyPrefix ?? "hackerpot:"}paging:${adapter.id}:`;
     this.queue = new BatchQueue<PagingJob>({
       name: adapter.id,
       batchSize: 1,
@@ -257,6 +326,8 @@ export class PagingSink implements NotifySink {
       ...(options.onError !== undefined ? { onError: options.onError } : {}),
       send: (batch) => Promise.all(batch.map((job) => job.run())).then(() => undefined),
     });
+    // Shared: the leader sweeps every replica's groups, including when no incident reaches it.
+    if (this.shared !== undefined) this.armSweeper();
   }
 
   notify(event: NotifyEvent): void {
@@ -274,8 +345,37 @@ export class PagingSink implements NotifySink {
       const outgoing = outgoingCopy(hit, this.opts);
       if (outgoing === undefined) return;
       const now = Date.now();
-      this.rollWindow(now);
       const key = groupKey(outgoing, this.groupBy);
+      if (this.shared !== undefined) {
+        this.armSweeper();
+        if (this.inFlight >= this.shared.maxInFlight) {
+          // A storm wider than the bound: folded without a request, as an over-cap update is.
+          this.counts.folded += 1;
+          return;
+        }
+        this.inFlight += 1;
+        void this.sharedFold(key, outgoing, now)
+          .catch((error: unknown) => {
+            this.counts.sharedFallbacks += 1;
+            this.opts.onError?.(new Error(`${this.id}: shared paging groups unreachable, paging from this replica alone: ${(error as Error).message ?? String(error)}`));
+            this.localFold(key, outgoing, now);
+          })
+          .finally(() => {
+            this.inFlight -= 1;
+          });
+        return;
+      }
+      this.localFold(key, outgoing, now);
+    } catch (error) {
+      this.opts.onError?.(error as Error);
+    }
+  }
+
+  /** The in-memory path: groups in this process. */
+  private localFold(key: string, outgoing: HoneypotHit, now: number): void {
+    if (this.closed) return;
+    try {
+      this.rollWindow(now);
       const existing = this.groups.get(key);
       if (existing === undefined) {
         if (!this.spend(now)) return;
@@ -311,11 +411,146 @@ export class PagingSink implements NotifySink {
     }
   }
 
+  /**
+   * Opens one alert that is not about an incident: a case's response-time target passing (see
+   * `CaseService`). Queued like every other request, so it is retried, bounded by `maxQueued`
+   * and never awaited by the caller; it takes no budget from `maxPerHour` and opens no group,
+   * because the caller sends at most one per breach and bounds its own rate. False when the sink
+   * is closed. `key` must already fit every service's identifier rules (`hackerpot-` and hex).
+   * @experimental
+   */
+  escalate(key: string, content: PagingContent): boolean {
+    if (this.closed) return false;
+    this.counts.opened += 1;
+    this.queue.push({ run: () => this.adapter.open({ key }, content).then(() => undefined) });
+    return true;
+  }
+
+  // ---- shared groups ------------------------------------------------------------------
+
+  /**
+   * One incident folded into its group in Redis. Each step is a single command, so a replica that
+   * dies between two leaves at worst a counter one off, never a group opened twice. A rejection
+   * falls back to {@link localFold} for this incident (see `send`).
+   */
+  private async sharedFold(key: string, outgoing: HoneypotHit, now: number): Promise<void> {
+    const shared = this.shared!;
+    const c = shared.client;
+    const p = this.sharedPrefix;
+    const ttl = this.groupTtlMs;
+    const highScore = this.opts.highScore ?? 40;
+    const opened = await c.set(`${p}g:${key}`, String(now), "PX", ttl, "NX");
+    if (opened === "OK") {
+      if (!(await this.sharedSpend(now))) {
+        // Not opened after all, so the next incident of this group may try again, as in memory.
+        await c.del(`${p}g:${key}`);
+        return;
+      }
+      const count = await c.incr(`${p}c:${key}`);
+      const content = pagingContent(outgoing, { highScore, dashboardUrl: this.opts.dashboardUrl, count, folded: 0 });
+      await Promise.all([c.pexpire(`${p}c:${key}`, ttl), c.set(`${p}l:${key}`, JSON.stringify(content), "PX", ttl), c.zadd(`${p}active`, now, key)]);
+      if (this.closed) return;
+      this.counts.opened += 1;
+      const group: PagingGroupRef = { key };
+      this.queue.push({ run: () => this.openJob(group, content) });
+      return;
+    }
+    const [count] = await Promise.all([c.incr(`${p}c:${key}`), c.pexpire(`${p}g:${key}`, ttl), c.zadd(`${p}active`, now, key)]);
+    await c.pexpire(`${p}c:${key}`, ttl);
+    const content = pagingContent(outgoing, { highScore, dashboardUrl: this.opts.dashboardUrl, count, folded: 0 });
+    await c.set(`${p}l:${key}`, JSON.stringify(content), "PX", ttl);
+    // Fixed windows rather than the in-memory path's window-from-first-update: a window every
+    // replica agrees on without a shared start time.
+    let updates = Number.POSITIVE_INFINITY;
+    if (this.maxUpdates > 0) {
+      const window = `${p}u:${key}:${Math.floor(now / this.updateWindowMs)}`;
+      updates = await c.incr(window);
+      if (updates === 1) await c.pexpire(window, this.updateWindowMs * 2);
+    }
+    if (updates > this.maxUpdates || !(await this.sharedSpend(now))) {
+      await c.incr(`${p}f:${key}`);
+      await c.pexpire(`${p}f:${key}`, ttl);
+      this.counts.folded += 1;
+      return;
+    }
+    content.folded = Number(await c.getset(`${p}f:${key}`, "0")) || 0;
+    if (this.closed) return;
+    const group: PagingGroupRef = { key };
+    this.queue.push({ run: () => this.updateJob(group, content) });
+  }
+
+  /** Takes one request from this clock hour's shared budget, or counts a suppression. */
+  private async sharedSpend(now: number): Promise<boolean> {
+    if (this.maxPerHour === 0) return true;
+    const c = this.shared!.client;
+    const hour = Math.floor(now / HOUR_MS);
+    const spent = `${this.sharedPrefix}h:${hour}`;
+    const sent = await c.incr(spent);
+    if (sent === 1) await c.pexpire(spent, 2 * HOUR_MS);
+    if (sent <= this.maxPerHour) return true;
+    const suppressed = `${this.sharedPrefix}s:${hour}`;
+    if ((await c.incr(suppressed)) === 1) await c.pexpire(suppressed, 3 * HOUR_MS);
+    this.counts.suppressed += 1;
+    return false;
+  }
+
+  /**
+   * The leader's sweep over the shared groups: last hour's summary, resolves, then the forgetting.
+   * Each piece of work is claimed first (`SET NX` for the summary, `ZREM` for a group), so two
+   * replicas that both believe they lead for a moment still send each once.
+   */
+  private async sharedSweep(now: number): Promise<void> {
+    const shared = this.shared!;
+    if (!shared.isLeader() || this.closed) return;
+    const c = shared.client;
+    const p = this.sharedPrefix;
+    const hour = Math.floor(now / HOUR_MS);
+    if (this.maxPerHour > 0) {
+      const last = Number(await c.get(`${p}s:${hour - 1}`)) || 0;
+      if (last > 0 && (await c.set(`${p}sum:${hour - 1}`, "1", "PX", 3 * HOUR_MS, "NX")) === "OK") {
+        // The summary is the new hour's first request, as in memory.
+        const spent = `${p}h:${hour}`;
+        if ((await c.incr(spent)) === 1) await c.pexpire(spent, 2 * HOUR_MS);
+        const key = `hackerpot-suppressed-${hour}`;
+        if (!this.closed) this.queue.push({ run: () => this.adapter.suppressed(last, HOUR_MS, key) });
+      }
+    }
+    if (this.resolveAfterMs > 0) {
+      const cutoff = now - this.resolveAfterMs;
+      const due = await c.zrangebyscore(`${p}active`, "-inf", cutoff, "LIMIT", 0, SHARED_SWEEP_BATCH);
+      for (const key of due) {
+        if (!shared.isLeader() || this.closed) return;
+        // Seen again since the range was read: not quiet after all.
+        const seen = Number(await c.zscore(`${p}active`, key));
+        if (!Number.isFinite(seen) || seen > cutoff) continue;
+        if ((await c.zrem(`${p}active`, key)) !== 1) continue;
+        const [count, last, remoteId] = await Promise.all([c.get(`${p}c:${key}`), c.get(`${p}l:${key}`), c.get(`${p}r:${key}`)]);
+        await c.del(`${p}g:${key}`, `${p}c:${key}`, `${p}l:${key}`, `${p}r:${key}`, `${p}f:${key}`);
+        const content = parseContent(last);
+        if (content === undefined) continue;
+        this.counts.resolved += 1;
+        const group: PagingGroupRef = { key, remoteId: remoteId ?? undefined };
+        const resolution: PagingResolution = { count: Number(count) || content.count, quietMs: now - seen, last: content };
+        this.queue.push({ run: () => this.adapter.resolve(group, resolution) });
+      }
+    }
+    // Forgotten, never resolved, exactly as in memory: their keys expire on their own.
+    await c.zremrangebyscore(`${p}active`, "-inf", now - this.groupTtlMs);
+    const size = await c.zcard(`${p}active`);
+    if (size > this.maxGroups) {
+      const evicted = await c.zpopmin(`${p}active`, Math.min(size - this.maxGroups, SHARED_SWEEP_BATCH));
+      for (let at = 0; at < evicted.length; at += 2) {
+        const key = evicted[at]!;
+        await c.del(`${p}g:${key}`, `${p}c:${key}`, `${p}l:${key}`, `${p}r:${key}`, `${p}f:${key}`);
+      }
+    }
+  }
+
   stats(): PagingSinkStats {
     return { ...this.queue.snapshot(), ...this.counts };
   }
 
-  /** Groups open now. */
+  /** Groups open now, in this process. Shared groups live in Redis and are not counted here. */
   get openGroups(): number {
     return this.groups.size;
   }
@@ -330,12 +565,26 @@ export class PagingSink implements NotifySink {
     return this.queue.close();
   }
 
-  private async openJob(group: GroupState, content: PagingContent): Promise<void> {
+  private async openJob(group: PagingGroupRef, content: PagingContent): Promise<void> {
     const remote = await this.adapter.open(group, content);
-    if (remote !== undefined) group.remoteId = remote;
+    if (remote === undefined) return;
+    group.remoteId = remote;
+    // Shared: the replica that sends the next update may not be this one.
+    if (this.shared !== undefined) {
+      await this.shared.client.set(`${this.sharedPrefix}r:${group.key}`, remote, "PX", this.groupTtlMs).catch(() => {
+        this.counts.sharedFallbacks += 1;
+      });
+    }
   }
 
-  private async updateJob(group: GroupState, content: PagingContent): Promise<void> {
+  private async updateJob(group: PagingGroupRef, content: PagingContent): Promise<void> {
+    if (group.remoteId === undefined && this.needsRemoteId() && this.shared !== undefined) {
+      const remote = await this.shared.client.get(`${this.sharedPrefix}r:${group.key}`).catch(() => {
+        this.counts.sharedFallbacks += 1;
+        return null;
+      });
+      if (remote !== null) group.remoteId = remote;
+    }
     // An open that failed for good left no remote id; finding or opening it again is the update.
     if (group.remoteId === undefined && this.needsRemoteId()) {
       await this.openJob(group, content);
@@ -393,7 +642,7 @@ export class PagingSink implements NotifySink {
     this.groups.set(group.key, group);
   }
 
-  /** One interval for every group: a timer per group is a timer per attacker. */
+  /** One interval for every group: a timer per group is a timer per attacker. In shared mode it stays armed: other replicas' groups are swept too. */
   private armSweeper(): void {
     if (this.sweeper !== undefined || this.closed) return;
     const horizon = this.resolveAfterMs > 0 ? this.resolveAfterMs : this.groupTtlMs;
@@ -404,6 +653,17 @@ export class PagingSink implements NotifySink {
 
   private sweep(): void {
     const now = Date.now();
+    if (this.shared !== undefined && !this.sweeping) {
+      this.sweeping = true;
+      void this.sharedSweep(now)
+        .catch((error: unknown) => {
+          this.counts.sharedFallbacks += 1;
+          this.opts.onError?.(new Error(`${this.id}: shared paging sweep failed, retried on the next tick: ${(error as Error).message ?? String(error)}`));
+        })
+        .finally(() => {
+          this.sweeping = false;
+        });
+    }
     this.rollWindow(now);
     for (const group of [...this.groups.values()]) {
       const quiet = now - group.lastSeen;
@@ -416,7 +676,7 @@ export class PagingSink implements NotifySink {
         this.groups.delete(group.key);
       }
     }
-    if (this.groups.size === 0 && this.sweeper !== undefined) {
+    if (this.groups.size === 0 && this.sweeper !== undefined && this.shared === undefined) {
       clearInterval(this.sweeper);
       this.sweeper = undefined;
     }
@@ -608,8 +868,28 @@ export interface PagingRequestOptions {
   ca?: string | Buffer | undefined;
 }
 
+/** @experimental */
+export interface PagingResponse {
+  status: number;
+  text: string;
+  /** The `Retry-After` header as a delay, ms, when the service sent one. */
+  retryAfterMs?: number;
+}
+
 /** Longest response read back: a hostile or broken server cannot fill memory. */
 const MAX_RESPONSE_BYTES = 256 * 1024;
+
+/**
+ * `Retry-After` as a delay: delta-seconds or an HTTP date, per RFC 9110.
+ * @experimental
+ */
+export function retryAfterMs(header: string | string[] | undefined, now = Date.now()): number | undefined {
+  const value = (Array.isArray(header) ? header[0] : header)?.trim();
+  if (value === undefined || value === "") return undefined;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
 
 /**
  * One HTTP exchange with a deadline, on `node:http`/`node:https` for the same reason as
@@ -617,7 +897,7 @@ const MAX_RESPONSE_BYTES = 256 * 1024;
  * with any status; the caller decides which ones are failures.
  * @experimental
  */
-export function pagingRequest(url: string, options: PagingRequestOptions): Promise<{ status: number; text: string }> {
+export function pagingRequest(url: string, options: PagingRequestOptions): Promise<PagingResponse> {
   return new Promise((resolve, reject) => {
     let target: URL;
     try {
@@ -647,7 +927,10 @@ export function pagingRequest(url: string, options: PagingRequestOptions): Promi
         });
         response.on("end", () => {
           clearTimeout(timer);
-          resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8").slice(0, MAX_RESPONSE_BYTES) });
+          const result: PagingResponse = { status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8").slice(0, MAX_RESPONSE_BYTES) };
+          const delay = retryAfterMs(response.headers["retry-after"]);
+          if (delay !== undefined) result.retryAfterMs = delay;
+          resolve(result);
         });
         response.on("error", (error) => {
           clearTimeout(timer);
@@ -666,10 +949,24 @@ export function pagingRequest(url: string, options: PagingRequestOptions): Promi
 }
 
 /**
+ * Statuses a repeat cannot fix: the request itself is wrong (PagerDuty's 400 is documented as
+ * "do not retry"), or the record or the permission is not there. 401 is not among them, because
+ * an expired ServiceNow OAuth token is fetched again on the next attempt; 408, 409, 425 and 429
+ * are a moment's trouble, not a wrong request.
+ */
+function permanentStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 409 && status !== 425 && status !== 429;
+}
+
+/**
  * Throws a failure naming the service and the status, never the response body (it may echo credentials).
+ *
+ * The error carries `retryable: false` for a status a repeat cannot fix, so the queue drops the
+ * job at once rather than sending the same refused request again, and `retryAfterMs` when the
+ * service said how long to wait, so a rate-limited job is not retried inside the limit.
  * @experimental
  */
-export function expectOk(service: string, what: string, response: { status: number }): void {
+export function expectOk(service: string, what: string, response: { status: number; retryAfterMs?: number | undefined }): void {
   if (response.status >= 200 && response.status < 300) return;
   const hint =
     response.status === 401 || response.status === 403
@@ -679,7 +976,11 @@ export function expectOk(service: string, what: string, response: { status: numb
         : response.status === 404
           ? "; check the URL, project or record"
           : "";
-  throw new Error(`${service}: ${what} answered ${response.status}${hint}`);
+  const error = new Error(`${service}: ${what} answered ${response.status}${hint}`) as Error & { status: number; retryable: boolean; retryAfterMs?: number };
+  error.status = response.status;
+  error.retryable = !permanentStatus(response.status);
+  if (response.retryAfterMs !== undefined) error.retryAfterMs = response.retryAfterMs;
+  throw error;
 }
 
 /**

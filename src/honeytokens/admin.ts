@@ -6,7 +6,7 @@
 import type { OperatorLog } from "../oplog.js";
 import { HoneytokenGenerateError, generateHoneytoken, type GenerateHoneytokenOptions, type GeneratedHoneytoken } from "./generate.js";
 import type { HoneytokenRegistry } from "./registry.js";
-import { HONEYTOKEN_KINDS, type HoneytokenKind, type HoneytokenView } from "./types.js";
+import { HONEYTOKEN_KINDS, honeytokenInScope, type HoneytokenKind, type HoneytokenView } from "./types.js";
 
 /**
  * The registry plus what `[honeytokens]` supplies to every new token.
@@ -46,7 +46,7 @@ function optionalString(body: Record<string, unknown>, key: string): string | un
 export function parseCreateRequest(raw: unknown): Omit<GenerateHoneytokenOptions, "publicUrl" | "urlPrefix" | "dnsZone" | "databaseHost"> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new HoneytokenGenerateError("the request body must be a JSON object");
   const body = raw as Record<string, unknown>;
-  const allowed = new Set(["kind", "location", "owner", "system", "tags", "expires", "format", "title", "engine", "database", "prefix"]);
+  const allowed = new Set(["kind", "location", "owner", "system", "tenant", "tags", "expires", "format", "title", "engine", "database", "prefix"]);
   const unknown = Object.keys(body).filter((key) => !allowed.has(key));
   if (unknown.length > 0) throw new HoneytokenGenerateError(`unknown field "${unknown[0]!.slice(0, 40)}"`);
   const kind = body["kind"];
@@ -56,6 +56,8 @@ export function parseCreateRequest(raw: unknown): Omit<GenerateHoneytokenOptions
   if (owner !== undefined) options.owner = owner;
   const system = optionalString(body, "system");
   if (system !== undefined) options.system = system;
+  const tenant = optionalString(body, "tenant");
+  if (tenant !== undefined) options.tenant = tenant;
   const tags = body["tags"];
   if (tags !== undefined) {
     if (!Array.isArray(tags) || tags.length > 32 || !tags.every((tag) => typeof tag === "string")) throw new HoneytokenGenerateError("tags must be at most 32 strings");
@@ -83,25 +85,49 @@ export function parseCreateRequest(raw: unknown): Omit<GenerateHoneytokenOptions
 }
 
 /**
- * Makes and registers a token, and records who did. Throws on a request that cannot make one.
+ * Thrown when a caller bound to tenants asks for a token outside them, so a route answers 403.
  * @experimental
  */
-export async function createHoneytoken(admin: HoneytokenAdmin, options: Omit<GenerateHoneytokenOptions, "publicUrl" | "urlPrefix" | "dnsZone" | "databaseHost">, by: string): Promise<CreatedHoneytoken> {
+export class HoneytokenScopeError extends Error {
+  override name = "HoneytokenScopeError";
+}
+
+/**
+ * Makes and registers a token, and records who did. Throws on a request that cannot make one.
+ *
+ * `tenants` is the caller's scope when it is bound to tenants: the token must then be planted
+ * for one of them. One naming no tenant is planted for the scope's only tenant, or refused when
+ * the scope has several; one naming a tenant outside the scope is refused.
+ * @experimental
+ */
+export async function createHoneytoken(admin: HoneytokenAdmin, options: Omit<GenerateHoneytokenOptions, "publicUrl" | "urlPrefix" | "dnsZone" | "databaseHost">, by: string, tenants?: ReadonlySet<string>): Promise<CreatedHoneytoken> {
+  if (tenants !== undefined) {
+    if (options.tenant === undefined) {
+      if (tenants.size !== 1) throw new HoneytokenGenerateError("a token planted by a caller bound to several tenants must name one: give tenant");
+      options = { ...options, tenant: [...tenants][0]! };
+    } else if (!tenants.has(options.tenant)) {
+      throw new HoneytokenScopeError("this request may not plant tokens for a tenant outside its own");
+    }
+  }
   const generated = generateHoneytoken({ ...options, ...(admin.defaults ?? {}) });
   const view = await admin.registry.add(generated.record);
   // The fingerprint, never the material: the operator log is retained and forwarded.
-  admin.operatorLog?.record({ actor: by, action: "honeytokens.create", target: view.id, detail: { kind: view.kind, location: view.location, fingerprint: view.fingerprint, ...(view.owner !== undefined ? { owner: view.owner } : {}) } });
+  admin.operatorLog?.record({ actor: by, action: "honeytokens.create", target: view.id, detail: { kind: view.kind, location: view.location, fingerprint: view.fingerprint, ...(view.owner !== undefined ? { owner: view.owner } : {}), ...(view.tenant !== undefined ? { tenant: view.tenant } : {}) } });
   const created: CreatedHoneytoken = { honeytoken: view, material: generated.material, snippet: generated.snippet };
   if (generated.file) created.file = { name: generated.file.name, contentType: generated.file.contentType, base64: generated.file.bytes.toString("base64") };
   return created;
 }
 
 /**
- * Retires a token and records who did. Undefined when there is no such token.
+ * Retires a token and records who did. Undefined when there is no such token, or when `tenants`
+ * (a bound caller's scope) does not include the token's tenant: another tenant's token is
+ * answered exactly like a missing one.
  * @experimental
  */
-export async function retireHoneytoken(admin: HoneytokenAdmin, id: string, by: string): Promise<HoneytokenView | undefined> {
-  const before = admin.registry.get(id)?.status;
+export async function retireHoneytoken(admin: HoneytokenAdmin, id: string, by: string, tenants?: ReadonlySet<string>): Promise<HoneytokenView | undefined> {
+  const held = admin.registry.get(id);
+  if (held === undefined || !honeytokenInScope(held, tenants)) return undefined;
+  const before = held.status;
   const view = await admin.registry.retire(id);
   if (view && before !== "retired") admin.operatorLog?.record({ actor: by, action: "honeytokens.retire", target: id, detail: { kind: view.kind, location: view.location, fingerprint: view.fingerprint, uses: view.uses } });
   return view;

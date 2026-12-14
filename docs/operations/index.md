@@ -26,7 +26,8 @@ exploit.
 | --- | --- |
 | [The dashboard](dashboard.md) | a person watching: feed, statistics, sessions, actors, indicators |
 | [Embedding it](embedding.md) | the dashboard inside an admin page you already have |
-| [Single sign-on](single-sign-on.md) | the dashboard behind OpenID Connect or a forward-auth proxy, with roles |
+| [Single sign-on](single-sign-on.md) | the dashboard behind OpenID Connect, SAML 2.0 or a forward-auth proxy, with roles |
+| [SCIM provisioning](scim.md) | the identity provider keeps who may sign in to the dashboard; deactivating somebody ends their sessions |
 | [Management API](management-api.md) | programs reading incidents: REST and a live WebSocket |
 | [Webhooks](webhooks.md) | pushing incidents to an endpoint, signed, deduplicated, throttled |
 | [Alert sinks](alert-sinks.md) | Slack, Discord, and syslog or CEF for a SIEM |
@@ -38,6 +39,8 @@ exploit.
 | [Stores](stores.md) | where incidents and scores live, and how long |
 | [Privacy and data governance](privacy.md) | pseudonymised addresses, retention by age, access and erasure requests, encryption at rest |
 | [Secrets and key rotation](secrets.md) | secrets from files, the environment, Vault and the cloud secret managers; rotating each without downtime |
+| [Backup and restore](backup.md) | a verified, sealed bundle of what the installation keeps, and the restore drill |
+| [Data residency](residency.md) | refusing endpoints outside the region data must stay in, and what that check cannot prove |
 | [Threat intel](threat-intel.md) | consuming other honeypots' indicator feeds |
 | [Reputation lookups](reputation.md) | what AbuseIPDB and GreyNoise say about a source, as context on its incidents |
 | [Intel export](intel-export.md) | publishing this sensor's observations as STIX, TAXII and MISP |
@@ -46,8 +49,11 @@ exploit.
 | [Runtime changes](runtime-changes.md) | changing configuration without a restart |
 | [The operator log](operator-log.md) | who changed what: reloads, policy edits, refused keys, hash-chained |
 | [Incident triage](triage.md) | status, owner and comments on incidents, and expiring suppressions for known traffic |
+| [High availability](high-availability.md) | several replicas of one service behind a load balancer: a leader lease for the once-only jobs, paging groups shared in Redis |
+| [Case management](cases.md) | explicit cases with merge and split, response-time targets that escalate, and assignment rules |
 | [Running many sensors](fleet.md) | sensor identity on every incident, `/sensor`, and one dashboard over the fleet |
 | [Multiple customers on one installation](multi-tenancy.md) | tenants stamped by sensors, keys and dashboard viewers bound to tenants, per-tenant settings |
+| [Supply chain](supply-chain.md) | SLSA Level 3 provenance, cosign signatures, SBOMs, reproducible builds, and how to verify each |
 | [FIPS mode](fips.md) | FIPS 140-3 approved cryptography only, refusing to start without a validated provider |
 | [Compliance evidence](compliance.md) | `hackerpot report compliance`: an evidence pack for SOC 2 and ISO 27001 auditors |
 
@@ -108,7 +114,8 @@ for key=value lines, with control characters escaped; `"ecs"` for one
 | `secret-refresh-failed` | a secret reference could not be read on a reload or refresh; names the key, and the value in use was kept |
 | `secrets-rotated` | `[secrets] refresh_seconds` found rotated values; names the keys, what was applied and what needs a restart |
 | `honeytoken` | a [registered token](../detection/honeytoken-registry.md) was used: id, kind, fingerprint, where it was planted, the address and the incident; never the material |
-| `engine-error`, `store-error`, `enforce-error`, `management-error`, `oplog-error`, `syslog-error`, `splunk-error`, `kafka-error`, `otel-error`, `protocol-error`, `dashboard-error`, `intel-error`, `crawler-ranges-error` | a failure the service absorbed |
+| `oplog-anchor` | the [operator log](operator-log.md#anchoring-with-a-time-stamping-authority) head was time-stamped: `seq`, `head`, `genTime` |
+| `oplog-anchor-error`, `engine-error`, `store-error`, `enforce-error`, `management-error`, `oplog-error`, `syslog-error`, `splunk-error`, `kafka-error`, `otel-error`, `protocol-error`, `dashboard-error`, `intel-error`, `crawler-ranges-error` | a failure the service absorbed |
 | `shutdown` | a signal |
 | `sinks` | at shutdown, the delivery counts of every configured [alert sink](alert-sinks.md#the-bounds-every-siem-sink-holds) |
 

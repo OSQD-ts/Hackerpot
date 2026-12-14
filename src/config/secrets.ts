@@ -21,6 +21,9 @@ import { MIN_SERVICE_TOKEN_LENGTH } from "../service-tokens.js";
 import { parseFileKey } from "../stores/cipher.js";
 import { SecretProviders, type ProviderContext } from "../secrets/providers.js";
 import { parseSecretReference, referencesOf, rememberReferences, unescapeLiteral } from "../secrets/refs.js";
+import { KeyService } from "../secrets/kms.js";
+import { applyDataKeys } from "../stores/data-keys.js";
+import { enforceResidency } from "../residency.js";
 import type { SecretsConfig } from "../secrets/types.js";
 import { loadConfig, type LoadConfigOptions } from "./load.js";
 import { ConfigError } from "./reader.js";
@@ -140,8 +143,9 @@ function validateResolved(config: HackerpotConfig, sites: readonly SecretSite[])
  */
 export async function resolveConfigSecrets(config: HackerpotConfig, options: ResolveSecretsOptions = {}): Promise<SecretResolution> {
   const sites = findSecretSites(config, config.source);
-  if (sites.length === 0) return { config, resolved: [], kept: [], warnings: [] };
-  const resolver = options.resolver ?? new SecretResolver(config.secrets, { ...(options.env ? { env: options.env } : {}), ...(options.now ? { now: options.now } : {}) });
+  const makeResolver = (): SecretResolver => options.resolver ?? new SecretResolver(config.secrets, { ...(options.env ? { env: options.env } : {}), ...(options.now ? { now: options.now } : {}) });
+  if (sites.length === 0) return finishResolution({ config, resolved: [], kept: [], warnings: [] }, makeResolver);
+  const resolver = makeResolver();
   const unique = [...new Set(sites.filter((site) => site.reference).map((site) => site.raw))];
   const { result: outcomes, warnings } = await resolver.collect(() =>
     mapLimited(unique, CONCURRENCY, async (raw) => {
@@ -184,7 +188,28 @@ export async function resolveConfigSecrets(config: HackerpotConfig, options: Res
   const out = withValues(config, values);
   validateResolved(out, sites);
   rememberReferences(out, new Map(sites.map((site) => [site.key, site.reference ? site.raw : "literal:…"])));
-  return { config: out, resolved, kept, warnings };
+  return finishResolution({ config: out, resolved, kept, warnings }, () => resolver);
+}
+
+/**
+ * The steps that need the values in: the file store's data keys from a key service (only with
+ * `[store.file] kms`, see stores/data-keys.ts), and the residency check over endpoints that
+ * were references until now. The references a config was resolved from carry over to the copy.
+ */
+async function finishResolution(resolution: SecretResolution, resolver: () => SecretResolver): Promise<SecretResolution> {
+  let config = resolution.config;
+  const warnings = [...resolution.warnings];
+  if (config.store.file.kms !== "") {
+    const keys = await applyDataKeys(config, new KeyService(resolver().providers));
+    const references = referencesOf(config);
+    if (references !== undefined) rememberReferences(keys.config, references);
+    config = keys.config;
+    warnings.push(...keys.warnings);
+    // Worth saying once: from now on the data does not open without this file.
+    if (keys.created !== undefined) warnings.push(`[store.file] kms: made data key ${keys.created} and kept it wrapped in ${keys.path}; back that file up with the data, nothing opens without it`);
+  }
+  warnings.push(...enforceResidency(config).filter((warning) => !warning.includes("is a secret reference")));
+  return { ...resolution, config, warnings };
 }
 
 /**

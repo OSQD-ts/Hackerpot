@@ -4,7 +4,7 @@
 
 Every key `hackerpot.toml` may contain, with the type the schema reads it as and its built-in default, found by watching the schema read a config. `[]` marks an array of tables. `(unset)` means the key has no default of its own: it is required where its section is used, or the library's default applies. Environment overrides are in docs/reference/environment.md.
 
-871 keys.
+1052 keys.
 
 ## Stable
 
@@ -40,7 +40,7 @@ Every key `hackerpot.toml` may contain, with the type the schema reads it as and
 | `dashboard` | table |  |
 | `dashboard.allowed_clients` | IP/CIDR[] | `[]` |
 | `dashboard.allowed_hosts` | string[] | `[]` |
-| `dashboard.auth` | "default" \| "basic" \| "token" \| "none" \| "oidc" \| "forward_auth" | `"default"` |
+| `dashboard.auth` | "default" \| "basic" \| "token" \| "none" \| "oidc" \| "forward_auth" \| "saml" | `"default"` |
 | `dashboard.base_path` | string | `"/"` |
 | `dashboard.controls` | table |  |
 | `dashboard.controls.edit_policy` | boolean | `false` |
@@ -649,6 +649,110 @@ May change in a minor release (src/internal/stability.ts).
 
 | Key | Type | Default |
 | --- | --- | --- |
+| `blockpush` | table |  |
+| `blockpush.approval_ttl` | duration | `86400` |
+| `blockpush.approvers_min` | integer | `1` |
+| `blockpush.aws` | table |  |
+| `blockpush.aws.dry_run` | boolean | `false` |
+| `blockpush.aws.enabled` | boolean | `false` |
+| `blockpush.aws.endpoint` | string | `""` |
+| `blockpush.aws.ip_set_id` | string | `""` |
+| `blockpush.aws.ip_set_name` | string | `""` |
+| `blockpush.aws.ip_set_v6_id` | string | `""` |
+| `blockpush.aws.ip_set_v6_name` | string | `""` |
+| `blockpush.aws.max_calls_per_minute` | integer | `30` |
+| `blockpush.aws.max_entries` | integer | `5000` |
+| `blockpush.aws.min_score` | integer | `0` |
+| `blockpush.aws.region` | string | `""` |
+| `blockpush.aws.require_proof` | boolean | `true` |
+| `blockpush.aws.scope` | "REGIONAL" \| "CLOUDFRONT" | `"REGIONAL"` |
+| `blockpush.aws.ttl` | duration | `86400` |
+| `blockpush.azure` | table |  |
+| `blockpush.azure.dry_run` | boolean | `false` |
+| `blockpush.azure.enabled` | boolean | `false` |
+| `blockpush.azure.endpoint` | string | `"https://management.azure.com"` |
+| `blockpush.azure.kind` | "front-door" \| "application-gateway" | `"front-door"` |
+| `blockpush.azure.max_calls_per_minute` | integer | `30` |
+| `blockpush.azure.max_entries` | integer | `600` |
+| `blockpush.azure.min_score` | integer | `0` |
+| `blockpush.azure.policy_name` | string | `""` |
+| `blockpush.azure.priority` | integer | `90` |
+| `blockpush.azure.require_proof` | boolean | `true` |
+| `blockpush.azure.resource_group` | string | `""` |
+| `blockpush.azure.rule_name` | string | `"HackerpotBlock"` |
+| `blockpush.azure.subscription_id` | string | `""` |
+| `blockpush.azure.ttl` | duration | `86400` |
+| `blockpush.batch_size` | integer | `100` |
+| `blockpush.cloudflare` | table |  |
+| `blockpush.cloudflare.account_id` | string | `""` |
+| `blockpush.cloudflare.api_token` | string | `""` |
+| `blockpush.cloudflare.dry_run` | boolean | `false` |
+| `blockpush.cloudflare.enabled` | boolean | `false` |
+| `blockpush.cloudflare.endpoint` | string | `"https://api.cloudflare.com/client/v4"` |
+| `blockpush.cloudflare.list_id` | string | `""` |
+| `blockpush.cloudflare.max_calls_per_minute` | integer | `30` |
+| `blockpush.cloudflare.max_entries` | integer | `5000` |
+| `blockpush.cloudflare.min_score` | integer | `0` |
+| `blockpush.cloudflare.mode` | "list" \| "access_rules" | `"list"` |
+| `blockpush.cloudflare.require_proof` | boolean | `true` |
+| `blockpush.cloudflare.ttl` | duration | `86400` |
+| `blockpush.cloudflare.zone_id` | string | `""` |
+| `blockpush.dry_run` | boolean | `false` |
+| `blockpush.edl` | table |  |
+| `blockpush.edl.dry_run` | boolean | `false` |
+| `blockpush.edl.enabled` | boolean | `false` |
+| `blockpush.edl.max_calls_per_minute` | integer | `30` |
+| `blockpush.edl.max_entries` | integer | `5000` |
+| `blockpush.edl.min_score` | integer | `0` |
+| `blockpush.edl.require_proof` | boolean | `true` |
+| `blockpush.edl.secret` | string | `""` |
+| `blockpush.edl.ttl` | duration | `86400` |
+| `blockpush.enabled` | boolean | `false` |
+| `blockpush.flush_interval_ms` | integer | `5000` |
+| `blockpush.max_attempts` | integer | `5` |
+| `blockpush.max_calls_per_minute` | integer | `30` |
+| `blockpush.max_entries` | integer | `5000` |
+| `blockpush.max_pending` | integer | `1000` |
+| `blockpush.min_score` | integer | `0` |
+| `blockpush.never_block` | IP/CIDR[] | `[]` |
+| `blockpush.require_approval` | boolean | `false` |
+| `blockpush.require_proof` | boolean | `true` |
+| `blockpush.skip_crawlers` | boolean | `true` |
+| `blockpush.state_path` | string | `""` |
+| `blockpush.timeout_ms` | integer | `10000` |
+| `blockpush.ttl` | duration | `86400` |
+| `cases` | table |  |
+| `cases.check_seconds` | duration | `60` |
+| `cases.enabled` | boolean | `false` |
+| `cases.escalation` | table |  |
+| `cases.escalation.max_per_hour` | integer | `30` |
+| `cases.escalation.paging` | string[] | `[]` |
+| `cases.escalation.timeout_ms` | integer | `10000` |
+| `cases.escalation.webhook_secret` | string | `""` |
+| `cases.escalation.webhook_url` | string | `""` |
+| `cases.max_cases` | integer | `5000` |
+| `cases.max_incidents` | integer | `500` |
+| `cases.max_queue` | integer | `1000` |
+| `cases.max_timeline` | integer | `200` |
+| `cases.rules` | array of tables |  |
+| `cases.sla` | table |  |
+| `cases.sla.critical` | table |  |
+| `cases.sla.critical.acknowledge` | duration | `0` |
+| `cases.sla.critical.resolve` | duration | `0` |
+| `cases.sla.high` | table |  |
+| `cases.sla.high.acknowledge` | duration | `0` |
+| `cases.sla.high.resolve` | duration | `0` |
+| `cases.sla.low` | table |  |
+| `cases.sla.low.acknowledge` | duration | `0` |
+| `cases.sla.low.resolve` | duration | `0` |
+| `cases.sla.medium` | table |  |
+| `cases.sla.medium.acknowledge` | duration | `0` |
+| `cases.sla.medium.resolve` | duration | `0` |
+| `cluster` | table |  |
+| `cluster.enabled` | boolean | `false` |
+| `cluster.lease_ms` | integer | `15000` |
+| `cluster.renew_ms` | integer | `5000` |
+| `cluster.replica_id` | string | `""` |
 | `dashboard.controls.retire_honeytokens` | boolean | `false` |
 | `dashboard.controls.suppress` | boolean | `false` |
 | `dashboard.controls.triage` | boolean | `false` |
@@ -656,6 +760,39 @@ May change in a minor release (src/internal/stability.ts).
 | `dashboard.max_concurrent_sources` | integer | `4` |
 | `dashboard.oidc.tenants` | table |  |
 | `dashboard.public_url` | string | `""` |
+| `dashboard.saml` | table |  |
+| `dashboard.saml.acs_url` | string | `""` |
+| `dashboard.saml.clock_skew_ms` | integer | `60000` |
+| `dashboard.saml.default_role` | "none" \| "viewer" \| "analyst" \| "admin" | `"none"` |
+| `dashboard.saml.email_attribute` | string | `"email"` |
+| `dashboard.saml.groups_attribute` | string | `"groups"` |
+| `dashboard.saml.idp_certificates` | string[] | `[]` |
+| `dashboard.saml.idp_entity_id` | string | `""` |
+| `dashboard.saml.idp_metadata_file` | string | `""` |
+| `dashboard.saml.idp_metadata_url` | string | `""` |
+| `dashboard.saml.idp_sso_url` | string | `""` |
+| `dashboard.saml.max_sessions` | integer | `1000` |
+| `dashboard.saml.metadata_ttl_ms` | integer | `3600000` |
+| `dashboard.saml.name_attribute` | string | `""` |
+| `dashboard.saml.name_id_format` | string | `""` |
+| `dashboard.saml.roles` | table |  |
+| `dashboard.saml.roles.admin` | string[] | `[]` |
+| `dashboard.saml.roles.analyst` | string[] | `[]` |
+| `dashboard.saml.roles.viewer` | string[] | `[]` |
+| `dashboard.saml.session_idle_ms` | integer | `1800000` |
+| `dashboard.saml.session_max_ms` | integer | `43200000` |
+| `dashboard.saml.sp_entity_id` | string | `""` |
+| `dashboard.saml.tenants` | table |  |
+| `dashboard.saml.want_assertions_signed` | boolean | `false` |
+| `dashboard.scim` | table |  |
+| `dashboard.scim.enabled` | boolean | `false` |
+| `dashboard.scim.max_groups` | integer | `1000` |
+| `dashboard.scim.max_members` | integer | `10000` |
+| `dashboard.scim.max_users` | integer | `10000` |
+| `dashboard.scim.path` | string | `"data/scim.json"` |
+| `dashboard.scim.store` | "memory" \| "file" \| "redis" | `"memory"` |
+| `dashboard.scim.token` | string | `""` |
+| `dashboard.scim.token_sha256` | string | `""` |
 | `dashboard.source_timeout_ms` | integer | `5000` |
 | `dashboard.sources` | array of tables |  |
 | `dashboard.sources[].api_key` | string | `""` |
@@ -705,8 +842,35 @@ May change in a minor release (src/internal/stability.ts).
 | `jira.resolve_after` | duration | `0` |
 | `jira.timeout_ms` | integer | `10000` |
 | `jira.update_window` | duration | `3600` |
+| `management.jwt` | table |  |
+| `management.jwt.algorithms` | string[] | `[]` |
+| `management.jwt.audience` | any | (unset) |
+| `management.jwt.clock_skew_seconds` | integer | `60` |
+| `management.jwt.enabled` | boolean | `false` |
+| `management.jwt.issuer` | string | `""` |
+| `management.jwt.jwks_refresh_seconds` | integer | `3600` |
+| `management.jwt.jwks_timeout_ms` | integer | `5000` |
+| `management.jwt.jwks_url` | string | `""` |
+| `management.jwt.max_lifetime_seconds` | integer | `86400` |
+| `management.jwt.rate_limit` | integer | (unset) |
+| `management.jwt.scope_claims` | string[] | `["scope","scp"]` |
+| `management.jwt.scopes` | table |  |
+| `management.jwt.subject_claim` | string | `"sub"` |
+| `management.jwt.tenant_claims` | string[] | `[]` |
+| `management.jwt.tenants` | table |  |
+| `management.keys[].rate_limit` | integer | (unset) |
 | `management.keys[].tenants` | string[] | (unset) |
+| `management.rate_limit` | integer | `0` |
+| `management.tenant_rate_limit` | integer | `0` |
 | `management.webhooks[].tenants` | string[] | (unset) |
+| `oplog.anchor` | table |  |
+| `oplog.anchor.ca_file` | string | `""` |
+| `oplog.anchor.enabled` | boolean | `false` |
+| `oplog.anchor.interval` | duration | `3600` |
+| `oplog.anchor.policy` | string | `""` |
+| `oplog.anchor.timeout_ms` | integer | `10000` |
+| `oplog.anchor.tsa_url` | string | `""` |
+| `oplog.ship` | boolean | `false` |
 | `opsgenie` | table |  |
 | `opsgenie.api_key` | string | `""` |
 | `opsgenie.ca` | string | `""` |
@@ -806,11 +970,23 @@ May change in a minor release (src/internal/stability.ts).
 | `reputation.score_bump` | integer | `0` |
 | `reputation.timeout_ms` | integer | `5000` |
 | `reputation.ttl_seconds` | integer | `86400` |
+| `residency` | table |  |
+| `residency.allowed_hosts` | string[] | `[]` |
+| `residency.exceptions` | string[] | `[]` |
+| `residency.hosts` | table of strings | (unset) |
+| `residency.private_is_local` | boolean | `true` |
+| `residency.region` | string | `""` |
+| `residency.tenant_regions` | table of strings | (unset) |
+| `rules` | table |  |
+| `rules.allow_unsigned` | boolean | `false` |
+| `rules.packs` | string[] | `[]` |
+| `rules.signers` | string[] | `[]` |
 | `secrets` | table |  |
 | `secrets.aws` | table |  |
 | `secrets.aws.credentials` | "auto" \| "env" \| "web-identity" \| "imds" | `"auto"` |
 | `secrets.aws.endpoint` | string | `""` |
 | `secrets.aws.imds_endpoint` | string | `"http://169.254.169.254"` |
+| `secrets.aws.kms_endpoint` | string | `""` |
 | `secrets.aws.region` | string | `""` |
 | `secrets.aws.sts_endpoint` | string | `""` |
 | `secrets.azure` | table |  |
@@ -826,6 +1002,7 @@ May change in a minor release (src/internal/stability.ts).
 | `secrets.gcp` | table |  |
 | `secrets.gcp.credentials_file` | string | `""` |
 | `secrets.gcp.endpoint` | string | `"https://secretmanager.googleapis.com"` |
+| `secrets.gcp.kms_endpoint` | string | `"https://cloudkms.googleapis.com"` |
 | `secrets.gcp.metadata_endpoint` | string | `"http://metadata.google.internal"` |
 | `secrets.refresh_seconds` | duration | `0` |
 | `secrets.timeout_ms` | integer | `5000` |
@@ -874,6 +1051,10 @@ May change in a minor release (src/internal/stability.ts).
 | `servicenow.update_window` | duration | `3600` |
 | `servicenow.urgency` | table of strings | (unset) |
 | `servicenow.username` | string | `""` |
+| `store.file.annotations` | boolean | `false` |
+| `store.file.kms` | string | `""` |
+| `store.file.kms_key_file` | string | `""` |
+| `store.file.kms_per_tenant` | boolean | `false` |
 | `store.redis.tenant_namespacing` | boolean | `false` |
 | `tenants` | table |  |
 | `triage` | table |  |

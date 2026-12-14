@@ -192,7 +192,9 @@ With [triage](triage.md) on, each row carries a status chip, the detail view a t
 (status, owner, **Assign to me**, comments), and the toolbar a status and owner filter, a
 **Show suppressed** toggle (suppressed incidents are hidden by default) and **Acknowledge page**.
 Statistics gains a **noisy detectors** table, and admins with the `suppress` control a
-**Suppressions** screen.
+**Suppressions** screen. With [case management](cases.md) on, a **Cases** screen lists explicit
+cases with a countdown to each response-time target, and opens one with its timeline; the
+`triage` control adds create, merge, split, link, comment and bulk changes.
 
 ### Honeytokens
 
@@ -606,6 +608,8 @@ defaults are cautious and the unsafe combinations do not start.
 | `allowedClients` with an entry that is not an address or CIDR | `DashboardConfigError` (nothing could reach it) |
 | `auth.oidc` with an `http` issuer or redirect URI on anything but loopback, or a redirect URI not ending in `/auth/callback` | `DashboardConfigError` |
 | `auth.forwardAuth` with no `trustedProxies`, or one that is not an address or CIDR | `DashboardConfigError` (anybody could send the headers) |
+| `auth.saml` with an `http` ACS URL or metadata URL on anything but loopback, an ACS URL not ending in `/auth/saml/acs`, no identity provider metadata or certificates, or a certificate weaker than RSA 2048 / EC P-256 | `DashboardConfigError` |
+| `scim` with an auth mode other than `oidc`, `saml` or `forwardAuth`, or a token shorter than 32 characters | `DashboardConfigError` |
 | a `role` or `defaultRole` that is not `viewer`, `analyst`, `admin` (or `none` for a default) | `DashboardConfigError` |
 
 ### Authentication
@@ -616,6 +620,7 @@ defaults are cautious and the unsafe combinations do not start.
 | `{ token, role? }` | `Authorization: Bearer <token>`, or `?token=<token>` so a link can be opened directly. The page carries a `?token=` it was opened with onto its own requests. The query form lands in browser history and proxy logs: fine on a laptop, a poor idea for a shared deployment. |
 | `{ authorize(request) }` | Your own check on the raw `IncomingMessage`: a session cookie, a header your gateway sets, an mTLS subject. `true` or a non-empty string admits; `{ name, role }` admits with a [role](#roles); `false`, `""`, an unknown role or a throw refuses. May be async. |
 | `{ oidc }` | Single sign-on against an OpenID Connect provider (authentik, Keycloak, Okta, Entra ID), with sessions kept on the server and roles from the provider's groups. See [single sign-on](single-sign-on.md). |
+| `{ saml }` | Experimental. Single sign-on against a SAML 2.0 identity provider, the response's XML signature verified here, sessions and roles as for `oidc`. See [SAML 2.0](single-sign-on.md#saml-20). |
 | `{ forwardAuth }` | Identity asserted by a reverse proxy that already signed the person in (authentik's proxy outpost, oauth2-proxy, Authelia), believed only from `trustedProxies`. See [forward auth](single-sign-on.md#forward-auth-behind-a-proxy-that-signs-people-in). |
 | `false` | Nothing. An explicit, greppable statement that something in front already authenticates. |
 
@@ -821,7 +826,7 @@ the `[dashboard]` key that sets the same thing.
 | --- | --- | --- | --- |
 | `port` | `9501` | `port` | `0` binds an ephemeral port; read it from `dashboard.port`. Listener only. |
 | `host` | `"127.0.0.1"` | `host` | Anything but loopback publishes the page and requires `auth`. Listener only. |
-| `auth` | none on loopback | `username`/`password`, `token`, `role`, `auth`, `[dashboard.oidc]`, `[dashboard.forward_auth]` | Required mounted and on a public bind. See [Authentication](#authentication). |
+| `auth` | none on loopback | `username`/`password`, `token`, `role`, `auth`, `[dashboard.oidc]`, `[dashboard.saml]`, `[dashboard.forward_auth]` | Required mounted and on a public bind. See [Authentication](#authentication). |
 | `refusal` | `"unauthorized"` | `refusal` | What a refused caller is told. See [Saying less to a stranger](#saying-less-to-a-stranger). |
 | `basePath` | `"/"` | `base_path` | The path the browser reaches the page under. A listener answers `404` outside it. |
 | `title` | `"hackerpot"` | `title` | The header and the tab title. |
@@ -838,6 +843,7 @@ the `[dashboard]` key that sets the same thing.
 | `maxEventsPerSecond` | `100` | none | Incidents per second per viewer; the surplus is skipped and counted. `0` removes the cap. |
 | `onError` | ignored | logged by the service | Failures the dashboard absorbs: a source that is down, a viewer's socket error. |
 | `onAccess` | ignored | logged by the service as `dashboard-access` | Sign-ins, sign-outs, refused sign-ins and refused controls, with who. |
+| `scim` | off | `[dashboard.scim]` | Experimental. SCIM 2.0 provisioning at `<base>/scim/v2`; sign-in then needs a provisioned, active user. See [SCIM provisioning](scim.md). |
 | `policyChanges` | none | built by the service from `[policy.change]` | The policy's history, rollback and proposals on the Policy screen, and what Apply does. In-process engines only. See [controlled policy changes](#controlled-policy-changes). |
 
 Every option except `port` and `host` applies to `createDashboardHandler`, where `auth` is required.
@@ -876,6 +882,10 @@ unless the table says otherwise.
 | `POST /api/incidents/:id/comments` | `{ text }`; answers 201 `{ triage }`. Needs `triage` |
 | `/api/suppressions` | `{ suppressions }`; `POST` creates one and needs `suppress` |
 | `DELETE /api/suppressions/:id` | removes one. Needs `suppress` |
+| `/api/cases` | `{ cases }`, case summaries with their target state; `POST` opens one and needs `triage`. With a case service only, and goes with the Incidents section; refused to tenant-bound viewers |
+| `/api/cases/breaches` | `{ breaches }`, most recent first |
+| `/api/cases/:id` | `{ case }` with timeline and thread; `PATCH` changes fields and needs `triage` |
+| `POST /api/cases/:id/comments`, `…/merge`, `…/split`, `…/links`, `POST /api/cases/bulk` | the [case writes](cases.md#management-api), same bodies as the management API. Need `triage` |
 | `POST /api/honeytokens/:id/retire` | stops watching one planted token and answers `{ honeytoken }`, written to the operator log as `honeytokens.retire`. Needs `retireHoneytokens`, which needs authentication, and an engine in this process |
 
 The `POST` endpoints require a same-origin request, like every unsafe method here, and each

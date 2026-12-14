@@ -107,12 +107,25 @@ a shared screen is not the place to show it.
 | --- | --- | --- |
 | `GET /honeytokens` | `honeytokens:read` | every token, without material |
 | `GET /honeytokens/:id` | `honeytokens:read` | one |
-| `POST /honeytokens` | `admin` | plant one: `{ "kind", "location", "owner"?, "system"?, "tags"?, "expires"?, "format"?, "title"?, "engine"?, "database"?, "prefix"? }`; answers 201 with the material, once |
+| `POST /honeytokens` | `admin` | plant one: `{ "kind", "location", "owner"?, "system"?, "tenant"?, "tags"?, "expires"?, "format"?, "title"?, "engine"?, "database"?, "prefix"? }`; answers 201 with the material, once |
 | `POST /honeytokens/:id/retire` | `admin` | retire one |
 
 A request cannot say where a token points: the public URL, zone and database host come from the
 configuration. Creating and retiring are written to the [operator log](../operations/operator-log.md)
 with the fingerprint, never the material.
+
+### Tokens per tenant
+
+On an installation serving [several customers](../operations/multi-tenancy.md), a token may name
+the tenant it was planted for: `tenant` in `POST /honeytokens`, or
+`hackerpot tokens new aws --location … --tenant acme`. A key or dashboard viewer bound to tenants
+then lists, reads and retires only its tenants' tokens (another tenant's, or one planted without a
+tenant, is a `404`), and a token it plants is planted for its tenant: a key bound to several names
+one, and one outside its tenants is a `403`. Unbound readers see every token. *Experimental.*
+
+Matching is not scoped by tenant. A token is watched on every sensor reading the registry, because
+whoever stole it decides where to replay it; the incident is stamped with the tenant of the sensor
+that saw the replay, as every incident is.
 
 ## Keeping the registry safe
 

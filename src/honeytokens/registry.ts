@@ -23,6 +23,7 @@ import type { Redis } from "ioredis";
 import { systemClock, type Clock } from "../internal/clock.js";
 import type { RecordCipher } from "../stores/cipher.js";
 import { HoneytokenMatcher, MIN_SUBSTRING_TOKEN_CHARS } from "./matcher.js";
+import { tenantNameProblem } from "../tenancy.js";
 import { HONEYTOKEN_KINDS, honeytokenView, isWatched, type HoneytokenRecord, type HoneytokenView } from "./types.js";
 
 /**
@@ -132,6 +133,9 @@ export function sanitizeHoneytoken(raw: unknown): HoneytokenRecord | undefined {
   if (owner !== undefined) record.owner = owner;
   const system = str(r["system"]);
   if (system !== undefined) record.system = system;
+  // A tenant that does not read back as a tenant id is dropped, which leaves the token visible
+  // to unbound readers only: never to the wrong tenant.
+  if (typeof r["tenant"] === "string" && tenantNameProblem(r["tenant"]) === undefined) record.tenant = r["tenant"];
   if (Array.isArray(r["tags"])) {
     const tags = r["tags"].map((tag) => str(tag)).filter((tag): tag is string => tag !== undefined).slice(0, 32);
     if (tags.length > 0) record.tags = tags;

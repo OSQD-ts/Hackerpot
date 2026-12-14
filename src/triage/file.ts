@@ -3,6 +3,7 @@ import { appendFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { RecordCipher, type RecordCipherOptions } from "../stores/cipher.js";
 import { cleanRecord, cleanSuppression } from "./clean.js";
+import { cleanCase, type CaseFile } from "./cases.js";
 import { MemoryTriageStore } from "./memory.js";
 import type { Suppression, TriageRecord, TriageStore } from "./types.js";
 
@@ -29,13 +30,15 @@ export interface FileTriageStoreOptions {
   path: string;
   /** Most records kept. Default 10000. */
   maxRecords?: number;
+  /** Most explicit cases kept. Default 5000. @experimental */
+  maxCases?: number;
   /** Same shape and same keys as the file store's encryption. */
   encryption?: RecordCipherOptions;
   /** Reported write and compaction failures. */
   onError?: (error: Error) => void;
 }
 
-type Line = { op: "put"; record: TriageRecord } | { op: "remove"; targets: string[] } | { op: "suppress"; suppression: Suppression } | { op: "unsuppress"; id: string };
+type Line = { op: "put"; record: TriageRecord } | { op: "remove"; targets: string[] } | { op: "suppress"; suppression: Suppression } | { op: "unsuppress"; id: string } | { op: "case"; case: CaseFile } | { op: "uncase"; ids: string[] };
 
 /** Lines past the live state's own size before a compaction is worth it. */
 const COMPACT_SLACK = 1000;
@@ -54,7 +57,7 @@ export class FileTriageStore implements TriageStore {
 
   constructor(options: FileTriageStoreOptions) {
     this.path = options.path;
-    this.memory = new MemoryTriageStore(options.maxRecords !== undefined ? { maxRecords: options.maxRecords } : {});
+    this.memory = new MemoryTriageStore({ ...(options.maxRecords !== undefined ? { maxRecords: options.maxRecords } : {}), ...(options.maxCases !== undefined ? { maxCases: options.maxCases } : {}) });
     this.onError = options.onError;
     const encryption = options.encryption;
     this.cipher = encryption && (encryption.key !== undefined || (encryption.oldKeys?.length ?? 0) > 0) ? new RecordCipher(encryption) : undefined;
@@ -97,6 +100,13 @@ export class FileTriageStore implements TriageStore {
     } else if (line.op === "unsuppress") {
       if (typeof line.id !== "string") return false;
       this.memory.removeSuppression(line.id);
+    } else if (line.op === "case") {
+      const record = cleanCase(line.case);
+      if (record === undefined) return false;
+      this.memory.putCase(record);
+    } else if (line.op === "uncase") {
+      if (!Array.isArray(line.ids)) return false;
+      this.memory.removeCases(line.ids.filter((id): id is string => typeof id === "string"));
     } else return false;
     return true;
   }
@@ -120,11 +130,13 @@ export class FileTriageStore implements TriageStore {
   }
 
   private liveLines(): number {
-    return this.memory.list().length + this.memory.suppressions().length;
+    return this.memory.list().length + this.memory.suppressions().length + this.memory.caseCount;
   }
 
   private async compactNow(): Promise<void> {
-    const lines = [...this.memory.list().map((record): Line => ({ op: "put", record })), ...this.memory.suppressions().map((suppression): Line => ({ op: "suppress", suppression }))];
+    const lines = [...this.memory.list().map((record): Line => ({ op: "put", record })), ...this.memory.suppressions().map((suppression): Line => ({ op: "suppress", suppression })),
+      ...this.memory.listCases().map((record): Line => ({ op: "case", case: record })),
+    ];
     const temporary = `${this.path}.compact`;
     await writeFile(temporary, lines.map((line) => `${this.encode(line)}\n`).join(""), { encoding: "utf8", mode: 0o600 });
     await rename(temporary, this.path);
@@ -174,6 +186,29 @@ export class FileTriageStore implements TriageStore {
   async removeSuppression(id: string): Promise<boolean> {
     const removed = this.memory.removeSuppression(id);
     if (removed) await this.write({ op: "unsuppress", id });
+    return removed;
+  }
+
+  getCase(id: string): CaseFile | undefined {
+    return this.memory.getCase(id);
+  }
+
+  async putCase(record: CaseFile): Promise<void> {
+    this.memory.putCase(record);
+    await this.write({ op: "case", case: record });
+  }
+
+  listCases(): CaseFile[] {
+    return this.memory.listCases();
+  }
+
+  async removeCases(ids: readonly string[]): Promise<number> {
+    const removed = this.memory.removeCases(ids);
+    if (removed > 0) {
+      await this.write({ op: "uncase", ids: [...ids] });
+      // As with records: a removal (an erasure, a retention sweep) has to reach the disk.
+      await this.compact();
+    }
     return removed;
   }
 

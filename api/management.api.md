@@ -35,6 +35,13 @@ Every route the management API serves with the scope it needs, the shape of each
 | GET | `/suppressions` | incidents:read | experimental |
 | POST | `/suppressions` | admin | experimental |
 | DELETE | `/^\/suppressions\/[^/]+$/` | admin | experimental |
+| GET | `/cases` | incidents:read | experimental |
+| POST | `/cases` | triage:write | experimental |
+| POST | `/cases/bulk` | triage:write | experimental |
+| GET | `/cases/breaches` | incidents:read | experimental |
+| GET | `/^\/cases\/c_[^/]+$/` | incidents:read | experimental |
+| PATCH | `/^\/cases\/c_[^/]+$/` | triage:write | experimental |
+| POST | `/^\/cases\/c_[^/]+\/(merge|split|links)$/` | triage:write | experimental |
 | GET | `/policy/versions` | policy:read | experimental |
 | GET | `/^\/policy\/versions\/[^/]+$/` | policy:read | experimental |
 | GET | `/policy/diff` | policy:read | experimental |
@@ -47,6 +54,14 @@ Every route the management API serves with the scope it needs, the shape of each
 | GET | `/^\/honeytokens\/[^/]+$/` | honeytokens:read | experimental |
 | POST | `/honeytokens` | admin | experimental |
 | POST | `/^\/honeytokens\/[^/]+\/retire$/` | admin | experimental |
+| GET | `/openapi.json` | public | experimental |
+| GET | `/blockpush` | blocks:read | experimental |
+| GET | `/blockpush/entries` | blocks:read | experimental |
+| GET | `/blockpush/pending` | blocks:read | experimental |
+| POST | `/blockpush/pending` | blocks:write | experimental |
+| POST | `/^\/blockpush\/pending\/[^/]+\/(approve|reject)$/` | blocks:write | experimental |
+| DELETE | `/^\/blockpush\/entries\/[^/]+$/` | blocks:write | experimental |
+| GET | `/blockpush/edl.txt` | edl:read | experimental |
 
 ## Answers
 

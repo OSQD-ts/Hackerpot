@@ -8,6 +8,8 @@ import { BatchQueue } from "../src/notify/batch.js";
 import { OtlpExporter } from "../src/notify/otel.js";
 import { type FinishedSpan, MAX_SPANS_PER_TRACE, Tracer, formatTraceparent, otlpSpan, parseTraceparent } from "../src/notify/trace.js";
 import { deliverySpans } from "../src/config/build.js";
+import { honeytokenDetector } from "../src/detectors/honeytoken.js";
+import { MemoryHoneytokenRegistry, generateHoneytoken } from "../src/honeytokens/index.js";
 import { parseConfigText } from "../src/index.js";
 import { MemoryStore } from "../src/stores/index.js";
 import type { HitStore } from "../src/types.js";
@@ -89,6 +91,20 @@ describe("the span tree of one evaluation", () => {
     expect(spans[2]!.attributes["hackerpot.policy.rule"]).toBeDefined();
     expect(root.traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(root.spanId).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("masks honeytoken material in the root's url.path, as the stored hit does", async () => {
+    const registry = new MemoryHoneytokenRegistry();
+    const made = generateHoneytoken({ kind: "url", location: "wiki", publicUrl: "https://shop.example" });
+    await registry.add(made.record);
+    const { tracer, traces } = collectingTracer();
+    const engine = engineWith(tracer, { honeytokens: registry, detectors: [honeytokenDetector({ tokens: [], registry, registryScore: 15 })] });
+    const path = new URL(made.material["url"]!).pathname;
+    const secret = path.split("/").pop()!;
+    await engine.evaluate({ method: "GET", path, query: {}, headers: { "user-agent": "curl/8.0" }, ip: "203.0.113.9" });
+    await engine.evaluate({ method: "GET", path: `/x/${secret}`, query: {}, headers: { "user-agent": "curl/8.0" }, ip: "203.0.113.9" });
+    expect(traces.length).toBeGreaterThan(0);
+    expect(JSON.stringify(traces)).not.toContain(secret);
   });
 
   it("adds a guard span where the proof guard applies, saying whether it downgraded", async () => {

@@ -73,6 +73,13 @@ jobs:
           fi
           docker rm -f hackerpot
 
+      # The hardened run: read-only root, no capabilities, the shipped seccomp profile, the
+      # listeners and the hit log on /data, uid 65532, no shell (docs/integration/docker.md).
+      - name: Hardened image checks
+        run: bash scripts/image-it.sh
+        env:
+          HP_IT_IMAGE: hackerpot:smoke
+
       - name: Log in to GHCR
         if: github.event_name == 'push'
         uses: docker/login-action@v3
@@ -90,6 +97,10 @@ jobs:
             type=edge,branch=main
             type=sha,format=short
 
+      # Reproducible from the commit time, as the release image is (see publish.yml).
+      - name: Commit time
+        if: github.event_name == 'push'
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Build and push edge (linux/amd64, linux/arm64)
         id: push
         if: github.event_name == 'push'
@@ -97,7 +108,9 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          outputs: type=image,push=true,rewrite-timestamp=true
           # BuildKit attaches an SPDX SBOM and full SLSA provenance (mode=max: the build
           # arguments and every step, not only the source) to the image index itself.
           sbom: true

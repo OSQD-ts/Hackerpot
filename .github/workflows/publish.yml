@@ -130,9 +130,14 @@ jobs:
           node scripts/set-version.mjs "${{ steps.version.outputs.version }}"
           node scripts/cut-changelog.mjs "${{ steps.version.outputs.version }}"
 
+      # SOURCE_DATE_EPOCH: the commit time, so the build reads no clock and the same commit
+      # builds the same bytes anywhere; scripts/repro-check.sh proves it (docs/operations/supply-chain.md).
       - name: Build
         if: steps.version.outputs.release == 'yes'
-        run: npm run build
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          npm run build
 
       # `files` is an allowlist, and the easiest thing in a package to get wrong expensively.
       - name: Inspect the tarball
@@ -243,6 +248,10 @@ jobs:
     needs: publish
     if: needs.publish.outputs.published == 'yes'
     runs-on: ubuntu-latest
+    outputs:
+      # For the provenance job below: the generator attests exactly this digest.
+      image: ghcr.io/osqd-ts/hackerpot
+      digest: ${{ steps.push.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -277,15 +286,22 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.publish.outputs.version }}
             type=raw,value=latest,enable=${{ needs.publish.outputs.dist-tag == 'latest' }}
             type=raw,value=${{ needs.publish.outputs.dist-tag }},enable=${{ endsWith(needs.publish.outputs.dist-tag, '-lts') }}
+      # The commit time, for a reproducible image: BuildKit clamps every timestamp in the image
+      # config to it, and rewrite-timestamp=true clamps the file times inside the layers too, so a
+      # rebuild of this tag by anyone gives the same digest per platform.
+      - name: Commit time
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Build and push (linux/amd64, linux/arm64)
         id: push
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
           sbom: true
           provenance: mode=max
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          outputs: type=image,push=true,rewrite-timestamp=true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
       # Signed by digest, so every tag above that points at it verifies. See docker.yml.
@@ -305,3 +321,26 @@ jobs:
         run: |
           cosign sign --yes "$REF"
           cosign attest --yes --type cyclonedx --predicate image.cdx.json "$REF"
+
+  # SLSA Build Level 3 provenance for the release image. BuildKit's provenance above is written by
+  # the same job that ran the build, so a compromised build step could forge it; this one is
+  # generated and signed by the slsa-github-generator's reusable workflow, in jobs the build cannot
+  # touch, and names this workflow, this commit and the image digest. It is pushed beside the image
+  # as a cosign attestation (keyless, recorded in Rekor) and is what `slsa-verifier verify-image`
+  # checks (docs/operations/supply-chain.md).
+  #
+  # Referenced by release tag, not commit: the generator refuses any other ref, and slsa-verifier
+  # trusts the builder by that tag. v2.1.0 is commit f7dd8c54c2067bafc12ca7a55595d5ee9b75204a.
+  provenance:
+    needs: docker
+    permissions:
+      actions: read
+      id-token: write
+      packages: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0
+    with:
+      image: ${{ needs.docker.outputs.image }}
+      digest: ${{ needs.docker.outputs.digest }}
+      registry-username: ${{ github.actor }}
+    secrets:
+      registry-password: ${{ secrets.GITHUB_TOKEN }}

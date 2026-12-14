@@ -16,3 +16,5 @@ export type { RecordCipherOptions } from "./cipher.js";
 export { DEFAULT_SWEEP_INTERVAL_MS } from "./retention.js";
 export type { RetentionSweep } from "./retention.js";
 export { MAX_SUBJECT_EXPORT } from "./file.js";
+export { DATA_KEY_FILE_FORMAT, MAX_DATA_KEYS, applyDataKeys, dataKeyFilePath, pruneRetiredDataKeys, readDataKeyFile, rotateDataKey } from "./data-keys.js";
+export type { DataKeyEntry, DataKeyFile, DataKeyResolution } from "./data-keys.js";

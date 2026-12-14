@@ -1,7 +1,15 @@
 export { ManagementServer } from "./server.js";
 export type { ManagementRefusal, ManagementServerOptions } from "./server.js";
-export { DEFAULT_ROUTE_SCOPES, KeyRing, MANAGEMENT_SCOPES, RouteScopes, hasScope } from "./keys.js";
+export { DEFAULT_ROUTE_SCOPES, KeyRing, MANAGEMENT_API_PREFIX, MANAGEMENT_SCOPES, RouteScopes, hasScope, unversionedPath } from "./keys.js";
+// The management API as data, and the OpenAPI 3.1 document built from it (GET /v1/openapi.json).
+export { MANAGEMENT_API_VERSION, MANAGEMENT_OPERATIONS, MANAGEMENT_SCHEMAS, buildOpenApiDocument, operationAccess } from "./openapi.js";
+export type { JsonSchema, ManagementOperation, OperationParameter, OperationResponse } from "./openapi.js";
 export type { AuthenticatedKey, KeyCheck, ManagementKey, ManagementScope, RouteAccess, RouteScope, RouteTenancy } from "./keys.js";
+// Bearer tokens from an identity provider, and per-identity request budgets.
+export { DEFAULT_MANAGEMENT_JWT_ALGORITHMS, MANAGEMENT_JWT_ALGORITHMS, ManagementJwtVerifier, jwtActorName, looksLikeJwt, managementJwtProblem } from "./jwt.js";
+export type { ManagementJwtAlgorithm, ManagementJwtCheck, ManagementJwtOptions, VerifiedManagementToken } from "./jwt.js";
+export { MAX_RATE_BUCKETS, ManagementRateLimiter } from "./rate-limit.js";
+export type { ManagementRateLimitOptions, RateDecision } from "./rate-limit.js";
 export { IncidentBroker } from "./broker.js";
 export { MetricsListener } from "./metrics-listener.js";
 export type { MetricsListenerOptions } from "./metrics-listener.js";

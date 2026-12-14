@@ -66,14 +66,30 @@ the internet. `scoreBump` is present only when the verdict added points.
 
 Where it shows up:
 
-- **The first incident from an address** is recorded before the answer arrives. The verdict is
-  written into that stored record afterwards where the store can update one (the memory store, and
-  a composite holding one); the file, Redis and Elasticsearch stores keep the record as written.
+- **The first incident from an address** is recorded before the answer arrives, and the verdict
+  is written into that stored record afterwards: see
+  [the verdict on the first incident](#the-verdict-on-the-first-incident).
 - **Every later incident** from the address carries the cached verdict from the start.
 - The **dashboard**'s incident detail shows each provider's reading, the service log's `hit` line
   a one-phrase summary (`malicious: AbuseIPDB 100% (412 reports)`), chat webhooks a `reputation:`
   line, and the [SIEM formats](../reference/field-mappings.md) `hp.reputation` (ECS) and
   `reputation` (native JSON).
+
+## The verdict on the first incident
+
+The incident that started a lookup is already stored when the answer comes back, so the verdict
+is added to it afterwards (`HitStore.annotate`), off the request path. What each store does:
+
+| Store | How the verdict reaches the stored incident |
+| --- | --- |
+| memory | the held record is replaced with one carrying the verdict |
+| Redis | the entry is found among the newest 1000 of the hit log and swapped by exact value with one atomic script (`LPOS … RANK -1` + `LSET`), so a concurrent write, trim or erasure on another replica makes it miss, never land on the wrong entry |
+| Elasticsearch | an `_update_by_query` on the hit id (`id` in the native schema, `hackerpot.id` in ECS) sets `reputation` (native) or `hackerpot.reputation` (ECS, where `ecsStoreDocument` puts it). The script checks the stored id before writing. A document not yet searchable is found after one `_refresh` and one retry. A key the cluster refuses the update (401/403) is reported once, and annotation then stops until a restart |
+| file | only with `[store.file] annotations = true`: an annotation line, `{"annotates":"<hit id>","at":…,"reputation":{…}}`, sealed with the file's key when encryption is on, is appended; every read (incident lists, queries, data-subject exports) merges it into the incident it names, and an erasure removes it with its incident. Off by default, because log shippers tailing the file would see a line that is not an incident; off, the file keeps the record as written |
+| composite | every member that can annotate does |
+
+Pseudonymisation and triage wrap the store and pass the annotation through. A verdict names no
+address, so it is written as it is.
 
 ## The score bump
 

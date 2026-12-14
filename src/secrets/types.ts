@@ -50,6 +50,8 @@ export interface AwsSecretsConfig {
   endpoint: string;
   /** Override for the STS endpoint used for web identity. Empty means the regional default. */
   stsEndpoint: string;
+  /** Override for the KMS endpoint used by `[store.file] kms = "aws-kms:…"`. Empty means `https://kms.<key region>.amazonaws.com`. */
+  kmsEndpoint: string;
   /** Instance metadata service. */
   imdsEndpoint: string;
   /** Where credentials come from. `auto` tries the environment, then web identity, then IMDSv2. */
@@ -65,6 +67,8 @@ export interface GcpSecretsConfig {
   credentialsFile: string;
   endpoint: string;
   metadataEndpoint: string;
+  /** Cloud KMS, for `[store.file] kms = "gcp-kms:…"`. A regional endpoint (`https://cloudkms.<location>.rep.googleapis.com`) keeps calls in the key's location. */
+  kmsEndpoint: string;
 }
 
 /**
@@ -95,8 +99,8 @@ export function defaultSecretsConfig(): SecretsConfig {
     refreshSeconds: 0,
     timeoutMs: 5_000,
     vault: { address: "", namespace: "", caFile: "", auth: "token", token: "", authMount: "", roleId: "", secretId: "", role: "", jwtFile: "/var/run/secrets/kubernetes.io/serviceaccount/token" },
-    aws: { region: "", endpoint: "", stsEndpoint: "", imdsEndpoint: "http://169.254.169.254", credentials: "auto" },
-    gcp: { credentialsFile: "", endpoint: "https://secretmanager.googleapis.com", metadataEndpoint: "http://metadata.google.internal" },
+    aws: { region: "", endpoint: "", stsEndpoint: "", kmsEndpoint: "", imdsEndpoint: "http://169.254.169.254", credentials: "auto" },
+    gcp: { credentialsFile: "", endpoint: "https://secretmanager.googleapis.com", metadataEndpoint: "http://metadata.google.internal", kmsEndpoint: "https://cloudkms.googleapis.com" },
     azure: {
       auth: "managed-identity",
       tenantId: "",

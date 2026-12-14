@@ -1,0 +1,8 @@
+{
+  "target": "http",
+  "kind": "invariant",
+  "message": "token material in the method was kept; fixed: the method is scrubbed",
+  "seed": 1,
+  "iteration": 6957,
+  "input": "GETFz9pQ2mW7vX4kL8nR3tY /t/fuzzurltoken0001 HTTP/1.1\nHost: example.com\nUse\u001b[31m\u001b[31m\u001e\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[3Cookm\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31m\u001b[31mr-Age%6e%74%3a%20%70%79%74%68%6f%6e%2d%72%65%71%75%65%73%74%73%2f%32.31\n\n"
+}

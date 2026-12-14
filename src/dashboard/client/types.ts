@@ -58,7 +58,7 @@ export interface Incident {
   marker?: string | undefined;
   downgradedFrom?: string | undefined;
   /** Which sensor recorded it. A merged dashboard stamps rows from older sensors with the source's name. */
-  sensor?: { readonly id: string; readonly site?: string | undefined; readonly tags?: readonly string[] | undefined } | undefined;
+  sensor?: { readonly id: string; readonly site?: string | undefined; readonly tags?: readonly string[] | undefined; readonly tenant?: string | undefined } | undefined;
   /** The registered honeytoken this request used, by fingerprint. Never the material. */
   honeytoken?: { readonly id: string; readonly kind: string; readonly location: string; readonly owner?: string | undefined; readonly fingerprint: string } | undefined;
   /** The reputation verdict looked up after the fact. Only the verdict, never the provider's raw answer. */
@@ -94,6 +94,69 @@ export interface TriageRecord {
 
 /** `TriageSummary` on the server: a record without its thread. */
 export type TriageSummary = Omit<TriageRecord, "comments"> & { commentCount: number };
+
+/** `CaseSeverity` on the server. */
+export type CaseSeverity = "low" | "medium" | "high" | "critical";
+
+/** `CaseSlaState` on the server: when the targets run out and how long is left, at answer time. */
+export interface CaseSla {
+  acknowledgeDue?: string;
+  resolveDue?: string;
+  remainingMs?: number;
+  breached: Array<"acknowledge" | "resolve">;
+}
+
+/** `CaseBreach` on the server. */
+export interface CaseBreachView {
+  kind: "acknowledge" | "resolve";
+  severity: CaseSeverity;
+  dueAt: string;
+  at: string;
+  escalated: string[];
+}
+
+/** One timeline line, `CaseEvent` on the server. */
+export interface CaseEventView {
+  at: string;
+  by: string;
+  type: string;
+  detail?: string;
+}
+
+/** A case as `/api/cases` lists it: `CaseListing` on the server. */
+export interface CaseListingView {
+  id: string;
+  title: string;
+  severity: CaseSeverity;
+  status: TriageStatus;
+  owner?: string;
+  group?: string;
+  tags: string[];
+  tenant?: string;
+  incidents: string[];
+  cases: string[];
+  links: string[];
+  mergedInto?: string;
+  rule?: string;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  firstActivity: string;
+  lastActivity: string;
+  acknowledgedAt?: string;
+  resolvedAt?: string;
+  breaches: CaseBreachView[];
+  commentCount: number;
+  incidentCount: number;
+  sla: CaseSla;
+}
+
+/** One case with its thread and timeline, as `/api/cases/:id` answers it. */
+export type CaseView = Omit<CaseListingView, "commentCount" | "incidentCount"> & {
+  comments: TriageComment[];
+  timeline: CaseEventView[];
+  timelineDropped: number;
+};
 
 /** `Suppression` on the server. */
 export interface Suppression {
@@ -254,7 +317,7 @@ export type SectionName = keyof Sections;
  * is there when the deployment granted a policy control, which is a question about what a viewer
  * may *do* rather than what they may see.
  */
-export type TabName = SectionName | "policy" | "suppressions" | "reference";
+export type TabName = SectionName | "policy" | "suppressions" | "cases" | "reference";
 
 /** Where the page opens when embedded, since an element has no URL of its own to read. */
 export interface BootView {
@@ -277,7 +340,11 @@ export interface Boot {
   controls?: { testRequest: boolean; previewPolicy: boolean; editPolicy: boolean; triage?: boolean; suppress?: boolean; retireHoneytokens?: boolean } | undefined;
   /** True when the server has triage configured. Absent from older servers, which means none. */
   triage?: boolean | undefined;
+  /** True when the server has case management configured. Absent from older servers, which means none. */
+  cases?: boolean | undefined;
+  /** False when the server has no policy history. Absent from older servers: ask, and show their answer. */
+  policyHistory?: boolean | undefined;
   view?: BootView | undefined;
   /** Who is signed in, when the server's authentication names them. Absent from older servers. */
-  viewer?: { name: string; role: "viewer" | "analyst" | "admin"; signOut?: string; csrf?: string } | undefined;
+  viewer?: { name: string; role: "viewer" | "analyst" | "admin"; signOut?: string; csrf?: string; tenants?: string[] } | undefined;
 }

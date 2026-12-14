@@ -4,30 +4,103 @@
 
 Every symbol each published entry exports, as the emitted declarations describe it. Comments are left out, so documentation changes do not show here; a change to any line below is a change to the public API.
 
-1066 exports across 5 entries.
+1339 exports across 6 entries.
 
 ### Experimental
 
 Not covered by semver: may change in a minor release (docs/start/stability.md).
 
 - @osqd/hackerpot: AbuseIpdbOptions
+- @osqd/hackerpot: AnchorVerification
 - @osqd/hackerpot: AtRestEvidence
+- @osqd/hackerpot: AwsBlockPushConfig
+- @osqd/hackerpot: AwsIpSetRef
 - @osqd/hackerpot: AwsSecretsConfig
+- @osqd/hackerpot: AwsWafConnectorOptions
+- @osqd/hackerpot: AzureBlockPushConfig
 - @osqd/hackerpot: AzureSecretsConfig
+- @osqd/hackerpot: AzureWafConnectorOptions
+- @osqd/hackerpot: BACKUP_FORMAT
+- @osqd/hackerpot: BLOCK_PUSH_SPECIAL_RANGES
+- @osqd/hackerpot: BackupHeader
+- @osqd/hackerpot: BackupManifest
+- @osqd/hackerpot: BackupOptions
+- @osqd/hackerpot: BackupPart
+- @osqd/hackerpot: BackupPartSummary
+- @osqd/hackerpot: BackupRedis
+- @osqd/hackerpot: BackupResult
+- @osqd/hackerpot: BlockConnector
+- @osqd/hackerpot: BlockPushConfig
+- @osqd/hackerpot: BlockPushConnectorSetup
+- @osqd/hackerpot: BlockPushConnectorView
+- @osqd/hackerpot: BlockPushDependencies
+- @osqd/hackerpot: BlockPushEntry
+- @osqd/hackerpot: BlockPushEntryView
+- @osqd/hackerpot: BlockPushError
+- @osqd/hackerpot: BlockPushOptions
+- @osqd/hackerpot: BlockPushPolicy
+- @osqd/hackerpot: BlockPushPolicyConfig
+- @osqd/hackerpot: BlockPushRouteAnswer
+- @osqd/hackerpot: BlockPushRouteRequest
+- @osqd/hackerpot: BlockPushService
+- @osqd/hackerpot: CASE_LIMITS
+- @osqd/hackerpot: CASE_SEVERITIES
 - @osqd/hackerpot: COMPLIANCE_NOTICE
+- @osqd/hackerpot: CaseBreach
+- @osqd/hackerpot: CaseBreachEntry
+- @osqd/hackerpot: CaseBreachNotice
+- @osqd/hackerpot: CaseEscalationTarget
+- @osqd/hackerpot: CaseEvent
+- @osqd/hackerpot: CaseFile
+- @osqd/hackerpot: CaseIncidentRef
+- @osqd/hackerpot: CaseInput
+- @osqd/hackerpot: CaseListing
+- @osqd/hackerpot: CaseMembers
+- @osqd/hackerpot: CasePatch
+- @osqd/hackerpot: CaseQuery
+- @osqd/hackerpot: CaseRule
+- @osqd/hackerpot: CaseRuleConfig
+- @osqd/hackerpot: CaseService
+- @osqd/hackerpot: CaseServiceOptions
+- @osqd/hackerpot: CaseSeverity
+- @osqd/hackerpot: CaseSlaConfig
+- @osqd/hackerpot: CaseSlaState
+- @osqd/hackerpot: CaseSlaTarget
+- @osqd/hackerpot: CaseSummary
+- @osqd/hackerpot: CasesConfig
 - @osqd/hackerpot: ChannelEvidence
+- @osqd/hackerpot: CloudflareBlockPushConfig
+- @osqd/hackerpot: CloudflareConnectorOptions
+- @osqd/hackerpot: ClusterConfig
+- @osqd/hackerpot: ClusterCoordinator
+- @osqd/hackerpot: ClusterCounters
+- @osqd/hackerpot: ClusterStats
 - @osqd/hackerpot: ComplianceControl
 - @osqd/hackerpot: ComplianceReport
 - @osqd/hackerpot: ComplianceReportOptions
+- @osqd/hackerpot: ConnectorStats
 - @osqd/hackerpot: ControlReference
 - @osqd/hackerpot: CreatedHoneytoken
+- @osqd/hackerpot: DATA_KEY_FILE_FORMAT
+- @osqd/hackerpot: DEFAULT_MANAGEMENT_JWT_ALGORITHMS
 - @osqd/hackerpot: DEFAULT_MAX_VERSIONS
 - @osqd/hackerpot: DEFAULT_PROPOSAL_TTL_MS
 - @osqd/hackerpot: DOWN_AFTER_MS
 - @osqd/hackerpot: DRAFT_DEFAULTS
+- @osqd/hackerpot: DashboardSamlOptions
+- @osqd/hackerpot: DashboardScimOptions
+- @osqd/hackerpot: DataKeyEntry
+- @osqd/hackerpot: DataKeyFile
+- @osqd/hackerpot: DataKeyResolution
+- @osqd/hackerpot: DetectorRule
 - @osqd/hackerpot: DocumentTokenOptions
 - @osqd/hackerpot: DriftFinding
+- @osqd/hackerpot: EdlBlockPushConfig
+- @osqd/hackerpot: EdlConnector
+- @osqd/hackerpot: EdlConnectorOptions
+- @osqd/hackerpot: EdlFeed
 - @osqd/hackerpot: EnableFipsOptions
+- @osqd/hackerpot: ExclusiveRunner
 - @osqd/hackerpot: FAKE_AWS_ACCOUNT_ID
 - @osqd/hackerpot: FIPS_ECDH_CURVES
 - @osqd/hackerpot: FIPS_ID_TOKEN_ALGORITHMS
@@ -38,6 +111,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: FileHoneytokenRegistry
 - @osqd/hackerpot: FileHoneytokenRegistryOptions
 - @osqd/hackerpot: FilePolicyHistory
+- @osqd/hackerpot: FileScimStore
 - @osqd/hackerpot: FileTriageStore
 - @osqd/hackerpot: FileTriageStoreOptions
 - @osqd/hackerpot: FinishedSpan
@@ -60,6 +134,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: HoneytokenRegistry
 - @osqd/hackerpot: HoneytokenRegistryError
 - @osqd/hackerpot: HoneytokenRegistryOptions
+- @osqd/hackerpot: HoneytokenScopeError
 - @osqd/hackerpot: HoneytokenStatus
 - @osqd/hackerpot: HoneytokenView
 - @osqd/hackerpot: INTEL_EXPORT_SCOPE
@@ -68,11 +143,30 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: JiraDeployment
 - @osqd/hackerpot: JiraSink
 - @osqd/hackerpot: JiraSinkOptions
+- @osqd/hackerpot: KMS_SCHEMES
 - @osqd/hackerpot: KeyEvidence
+- @osqd/hackerpot: KeyService
+- @osqd/hackerpot: KmsReference
+- @osqd/hackerpot: KmsScheme
+- @osqd/hackerpot: LEASE_LIMITS
+- @osqd/hackerpot: LEASE_RELEASE_SCRIPT
+- @osqd/hackerpot: LEASE_RENEW_SCRIPT
 - @osqd/hackerpot: LITERAL_PREFIX
+- @osqd/hackerpot: LeaseGrant
+- @osqd/hackerpot: LeaseRedisClient
 - @osqd/hackerpot: LiveEvidence
+- @osqd/hackerpot: MANAGEMENT_API_PREFIX
+- @osqd/hackerpot: MANAGEMENT_API_VERSION
+- @osqd/hackerpot: MANAGEMENT_JWT_ALGORITHMS
+- @osqd/hackerpot: MANAGEMENT_OPERATIONS
+- @osqd/hackerpot: MANAGEMENT_SCHEMAS
 - @osqd/hackerpot: MAX_APPROVERS
+- @osqd/hackerpot: MAX_BACKUP_REDIS_BYTES
+- @osqd/hackerpot: MAX_BACKUP_REDIS_KEYS
+- @osqd/hackerpot: MAX_BLOCK_PUSH_ENTRIES
+- @osqd/hackerpot: MAX_BLOCK_PUSH_PENDING
 - @osqd/hackerpot: MAX_COUNTED_TENANTS
+- @osqd/hackerpot: MAX_DATA_KEYS
 - @osqd/hackerpot: MAX_HONEYTOKENS
 - @osqd/hackerpot: MAX_HONEYTOKEN_FIELD_CHARS
 - @osqd/hackerpot: MAX_KEPT_PROPOSALS
@@ -80,6 +174,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: MAX_MERGED_TIMELINE
 - @osqd/hackerpot: MAX_PENDING_PROPOSALS
 - @osqd/hackerpot: MAX_POLICY_VERSIONS
+- @osqd/hackerpot: MAX_RATE_BUCKETS
 - @osqd/hackerpot: MAX_REFERENCE_CHARS
 - @osqd/hackerpot: MAX_REPUTATION_CACHE
 - @osqd/hackerpot: MAX_REPUTATION_SCORE_BUMP
@@ -92,14 +187,25 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: MAX_SPANS_PER_TRACE
 - @osqd/hackerpot: MAX_TENANTS_PER_BINDING
 - @osqd/hackerpot: MIN_SUBSTRING_TOKEN_CHARS
+- @osqd/hackerpot: ManagementJwtAlgorithm
+- @osqd/hackerpot: ManagementJwtCheck
+- @osqd/hackerpot: ManagementJwtOptions
+- @osqd/hackerpot: ManagementJwtVerifier
+- @osqd/hackerpot: ManagementOperation
+- @osqd/hackerpot: ManagementRateLimitOptions
+- @osqd/hackerpot: ManagementRateLimiter
 - @osqd/hackerpot: MemoryHoneytokenRegistry
 - @osqd/hackerpot: MemoryPolicyHistory
+- @osqd/hackerpot: MemoryScimStore
 - @osqd/hackerpot: MemoryTriageStore
 - @osqd/hackerpot: MemoryTriageStoreOptions
 - @osqd/hackerpot: MergedSourceMember
 - @osqd/hackerpot: MergedSourceOptions
 - @osqd/hackerpot: OPEN_TRIAGE_STATUSES
 - @osqd/hackerpot: OPSGENIE_URLS
+- @osqd/hackerpot: OperatorLogAnchor
+- @osqd/hackerpot: OperatorLogAnchorOptions
+- @osqd/hackerpot: OperatorLogAnchorRecord
 - @osqd/hackerpot: OpsgenieAdapter
 - @osqd/hackerpot: OpsgenieConfig
 - @osqd/hackerpot: OpsgeniePriority
@@ -110,6 +216,12 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: OtlpExporter
 - @osqd/hackerpot: OtlpExporterOptions
 - @osqd/hackerpot: PAGERDUTY_EVENTS_URL
+- @osqd/hackerpot: PackAlgorithm
+- @osqd/hackerpot: PackManifest
+- @osqd/hackerpot: PackSignature
+- @osqd/hackerpot: PackSigner
+- @osqd/hackerpot: PackSource
+- @osqd/hackerpot: PackTestReport
 - @osqd/hackerpot: PagerDutyAdapter
 - @osqd/hackerpot: PagerDutyConfig
 - @osqd/hackerpot: PagerDutySeverity
@@ -121,10 +233,14 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: PagingGroupBy
 - @osqd/hackerpot: PagingGroupRef
 - @osqd/hackerpot: PagingLevel
+- @osqd/hackerpot: PagingRedisClient
 - @osqd/hackerpot: PagingResolution
+- @osqd/hackerpot: PagingSharedOptions
 - @osqd/hackerpot: PagingSink
 - @osqd/hackerpot: PagingSinkOptions
 - @osqd/hackerpot: PagingSinkStats
+- @osqd/hackerpot: PendingBlock
+- @osqd/hackerpot: PendingBlockView
 - @osqd/hackerpot: PolicyActor
 - @osqd/hackerpot: PolicyChangeError
 - @osqd/hackerpot: PolicyChangeSettings
@@ -147,9 +263,16 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: ProposalStatus
 - @osqd/hackerpot: ProposalView
 - @osqd/hackerpot: ProviderLimits
+- @osqd/hackerpot: RESIDENCY_SECTIONS
+- @osqd/hackerpot: RULE_LIMITS
+- @osqd/hackerpot: RateDecision
 - @osqd/hackerpot: RedisHoneytokenRegistry
 - @osqd/hackerpot: RedisHoneytokenRegistryOptions
+- @osqd/hackerpot: RedisLeaseCoordinator
+- @osqd/hackerpot: RedisLeaseCoordinatorOptions
 - @osqd/hackerpot: RedisPolicyHistory
+- @osqd/hackerpot: RedisScimStore
+- @osqd/hackerpot: RedisScimStoreOptions
 - @osqd/hackerpot: RedisTriageStore
 - @osqd/hackerpot: RedisTriageStoreOptions
 - @osqd/hackerpot: ReputationClass
@@ -161,10 +284,28 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: ReputationSource
 - @osqd/hackerpot: ReputationStats
 - @osqd/hackerpot: ReputationVerdict
+- @osqd/hackerpot: ResidencyConfig
+- @osqd/hackerpot: ResidencyEndpoint
+- @osqd/hackerpot: ResidencyReport
 - @osqd/hackerpot: ResolveSecretsOptions
+- @osqd/hackerpot: RestoreOptions
+- @osqd/hackerpot: RestoreReport
 - @osqd/hackerpot: RetentionEvidence
+- @osqd/hackerpot: RuleCondition
+- @osqd/hackerpot: RuleError
+- @osqd/hackerpot: RuleField
+- @osqd/hackerpot: RuleOp
+- @osqd/hackerpot: RulePack
+- @osqd/hackerpot: RuleTest
+- @osqd/hackerpot: RuleTestRequest
+- @osqd/hackerpot: RuleTestResult
+- @osqd/hackerpot: RulesConfig
 - @osqd/hackerpot: SECRET_SCHEMES
+- @osqd/hackerpot: SIGMA_FIELD_MAPPING
 - @osqd/hackerpot: STIX_MEDIA_TYPE
+- @osqd/hackerpot: ScimDirectoryStore
+- @osqd/hackerpot: ScimGroupRecord
+- @osqd/hackerpot: ScimUserRecord
 - @osqd/hackerpot: SecretCheck
 - @osqd/hackerpot: SecretReference
 - @osqd/hackerpot: SecretReferenceError
@@ -180,6 +321,9 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: ServiceNowSinkOptions
 - @osqd/hackerpot: ShadowReport
 - @osqd/hackerpot: ShadowSample
+- @osqd/hackerpot: SigmaExportOptions
+- @osqd/hackerpot: SigmaFile
+- @osqd/hackerpot: SingleReplicaCoordinator
 - @osqd/hackerpot: SpanAttributeValue
 - @osqd/hackerpot: SpanKind
 - @osqd/hackerpot: SpanKindValue
@@ -194,9 +338,12 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: TAXII_MEDIA_TYPE
 - @osqd/hackerpot: TRIAGE_LIMITS
 - @osqd/hackerpot: TRIAGE_STATUSES
+- @osqd/hackerpot: TarLimits
 - @osqd/hackerpot: TaxiiRequest
 - @osqd/hackerpot: TaxiiResponse
 - @osqd/hackerpot: TenantStoreView
+- @osqd/hackerpot: TimeStampResponse
+- @osqd/hackerpot: TimeStampVerification
 - @osqd/hackerpot: TokenMatch
 - @osqd/hackerpot: TraceContext
 - @osqd/hackerpot: TraceRecording
@@ -209,6 +356,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: TriageQuery
 - @osqd/hackerpot: TriageRecord
 - @osqd/hackerpot: TriageRedisClient
+- @osqd/hackerpot: TriageScope
 - @osqd/hackerpot: TriageService
 - @osqd/hackerpot: TriageServiceOptions
 - @osqd/hackerpot: TriageStatus
@@ -216,26 +364,54 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: TriageSubject
 - @osqd/hackerpot: TriageSummary
 - @osqd/hackerpot: VaultSecretsConfig
+- @osqd/hackerpot: VerifiedManagementToken
+- @osqd/hackerpot: VerifiedTimeStamp
+- @osqd/hackerpot: VerifyPackOptions
+- @osqd/hackerpot: WebhookEscalation
+- @osqd/hackerpot: WebhookEscalationOptions
+- @osqd/hackerpot: WrappedDataKey
 - @osqd/hackerpot: abuseIpdbProvider
 - @osqd/hackerpot: adfDocument
 - @osqd/hackerpot: alertSuppressed
+- @osqd/hackerpot: anchorsPathFor
+- @osqd/hackerpot: appendAnchor
+- @osqd/hackerpot: applyDataKeys
 - @osqd/hackerpot: applyRegisteredToken
+- @osqd/hackerpot: awsWafConnector
+- @osqd/hackerpot: azureWafConnector
 - @osqd/hackerpot: buildComplianceReport
 - @osqd/hackerpot: buildDocx
 - @osqd/hackerpot: buildHtmlDocument
+- @osqd/hackerpot: buildOpenApiDocument
+- @osqd/hackerpot: buildTimeStampRequest
+- @osqd/hackerpot: caseSlaState
 - @osqd/hackerpot: caseSubject
+- @osqd/hackerpot: caseTenant
 - @osqd/hackerpot: checkSecretReferences
+- @osqd/hackerpot: classifyHost
+- @osqd/hackerpot: cloudflareConnector
+- @osqd/hackerpot: configuredRulePacks
+- @osqd/hackerpot: createBackup
+- @osqd/hackerpot: createBlockPush
+- @osqd/hackerpot: createCaseService
+- @osqd/hackerpot: createClusterCoordinator
 - @osqd/hackerpot: createHoneytoken
 - @osqd/hackerpot: createOtelExporter
 - @osqd/hackerpot: dashboardLink
+- @osqd/hackerpot: dataKeyFilePath
+- @osqd/hackerpot: defaultReplicaId
+- @osqd/hackerpot: defaultResidencyConfig
 - @osqd/hackerpot: describeReputation
 - @osqd/hackerpot: detectDrift
 - @osqd/hackerpot: diffPolicies
 - @osqd/hackerpot: draftRules
 - @osqd/hackerpot: draftSpec
+- @osqd/hackerpot: edlConnector
 - @osqd/hackerpot: effectiveTenants
 - @osqd/hackerpot: enableFipsMode
+- @osqd/hackerpot: enforceResidency
 - @osqd/hackerpot: expandTenantTemplate
+- @osqd/hackerpot: exportSigma
 - @osqd/hackerpot: fipsMode
 - @osqd/hackerpot: formatPolicyDiff
 - @osqd/hackerpot: formatTraceparent
@@ -243,16 +419,29 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: globMatch
 - @osqd/hackerpot: greyNoiseProvider
 - @osqd/hackerpot: groupKey
+- @osqd/hackerpot: handleBlockPushRoute
 - @osqd/hackerpot: handleTaxii
 - @osqd/hackerpot: honeytokenAwareStore
+- @osqd/hackerpot: honeytokenInScope
 - @osqd/hackerpot: honeytokenView
 - @osqd/hackerpot: inTenantScope
 - @osqd/hackerpot: incidentSubject
+- @osqd/hackerpot: ipv6Slash64
+- @osqd/hackerpot: isBlockPushRoute
+- @osqd/hackerpot: isCaseSeverity
 - @osqd/hackerpot: isSecretReference
 - @osqd/hackerpot: isTriageStatus
 - @osqd/hackerpot: isWatched
 - @osqd/hackerpot: jiraWikiText
+- @osqd/hackerpot: jwtActorName
+- @osqd/hackerpot: keyIdOf
+- @osqd/hackerpot: leaseTimingProblem
 - @osqd/hackerpot: loadResolvedConfig
+- @osqd/hackerpot: loadRulePack
+- @osqd/hackerpot: loadRulePacks
+- @osqd/hackerpot: loadSigners
+- @osqd/hackerpot: looksLikeJwt
+- @osqd/hackerpot: managementJwtProblem
 - @osqd/hackerpot: mergeActors
 - @osqd/hackerpot: mergeExpositions
 - @osqd/hackerpot: mergeHoneytoken
@@ -261,27 +450,95 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: mergeStats
 - @osqd/hackerpot: mergedSource
 - @osqd/hackerpot: normalizeSpec
+- @osqd/hackerpot: operationAccess
+- @osqd/hackerpot: packDetectors
 - @osqd/hackerpot: pagingContent
+- @osqd/hackerpot: pagingEscalation
 - @osqd/hackerpot: pagingLevel
 - @osqd/hackerpot: parseCreateRequest
+- @osqd/hackerpot: parseDetectorRules
+- @osqd/hackerpot: parseKmsReference
 - @osqd/hackerpot: parseOpsgenieResponder
+- @osqd/hackerpot: parsePack
+- @osqd/hackerpot: parseRuleTests
 - @osqd/hackerpot: parseSecretReference
 - @osqd/hackerpot: parseTenantParam
+- @osqd/hackerpot: parseTimeStampResponse
 - @osqd/hackerpot: parseTraceparent
 - @osqd/hackerpot: policyHash
+- @osqd/hackerpot: pruneRetiredDataKeys
+- @osqd/hackerpot: readAnchors
+- @osqd/hackerpot: readDataKeyFile
+- @osqd/hackerpot: readPackSource
+- @osqd/hackerpot: readTar
+- @osqd/hackerpot: regexProblem
 - @osqd/hackerpot: renderComplianceHtml
 - @osqd/hackerpot: renderComplianceMarkdown
+- @osqd/hackerpot: replicaIdProblem
+- @osqd/hackerpot: requestTimestamp
+- @osqd/hackerpot: residencyReport
 - @osqd/hackerpot: resolveConfigSecrets
+- @osqd/hackerpot: restoreBackup
 - @osqd/hackerpot: retireHoneytoken
+- @osqd/hackerpot: rotateDataKey
+- @osqd/hackerpot: ruleDetector
+- @osqd/hackerpot: runPackTests
 - @osqd/hackerpot: sanitizeHoneytoken
 - @osqd/hackerpot: serviceNowBaseUrl
 - @osqd/hackerpot: serviceNowText
+- @osqd/hackerpot: signPack
+- @osqd/hackerpot: signerFromPem
 - @osqd/hackerpot: tenantListProblem
 - @osqd/hackerpot: tenantNameProblem
 - @osqd/hackerpot: tenantOf
 - @osqd/hackerpot: tenantView
 - @osqd/hackerpot: tokenFingerprint
+- @osqd/hackerpot: unversionedPath
+- @osqd/hackerpot: valueKey
+- @osqd/hackerpot: verifyAnchors
+- @osqd/hackerpot: verifyPack
+- @osqd/hackerpot: verifyTimeStampToken
+- @osqd/hackerpot: withCaseRules
 - @osqd/hackerpot: withSuppressions
+- @osqd/hackerpot: writeTar
+- @osqd/hackerpot/client: BlockPushConnectorView
+- @osqd/hackerpot/client: BlockPushEntryView
+- @osqd/hackerpot/client: CallOptions
+- @osqd/hackerpot/client: CaseBreachEntry
+- @osqd/hackerpot/client: CaseChange
+- @osqd/hackerpot/client: CaseDraft
+- @osqd/hackerpot/client: CaseFile
+- @osqd/hackerpot/client: CaseListQuery
+- @osqd/hackerpot/client: CaseListing
+- @osqd/hackerpot/client: CaseSeverity
+- @osqd/hackerpot/client: CaseSlaState
+- @osqd/hackerpot/client: CaseView
+- @osqd/hackerpot/client: CreatedHoneytoken
+- @osqd/hackerpot/client: HoneytokenRequest
+- @osqd/hackerpot/client: HoneytokenView
+- @osqd/hackerpot/client: IncidentListQuery
+- @osqd/hackerpot/client: IncidentStream
+- @osqd/hackerpot/client: ManagementApiError
+- @osqd/hackerpot/client: ManagementClient
+- @osqd/hackerpot/client: ManagementClientOptions
+- @osqd/hackerpot/client: OperatorLogListQuery
+- @osqd/hackerpot/client: PendingBlockView
+- @osqd/hackerpot/client: PolicyChangeOutcome
+- @osqd/hackerpot/client: PolicyChangeSettings
+- @osqd/hackerpot/client: PolicyDiff
+- @osqd/hackerpot/client: PolicyDraft
+- @osqd/hackerpot/client: PolicyVersion
+- @osqd/hackerpot/client: ProposalView
+- @osqd/hackerpot/client: StreamMessage
+- @osqd/hackerpot/client: Suppression
+- @osqd/hackerpot/client: SuppressionInput
+- @osqd/hackerpot/client: TriageListQuery
+- @osqd/hackerpot/client: TriagePatch
+- @osqd/hackerpot/client: TriageRecord
+- @osqd/hackerpot/client: TriageStatus
+- @osqd/hackerpot/client: TriageSummary
+- @osqd/hackerpot/client: TriageTarget
+- @osqd/hackerpot/client: createManagementClient
 
 ### Deprecated
 
@@ -300,7 +557,7 @@ Still supported, removed in the next major.
 
 ## @osqd/hackerpot
 
-980 exports.
+1203 exports.
 
 ### ADMIN_ROUTES
 
@@ -437,6 +694,25 @@ interface ActorLabelsOptions {
 
 ```ts
 type AlertFormat = "hackerpot" | "slack" | "discord";
+```
+
+### AnchorVerification (experimental)
+
+```ts
+interface AnchorVerification {
+    ok: boolean;
+    verified: number;
+    outside: number;
+    latest?: {
+        seq: number;
+        genTime: string;
+    };
+    problems: Array<{
+        seq: number | undefined;
+        line: number;
+        reason: string;
+    }>;
+}
 ```
 
 ### AnomalySeverity
@@ -603,6 +879,31 @@ interface AuthenticatedKey {
     name: string;
     scopes: ReadonlySet<ManagementScope>;
     tenants?: ReadonlySet<string> | undefined;
+    rateLimit?: number | undefined;
+}
+```
+
+### AwsBlockPushConfig (experimental)
+
+```ts
+interface AwsBlockPushConfig extends BlockPushPolicyConfig {
+    enabled: boolean;
+    region: string;
+    scope: "REGIONAL" | "CLOUDFRONT";
+    ipSetName: string;
+    ipSetId: string;
+    ipSetV6Name: string;
+    ipSetV6Id: string;
+    endpoint: string;
+}
+```
+
+### AwsIpSetRef (experimental)
+
+```ts
+interface AwsIpSetRef {
+    name: string;
+    id: string;
 }
 ```
 
@@ -613,8 +914,40 @@ interface AwsSecretsConfig {
     region: string;
     endpoint: string;
     stsEndpoint: string;
+    kmsEndpoint: string;
     imdsEndpoint: string;
     credentials: "auto" | "env" | "web-identity" | "imds";
+}
+```
+
+### AwsWafConnectorOptions (experimental)
+
+```ts
+interface AwsWafConnectorOptions {
+    region: string;
+    scope: "REGIONAL" | "CLOUDFRONT";
+    ipv4: AwsIpSetRef;
+    ipv6?: AwsIpSetRef | undefined;
+    credentials: () => Promise<AwsCredentials>;
+    onCredentialsRefused?: () => void;
+    endpoint?: string;
+    timeoutMs?: number;
+    now?: () => number;
+}
+```
+
+### AzureBlockPushConfig (experimental)
+
+```ts
+interface AzureBlockPushConfig extends BlockPushPolicyConfig {
+    enabled: boolean;
+    kind: "front-door" | "application-gateway";
+    subscriptionId: string;
+    resourceGroup: string;
+    policyName: string;
+    ruleName: string;
+    priority: number;
+    endpoint: string;
 }
 ```
 
@@ -634,10 +967,153 @@ interface AzureSecretsConfig {
 }
 ```
 
+### AzureWafConnectorOptions (experimental)
+
+```ts
+interface AzureWafConnectorOptions {
+    kind: "front-door" | "application-gateway";
+    subscriptionId: string;
+    resourceGroup: string;
+    policyName: string;
+    ruleName: string;
+    priority: number;
+    token: () => Promise<string>;
+    onTokenRefused?: () => void;
+    endpoint?: string;
+    timeoutMs?: number;
+}
+```
+
+### BACKUP_FORMAT (experimental)
+
+```ts
+const BACKUP_FORMAT = "hackerpot-backup/1";
+```
+
+### BLOCK_PUSH_SPECIAL_RANGES (experimental)
+
+```ts
+const BLOCK_PUSH_SPECIAL_RANGES: readonly string[];
+```
+
+### BackupHeader (experimental)
+
+```ts
+interface BackupHeader {
+    format: typeof BACKUP_FORMAT;
+    created: string;
+    version: string;
+    configHash: string;
+    sensor: {
+        id: string;
+        tenant: string;
+    };
+    encryption: {
+        mode: "none";
+    } | {
+        mode: "key";
+        keyId: string;
+        storeKeyId: string;
+        sealed: string;
+    } | ({
+        mode: "kms";
+        keyId: string;
+    } & WrappedDataKey);
+}
+```
+
+### BackupManifest (experimental)
+
+```ts
+interface BackupManifest {
+    p: "manifest";
+    header: string;
+    parts: Partial<Record<BackupPart, BackupPartSummary>>;
+    oplog?: {
+        ok: boolean;
+        entries: number;
+        head: string | undefined;
+        anchor: string | undefined;
+        problem?: string;
+    };
+    skipped: Array<{
+        part: string;
+        reason: string;
+    }>;
+}
+```
+
+### BackupOptions (experimental)
+
+```ts
+interface BackupOptions {
+    hits?: boolean;
+    plain?: boolean;
+    redis?: BackupRedis | undefined;
+    keys?: KeyService;
+    note?: (message: string) => void;
+    now?: () => Date;
+}
+```
+
+### BackupPart (experimental)
+
+```ts
+type BackupPart = "honeytokens" | "triage" | "policy-history" | "oplog" | "hits" | "redis";
+```
+
+### BackupPartSummary (experimental)
+
+```ts
+interface BackupPartSummary {
+    records: number;
+    sha256: string;
+}
+```
+
+### BackupRedis (experimental)
+
+```ts
+interface BackupRedis {
+    scan(cursor: string, match: "MATCH", pattern: string, count: "COUNT", n: number): Promise<[
+        string,
+        string[]
+    ]>;
+    dumpBuffer(key: string): Promise<Buffer | null>;
+    pttl(key: string): Promise<number>;
+    restore(key: string, ttl: number, payload: Buffer, replace: "REPLACE"): Promise<unknown>;
+    exists(...keys: string[]): Promise<number>;
+}
+```
+
+### BackupResult (experimental)
+
+```ts
+interface BackupResult {
+    path: string;
+    header: BackupHeader;
+    manifest: BackupManifest;
+}
+```
+
 ### BaselineSnapshot (deprecated)
 
 ```ts
 type BaselineSnapshot = SiteProfileSnapshot;
+```
+
+### BlockConnector (experimental)
+
+```ts
+interface BlockConnector {
+    readonly id: string;
+    readonly maxBatch: number;
+    readonly vendorMaxEntries?: number | undefined;
+    readonly volatile?: boolean | undefined;
+    valueFor(address: string): string | undefined;
+    add(entries: readonly BlockPushEntry[]): Promise<Record<string, string> | undefined>;
+    remove(entries: readonly BlockPushEntry[]): Promise<void>;
+}
 ```
 
 ### BlockEnforcer
@@ -654,6 +1130,239 @@ interface BlockOptions {
     status?: number;
     body?: string;
     sendRetryAfter?: boolean;
+}
+```
+
+### BlockPushConfig (experimental)
+
+```ts
+interface BlockPushConfig extends BlockPushPolicyConfig {
+    enabled: boolean;
+    neverBlock: string[];
+    skipCrawlers: boolean;
+    requireApproval: boolean;
+    approversMin: number;
+    approvalTtlSeconds: number;
+    maxPending: number;
+    batchSize: number;
+    flushIntervalMs: number;
+    maxAttempts: number;
+    timeoutMs: number;
+    statePath: string;
+    cloudflare: CloudflareBlockPushConfig;
+    aws: AwsBlockPushConfig;
+    azure: AzureBlockPushConfig;
+    edl: EdlBlockPushConfig;
+}
+```
+
+### BlockPushConnectorSetup (experimental)
+
+```ts
+interface BlockPushConnectorSetup {
+    connector: BlockConnector;
+    policy: BlockPushPolicy;
+    maxCallsPerMinute: number;
+}
+```
+
+### BlockPushConnectorView (experimental)
+
+```ts
+interface BlockPushConnectorView {
+    id: string;
+    dryRun: boolean;
+    requireProof: boolean;
+    minScore: number;
+    ttlSeconds: number;
+    maxEntries: number;
+    maxCallsPerMinute: number;
+    entries: number;
+    queuedAdds: number;
+    queuedRemovals: number;
+    stats: ConnectorStats;
+}
+```
+
+### BlockPushDependencies (experimental)
+
+```ts
+interface BlockPushDependencies {
+    operatorLog?: OperatorLog;
+    isAllowlisted?: (ip: string) => boolean;
+    crawlerRanges?: CrawlerRanges;
+    onError?: (error: Error, connector?: string) => void;
+    onEvent?: (event: Record<string, unknown>) => void;
+    env?: NodeJS.ProcessEnv;
+}
+```
+
+### BlockPushEntry (experimental)
+
+```ts
+interface BlockPushEntry {
+    value: string;
+    address: string;
+    addedAt: number;
+    expiresAt: number;
+    score: number;
+    proof: boolean;
+    detectors: string[];
+    hit?: string | undefined;
+    approvedBy?: string[] | undefined;
+    ref?: string | undefined;
+}
+```
+
+### BlockPushEntryView (experimental)
+
+```ts
+interface BlockPushEntryView extends BlockPushEntry {
+    connector: string;
+    state: "active" | "queued" | "removing";
+}
+```
+
+### BlockPushError (experimental)
+
+```ts
+class BlockPushError extends Error {
+    readonly status: 400 | 403 | 404 | 409;
+    constructor(status: 400 | 403 | 404 | 409, message: string);
+}
+```
+
+### BlockPushOptions (experimental)
+
+```ts
+interface BlockPushOptions {
+    connectors: BlockPushConnectorSetup[];
+    requireApproval?: boolean;
+    approversMin?: number;
+    approvalTtlMs?: number;
+    maxPending?: number;
+    batchSize?: number;
+    flushIntervalMs?: number;
+    maxAttempts?: number;
+    neverBlock?: string[];
+    isAllowlisted?: (ip: string) => boolean;
+    isCrawler?: (ip: string) => boolean;
+    statePath?: string;
+    operatorLog?: OperatorLog;
+    clock?: Clock;
+    onError?: (error: Error, connector?: string) => void;
+    onEvent?: (event: Record<string, unknown>) => void;
+}
+```
+
+### BlockPushPolicy (experimental)
+
+```ts
+interface BlockPushPolicy {
+    requireProof: boolean;
+    minScore: number;
+    ttlMs: number;
+    maxEntries: number;
+    dryRun: boolean;
+}
+```
+
+### BlockPushPolicyConfig (experimental)
+
+```ts
+interface BlockPushPolicyConfig {
+    dryRun: boolean;
+    requireProof: boolean;
+    minScore: number;
+    ttlSeconds: number;
+    maxEntries: number;
+    maxCallsPerMinute: number;
+}
+```
+
+### BlockPushRouteAnswer (experimental)
+
+```ts
+interface BlockPushRouteAnswer {
+    status: number;
+    body?: Record<string, unknown>;
+    text?: string;
+    headers?: Record<string, string>;
+}
+```
+
+### BlockPushRouteRequest (experimental)
+
+```ts
+interface BlockPushRouteRequest {
+    method: string;
+    path: string;
+    search: URLSearchParams;
+    key: string | undefined;
+    ifNoneMatch?: string | undefined;
+    body: () => Promise<string | undefined>;
+}
+```
+
+### BlockPushService (experimental)
+
+```ts
+class BlockPushService {
+    private readonly options;
+    readonly requireApproval: boolean;
+    readonly approversMin: number;
+    private readonly approvalTtlMs;
+    private readonly maxPending;
+    private readonly flushIntervalMs;
+    private readonly maxAttempts;
+    private readonly states;
+    private readonly neverBlock;
+    private readonly special;
+    private readonly pendingByAddress;
+    private readonly heldBack;
+    private readonly skipped;
+    private readonly clock;
+    private readonly oplog;
+    private timer;
+    private dirty;
+    private saving;
+    private flushing;
+    constructor(options: BlockPushOptions);
+    get connectorIds(): string[];
+    start(): Promise<void>;
+    close(): Promise<void>;
+    private error;
+    private event;
+    private skip;
+    private neverReason;
+    private isHeldBack;
+    private holdBack;
+    observe(hit: HoneypotHit): void;
+    private queuePending;
+    private sweepPending;
+    private admit;
+    flush(): Promise<void>;
+    private flushConnector;
+    private failure;
+    private addBatch;
+    private removeBatch;
+    private record;
+    nominate(addressText: string, actor: PolicyActor, reason?: string): PendingBlockView;
+    private findPending;
+    approve(id: string, actor: PolicyActor, note?: string): PendingBlockView;
+    reject(id: string, actor: PolicyActor, note?: string): PendingBlockView;
+    unblock(addressText: string, actor: string): {
+        address: string;
+        connectors: string[];
+    };
+    private view;
+    pending(): PendingBlockView[];
+    entries(connector?: string, limit?: number): BlockPushEntryView[];
+    connectors(): BlockPushConnectorView[];
+    skippedCounts(): Record<string, number>;
+    metricsText(): string;
+    private save;
+    private load;
 }
 ```
 
@@ -747,6 +1456,36 @@ interface BuiltTriage {
 type BypassReason = "allowlist" | "service-token" | "ignored-path";
 ```
 
+### CASE_LIMITS (experimental)
+
+```ts
+const CASE_LIMITS: {
+    readonly maxCases: 100000;
+    readonly maxIncidents: 5000;
+    readonly maxImplicit: 500;
+    readonly maxTimeline: 2000;
+    readonly maxLinks: 50;
+    readonly maxTags: 20;
+    readonly maxTagChars: 64;
+    readonly maxTitleChars: 200;
+    readonly maxRules: 100;
+    readonly maxQueue: 100000;
+    readonly maxBulk: 500;
+    readonly maxTargetSeconds: number;
+};
+```
+
+### CASE_SEVERITIES (experimental)
+
+```ts
+const CASE_SEVERITIES: readonly [
+    "low",
+    "medium",
+    "high",
+    "critical"
+];
+```
+
 ### CERTAINTY_WEIGHT
 
 ```ts
@@ -784,6 +1523,396 @@ interface CachingResolverOptions {
     errorTtlMs?: number;
     max?: number;
     inFlightTtlMs?: number;
+}
+```
+
+### CaseBreach (experimental)
+
+```ts
+interface CaseBreach {
+    kind: "acknowledge" | "resolve";
+    severity: CaseSeverity;
+    dueAt: string;
+    at: string;
+    escalated: string[];
+}
+```
+
+### CaseBreachEntry (experimental)
+
+```ts
+type CaseBreachEntry = CaseBreach & {
+    caseId: string;
+    title: string;
+    status: TriageStatus;
+};
+```
+
+### CaseBreachNotice (experimental)
+
+```ts
+interface CaseBreachNotice {
+    caseId: string;
+    title: string;
+    severity: CaseSeverity;
+    kind: CaseBreachKind;
+    dueAt: string;
+    at: string;
+    status: string;
+    owner?: string | undefined;
+    group?: string | undefined;
+    tags: string[];
+    tenant?: string | undefined;
+    incidents: number;
+    link?: string | undefined;
+}
+```
+
+### CaseEscalationTarget (experimental)
+
+```ts
+interface CaseEscalationTarget {
+    readonly id: string;
+    escalate(notice: CaseBreachNotice): void | Promise<void>;
+}
+```
+
+### CaseEvent (experimental)
+
+```ts
+interface CaseEvent {
+    at: string;
+    by: string;
+    type: CaseEventType;
+    detail?: string;
+}
+```
+
+### CaseFile (experimental)
+
+```ts
+interface CaseFile {
+    id: string;
+    title: string;
+    severity: CaseSeverity;
+    status: TriageStatus;
+    owner?: string;
+    group?: string;
+    tags: string[];
+    tenant?: string;
+    incidents: string[];
+    cases: string[];
+    links: string[];
+    mergedInto?: string;
+    rule?: string;
+    key?: string;
+    createdAt: string;
+    createdBy: string;
+    updatedAt: string;
+    updatedBy: string;
+    firstActivity: string;
+    lastActivity: string;
+    acknowledgedAt?: string;
+    resolvedAt?: string;
+    breaches: CaseBreach[];
+    comments: TriageComment[];
+    timeline: CaseEvent[];
+    timelineDropped: number;
+}
+```
+
+### CaseIncidentRef (experimental)
+
+```ts
+interface CaseIncidentRef {
+    id: string;
+    tenant?: string | undefined;
+    at?: string | undefined;
+}
+```
+
+### CaseInput (experimental)
+
+```ts
+interface CaseInput {
+    title: string;
+    severity?: CaseSeverity;
+    owner?: string;
+    group?: string;
+    tags?: string[];
+}
+```
+
+### CaseListing (experimental)
+
+```ts
+type CaseListing = CaseSummary & {
+    sla: CaseSlaState;
+};
+```
+
+### CaseMembers (experimental)
+
+```ts
+interface CaseMembers {
+    incidents?: readonly CaseIncidentRef[];
+    cases?: readonly string[];
+    caseFiles?: readonly string[];
+}
+```
+
+### CasePatch (experimental)
+
+```ts
+interface CasePatch {
+    title?: string;
+    severity?: CaseSeverity;
+    status?: TriageStatus;
+    owner?: string | null;
+    group?: string | null;
+    tags?: string[];
+}
+```
+
+### CaseQuery (experimental)
+
+```ts
+interface CaseQuery {
+    status?: TriageStatus;
+    open?: boolean;
+    severity?: CaseSeverity;
+    owner?: string;
+    group?: string;
+    tag?: string;
+    merged?: boolean;
+    limit?: number;
+}
+```
+
+### CaseRule (experimental)
+
+```ts
+interface CaseRule {
+    name: string;
+    detector?: readonly string[];
+    site?: readonly string[];
+    sensorTag?: readonly string[];
+    tenant?: readonly string[];
+    minScore?: number;
+    severity: CaseSeverity;
+    owner?: string;
+    group?: string;
+    tags?: readonly string[];
+    groupBy?: "source" | "actor" | "rule";
+    title?: string;
+}
+```
+
+### CaseRuleConfig (experimental)
+
+```ts
+interface CaseRuleConfig {
+    name: string;
+    detector: string[];
+    site: string[];
+    sensorTag: string[];
+    tenant: string[];
+    minScore: number;
+    severity: CaseSeverity;
+    owner: string;
+    group: string;
+    tags: string[];
+    groupBy: "source" | "actor" | "rule";
+    title: string;
+}
+```
+
+### CaseService (experimental)
+
+```ts
+class CaseService {
+    readonly store: TriageStore;
+    private readonly oplog;
+    private readonly clock;
+    readonly maxIncidents: number;
+    readonly maxTimeline: number;
+    readonly maxComments: number;
+    readonly maxCommentChars: number;
+    readonly sla: Partial<Record<CaseSeverity, CaseSlaTarget>>;
+    private readonly checkMs;
+    private readonly escalation;
+    private readonly maxEscalationsPerHour;
+    readonly rules: readonly CaseRule[];
+    private readonly maxQueue;
+    private readonly isLeader;
+    private readonly dashboardUrl;
+    private readonly onError;
+    private timer;
+    private keyIndex;
+    private queue;
+    private draining;
+    private escalationTimes;
+    private readonly breachCounts;
+    private readonly escalationCounts;
+    private readonly ruleCounts;
+    private escalationsSuppressed;
+    private queueDropped;
+    private open;
+    constructor(options: CaseServiceOptions);
+    start(): Promise<void>;
+    close(): Promise<void>;
+    private report;
+    private now;
+    private iso;
+    private log;
+    private load;
+    private save;
+    private all;
+    private isOpen;
+    private event;
+    private newId;
+    get(id: string): Promise<CaseFile>;
+    slaState(record: CaseFile): CaseSlaState;
+    list(query?: CaseQuery): Promise<CaseListing[]>;
+    breaches(limit?: number): Promise<CaseBreachEntry[]>;
+    static parseInput(body: unknown): CaseInput;
+    static parsePatch(body: unknown): CasePatch;
+    static parseImplicit(value: unknown): string[];
+    create(input: CaseInput, by: string, members?: CaseMembers, extra?: Partial<Pick<CaseFile, "rule" | "key">>): Promise<CaseFile>;
+    private createCase;
+    update(id: string, patch: CasePatch, by: string): Promise<CaseFile>;
+    private applyPatch;
+    bulk(ids: readonly string[], patch: CasePatch, by: string): Promise<{
+        updated: number;
+        missing: number;
+    }>;
+    comment(id: string, text: unknown, by: string): Promise<CaseFile>;
+    merge(id: string, members: CaseMembers, by: string): Promise<CaseFile>;
+    private claim;
+    split(id: string, members: Pick<CaseMembers, "incidents" | "cases">, by: string, into?: CaseInput): Promise<{
+        case: CaseFile;
+        created?: CaseFile;
+    }>;
+    link(id: string, other: string, by: string, remove?: boolean): Promise<CaseFile>;
+    check(): Promise<{
+        breaches: number;
+        escalated: number;
+    }>;
+    private spendEscalation;
+    private notice;
+    private escalate;
+    observe(hit: HoneypotHit): void;
+    idle(): Promise<void>;
+    private drain;
+    matchRule(hit: Pick<Observed, "detectors" | "site" | "tags" | "tenant" | "totalScore">): CaseRule | undefined;
+    private applyRules;
+    refresh(): Promise<void>;
+    private recount;
+    private rebuild;
+    exportSubject(addresses: readonly string[]): Promise<CaseFile[]>;
+    eraseSubject(addresses: readonly string[]): Promise<SubjectErasure>;
+    counters(): {
+        open: Record<CaseSeverity, number>;
+        breaches: Record<string, number>;
+        escalations: Record<string, {
+            sent: number;
+            failed: number;
+        }>;
+        escalationsSuppressed: number;
+        rules: Record<string, number>;
+        queueDropped: number;
+        queued: number;
+    };
+    metricsText(): string;
+}
+```
+
+### CaseServiceOptions (experimental)
+
+```ts
+interface CaseServiceOptions {
+    store: TriageStore;
+    operatorLog?: OperatorLog;
+    clock?: Clock;
+    maxIncidents?: number;
+    maxTimeline?: number;
+    maxComments?: number;
+    maxCommentChars?: number;
+    sla?: Partial<Record<CaseSeverity, CaseSlaTarget>>;
+    checkMs?: number;
+    escalation?: readonly CaseEscalationTarget[] | (() => readonly CaseEscalationTarget[]);
+    maxEscalationsPerHour?: number;
+    rules?: readonly CaseRule[];
+    maxQueue?: number;
+    isLeader?: () => boolean;
+    dashboardUrl?: string;
+    onError?: (error: Error) => void;
+}
+```
+
+### CaseSeverity (experimental)
+
+```ts
+type CaseSeverity = (typeof CASE_SEVERITIES)[number];
+```
+
+### CaseSlaConfig (experimental)
+
+```ts
+interface CaseSlaConfig {
+    acknowledgeSeconds: number;
+    resolveSeconds: number;
+}
+```
+
+### CaseSlaState (experimental)
+
+```ts
+interface CaseSlaState {
+    acknowledgeDue?: string;
+    resolveDue?: string;
+    remainingMs?: number;
+    breached: CaseBreachKind[];
+}
+```
+
+### CaseSlaTarget (experimental)
+
+```ts
+interface CaseSlaTarget {
+    acknowledgeMs?: number;
+    resolveMs?: number;
+}
+```
+
+### CaseSummary (experimental)
+
+```ts
+type CaseSummary = Omit<CaseFile, "comments" | "timeline"> & {
+    commentCount: number;
+    incidentCount: number;
+};
+```
+
+### CasesConfig (experimental)
+
+```ts
+interface CasesConfig {
+    enabled: boolean;
+    maxCases: number;
+    maxIncidents: number;
+    maxTimeline: number;
+    checkSeconds: number;
+    maxQueue: number;
+    sla: Record<CaseSeverity, CaseSlaConfig>;
+    escalation: {
+        webhookUrl: string;
+        webhookSecret: string;
+        timeoutMs: number;
+        paging: Array<"pagerduty" | "opsgenie" | "servicenow" | "jira">;
+        maxPerHour: number;
+    };
+    rules: CaseRuleConfig[];
 }
 ```
 
@@ -861,6 +1990,84 @@ type ClientAuthMode = "none" | "optional" | "require";
 ```ts
 interface Clock {
     now(): number;
+}
+```
+
+### CloudflareBlockPushConfig (experimental)
+
+```ts
+interface CloudflareBlockPushConfig extends BlockPushPolicyConfig {
+    enabled: boolean;
+    mode: "list" | "access_rules";
+    apiToken: string;
+    accountId: string;
+    listId: string;
+    zoneId: string;
+    endpoint: string;
+}
+```
+
+### CloudflareConnectorOptions (experimental)
+
+```ts
+interface CloudflareConnectorOptions {
+    mode: "list" | "access_rules";
+    apiToken: string;
+    accountId: string;
+    listId: string;
+    zoneId: string;
+    endpoint?: string;
+    timeoutMs?: number;
+}
+```
+
+### ClusterConfig (experimental)
+
+```ts
+interface ClusterConfig {
+    enabled: boolean;
+    leaseMs: number;
+    renewMs: number;
+    replicaId: string;
+}
+```
+
+### ClusterCoordinator (experimental)
+
+```ts
+interface ClusterCoordinator {
+    readonly replicaId: string;
+    readonly coordinated: boolean;
+    isLeader(): boolean;
+    runExclusive<T>(job: (lease: LeaseGrant) => Promise<T>): Promise<T | undefined>;
+    stats(): ClusterStats;
+    start(): void;
+    close(): Promise<void>;
+}
+```
+
+### ClusterCounters (experimental)
+
+```ts
+interface ClusterCounters {
+    leader: boolean;
+    acquired: number;
+    lost: number;
+    skipped: number;
+    redisErrors: number;
+    pagingFallbacks?: number;
+}
+```
+
+### ClusterStats (experimental)
+
+```ts
+interface ClusterStats {
+    leader: boolean;
+    acquired: number;
+    lost: number;
+    skipped: number;
+    redisErrors: number;
 }
 ```
 
@@ -1047,6 +2254,23 @@ class ConfigError extends Error {
 }
 ```
 
+### ConnectorStats (experimental)
+
+```ts
+interface ConnectorStats {
+    pushed: number;
+    removed: {
+        expired: number;
+        evicted: number;
+        manual: number;
+    };
+    failed: number;
+    dropped: number;
+    calls: number;
+    throttled: number;
+}
+```
+
 ### ConsoleNotifierOptions
 
 ```ts
@@ -1156,6 +2380,12 @@ const DASHBOARD_CSS: string;
 const DASHBOARD_MARKUP: string;
 ```
 
+### DATA_KEY_FILE_FORMAT (experimental)
+
+```ts
+const DATA_KEY_FILE_FORMAT = "hackerpot-data-keys/1";
+```
+
 ### DEFAULT_AUDIT_CHECKS
 
 ```ts
@@ -1172,6 +2402,12 @@ const DEFAULT_DECOY_SEED: string;
 
 ```ts
 const DEFAULT_INDICATOR_TTL_SECONDS = 2592000;
+```
+
+### DEFAULT_MANAGEMENT_JWT_ALGORITHMS (experimental)
+
+```ts
+const DEFAULT_MANAGEMENT_JWT_ALGORITHMS: readonly ManagementJwtAlgorithm[];
 ```
 
 ### DEFAULT_MAX_EVENTS
@@ -1298,6 +2534,8 @@ type DashboardAuth = {
     oidc: DashboardOidcOptions;
 } | {
     forwardAuth: DashboardForwardAuthOptions;
+} | {
+    saml: DashboardSamlOptions;
 } | false;
 ```
 
@@ -1327,6 +2565,8 @@ interface DashboardBootstrap {
     }>;
     source: string;
     triage?: boolean;
+    cases?: boolean;
+    policyHistory?: boolean;
     redaction: Required<DashboardRedaction>;
     viewer?: {
         name: string;
@@ -1403,7 +2643,7 @@ type DashboardHandlerOptions = Omit<DashboardOptions, "port" | "host"> & {
 interface DashboardIdentity {
     name: string;
     role: DashboardRole;
-    via: "none" | "basic" | "token" | "authorize" | "oidc" | "forward-auth";
+    via: "none" | "basic" | "token" | "authorize" | "oidc" | "forward-auth" | "saml";
     tenants?: readonly string[];
 }
 ```
@@ -1497,6 +2737,8 @@ interface DashboardOptions {
     policyChanges?: PolicyChanges;
     onAccess?: (event: DashboardAccessEvent) => void;
     triage?: TriageService;
+    cases?: CaseService;
+    scim?: DashboardScimOptions;
 }
 ```
 
@@ -1554,6 +2796,46 @@ interface DashboardRolesConfig {
 }
 ```
 
+### DashboardSamlOptions (experimental)
+
+```ts
+interface DashboardSamlOptions {
+    idpMetadataUrl?: string;
+    idpMetadataXml?: string;
+    idpEntityId?: string;
+    idpSsoUrl?: string;
+    idpCertificates?: readonly string[];
+    spEntityId: string;
+    acsUrl: string;
+    nameAttribute?: string;
+    emailAttribute?: string;
+    groupsAttribute?: string;
+    nameIdFormat?: string;
+    roles?: DashboardRoleMap;
+    defaultRole?: DashboardRole | "none";
+    tenants?: DashboardTenantMap;
+    wantAssertionsSigned?: boolean;
+    sessionIdleMs?: number;
+    sessionMaxMs?: number;
+    maxSessions?: number;
+    clockSkewMs?: number;
+    metadataTtlMs?: number;
+}
+```
+
+### DashboardScimOptions (experimental)
+
+```ts
+interface DashboardScimOptions {
+    token?: string;
+    tokenSha256?: string;
+    store?: ScimDirectoryStore;
+    maxUsers?: number;
+    maxGroups?: number;
+    maxMembers?: number;
+}
+```
+
 ### DashboardSections
 
 ```ts
@@ -1582,6 +2864,7 @@ interface DashboardServer {
         password?: string;
         clientSecret?: string;
     }): boolean;
+    refusalCounts(): Record<string, number>;
     close(): Promise<void>;
 }
 ```
@@ -1611,11 +2894,15 @@ interface DashboardServiceConfig {
         kind: "oidc";
     } | {
         kind: "forward_auth";
+    } | {
+        kind: "saml";
     };
     role: "viewer" | "analyst" | "admin";
     tenants: string[];
     oidc: DashboardOidcConfig;
     forwardAuth: DashboardForwardAuthConfig;
+    saml: DashboardSamlConfig;
+    scim: DashboardScimConfig;
     refusal: "unauthorized" | "not-found" | "close";
     allowedHosts: string[];
     allowedClients: string[];
@@ -1710,6 +2997,39 @@ interface DashboardSourceOverrides {
 
 ```ts
 type DashboardTenantMap = Readonly<Record<string, readonly string[]>>;
+```
+
+### DataKeyEntry (experimental)
+
+```ts
+interface DataKeyEntry extends WrappedDataKey {
+    id: string;
+    tenant: string;
+    state: "current" | "retired";
+    created: string;
+}
+```
+
+### DataKeyFile (experimental)
+
+```ts
+interface DataKeyFile {
+    format: typeof DATA_KEY_FILE_FORMAT;
+    keys: DataKeyEntry[];
+}
+```
+
+### DataKeyResolution (experimental)
+
+```ts
+interface DataKeyResolution {
+    config: HackerpotConfig;
+    path?: string;
+    current?: string;
+    retired: string[];
+    created?: string;
+    warnings: string[];
+}
 ```
 
 ### DecoyPath
@@ -1830,6 +3150,23 @@ interface Detector {
     description?: string;
     needsBody?: boolean;
     inspect(ctx: DetectionContext): Detection | undefined | Promise<Detection | undefined>;
+}
+```
+
+### DetectorRule (experimental)
+
+```ts
+interface DetectorRule {
+    id: string;
+    description: string;
+    score: number;
+    certain: boolean;
+    family?: string | undefined;
+    respondWith?: string | undefined;
+    methods: string[];
+    match: "all" | "any";
+    conditions: RuleCondition[];
+    attack: string[];
 }
 ```
 
@@ -2248,6 +3585,44 @@ const ECS_VERSION = "8.11.0";
 const ENCRYPTED_LINE_PREFIX = "hpe1:";
 ```
 
+### EdlBlockPushConfig (experimental)
+
+```ts
+interface EdlBlockPushConfig extends BlockPushPolicyConfig {
+    enabled: boolean;
+    secret: string;
+}
+```
+
+### EdlConnector (experimental)
+
+```ts
+interface EdlConnector extends BlockConnector {
+    feed(): EdlFeed;
+}
+```
+
+### EdlConnectorOptions (experimental)
+
+```ts
+interface EdlConnectorOptions {
+    secret?: string;
+    maxEntries?: number;
+}
+```
+
+### EdlFeed (experimental)
+
+```ts
+interface EdlFeed {
+    body: string;
+    etag: string;
+    signature?: string | undefined;
+    updatedAt: number;
+    count: number;
+}
+```
+
 ### ElasticSchema
 
 ```ts
@@ -2276,6 +3651,7 @@ class ElasticStore implements HitStore {
     private readonly stopSweeper;
     private policyInstalled;
     private readonly retentionTenant;
+    private annotateRefused;
     constructor(options: ElasticStoreOptions);
     close(): void;
     sweep(): Promise<RetentionSweep | undefined>;
@@ -2293,6 +3669,7 @@ class ElasticStore implements HitStore {
     record(hit: HoneypotHit): Promise<void>;
     list(): Promise<HoneypotHit[]>;
     query(query: HitQuery): Promise<HoneypotHit[]>;
+    annotate(id: string, patch: HitAnnotation): Promise<void>;
     scoreFor(ip: string): Promise<number>;
     ping(): Promise<boolean>;
 }
@@ -2338,6 +3715,7 @@ interface ElasticStoreOptions {
     onSweep?: (sweep: RetentionSweep) => void;
     now?: () => number;
     retentionTenant?: string;
+    exclusive?: ExclusiveRunner;
 }
 ```
 
@@ -2446,6 +3824,12 @@ interface EvaluationResult {
 
 ```ts
 type EvidenceTier = Certainty;
+```
+
+### ExclusiveRunner (experimental)
+
+```ts
+type ExclusiveRunner = <T>(job: (lease: LeaseGrant) => Promise<T>) => Promise<T | undefined>;
 ```
 
 ### ExplainOverrides
@@ -2718,6 +4102,7 @@ class FileOperatorLog implements OperatorLog {
     private readonly tail;
     constructor(options: FileOperatorLogOptions);
     get chainHead(): string;
+    get chainSeq(): number;
     get writeErrors(): number;
     record(action: OperatorAction): void;
     query(filter?: OperatorLogQuery): OperatorLogEntry[];
@@ -2763,6 +4148,24 @@ class FilePolicyHistory extends MemoryPolicyHistory {
 }
 ```
 
+### FileScimStore (experimental)
+
+```ts
+class FileScimStore implements ScimDirectoryStore {
+    readonly path: string;
+    private users;
+    private groups;
+    constructor(path: string);
+    load(): Promise<{
+        users: ScimUserRecord[];
+        groups: ScimGroupRecord[];
+    }>;
+    put(kind: "user" | "group", record: ScimUserRecord | ScimGroupRecord): Promise<void>;
+    remove(kind: "user" | "group", id: string): Promise<void>;
+    private write;
+}
+```
+
 ### FileStore
 
 ```ts
@@ -2781,10 +4184,11 @@ class FileStore implements HitStore {
     private readonly includeBody;
     private readonly cipher;
     undecryptable: number;
+    private readonly annotations;
     constructor(options: FileStoreOptions);
     get encrypted(): boolean;
     private decode;
-    private parseLine;
+    private parseRecord;
     archives(): string[];
     get dropped(): number;
     close(): Promise<void>;
@@ -2792,6 +4196,7 @@ class FileStore implements HitStore {
     private replay;
     private writeCheckpoint;
     record(hit: HoneypotHit): Promise<void>;
+    annotate(id: string, patch: HitAnnotation): Promise<void> | undefined;
     private forDisk;
     private commitScores;
     list(): HoneypotHit[];
@@ -2823,6 +4228,10 @@ interface FileStoreConfig {
     key: string;
     keyFile: string;
     oldKeys: string[];
+    annotations: boolean;
+    kms: string;
+    kmsKeyFile: string;
+    kmsPerTenant: boolean;
 }
 ```
 
@@ -2844,6 +4253,7 @@ interface FileStoreOptions {
     includeBody?: boolean;
     onError?: (error: Error) => void;
     encryption?: RecordCipherOptions;
+    annotations?: boolean;
 }
 ```
 
@@ -2874,6 +4284,10 @@ class FileTriageStore implements TriageStore {
     suppressions(): Suppression[];
     putSuppression(suppression: Suppression): Promise<void>;
     removeSuppression(id: string): Promise<boolean>;
+    getCase(id: string): CaseFile | undefined;
+    putCase(record: CaseFile): Promise<void>;
+    listCases(): CaseFile[];
+    removeCases(ids: readonly string[]): Promise<number>;
     close(): Promise<void>;
 }
 ```
@@ -2884,6 +4298,7 @@ class FileTriageStore implements TriageStore {
 interface FileTriageStoreOptions {
     path: string;
     maxRecords?: number;
+    maxCases?: number;
     encryption?: RecordCipherOptions;
     onError?: (error: Error) => void;
 }
@@ -3079,6 +4494,7 @@ interface GcpSecretsConfig {
     credentialsFile: string;
     endpoint: string;
     metadataEndpoint: string;
+    kmsEndpoint: string;
 }
 ```
 
@@ -3090,6 +4506,7 @@ interface GenerateHoneytokenOptions {
     location: string;
     owner?: string;
     system?: string;
+    tenant?: string;
     tags?: string[];
     expiresAt?: string;
     publicUrl?: string;
@@ -3220,9 +4637,14 @@ interface HackerpotConfig {
     honeytokens: HoneytokenRegistryConfig;
     reputation: ReputationConfig;
     secrets: SecretsConfig;
+    residency: ResidencyConfig;
+    blockpush: BlockPushConfig;
+    rules: RulesConfig;
     triage: TriageConfig;
+    cases: CasesConfig;
     tenants: Record<string, TenantSettingsConfig>;
     security: SecurityConfig;
+    cluster: ClusterConfig;
     deprecations: ConfigDeprecation[];
 }
 ```
@@ -3594,6 +5016,7 @@ interface HoneytokenRecord {
     location: string;
     owner?: string;
     system?: string;
+    tenant?: string;
     tags?: string[];
     createdAt: string;
     expiresAt?: string;
@@ -3655,6 +5078,14 @@ interface HoneytokenRegistryOptions {
     maxTokens?: number;
     clock?: Clock;
     onError?: (error: Error) => void;
+}
+```
+
+### HoneytokenScopeError (experimental)
+
+```ts
+class HoneytokenScopeError extends Error {
+    name: string;
 }
 ```
 
@@ -3730,6 +5161,7 @@ class IncidentCounters {
 ```ts
 interface IncidentQuery {
     since?: string;
+    until?: string;
     ip?: string;
     detector?: string;
     limit?: number;
@@ -3945,6 +5377,34 @@ interface JiraSinkOptions extends PagingSinkOptions {
 }
 ```
 
+### JsonSchema
+
+```ts
+interface JsonSchema {
+    type?: JsonType | JsonType[];
+    properties?: Record<string, JsonSchema>;
+    required?: string[];
+    additionalProperties?: boolean | JsonSchema;
+    items?: JsonSchema;
+    enum?: readonly (string | number | boolean | null)[];
+    const?: string | number | boolean | null;
+    anyOf?: JsonSchema[];
+    oneOf?: JsonSchema[];
+    $ref?: string;
+    minimum?: number;
+    maximum?: number;
+    minLength?: number;
+    maxLength?: number;
+    minItems?: number;
+    maxItems?: number;
+    pattern?: string;
+    description?: string;
+    format?: string;
+    examples?: unknown[];
+    deprecated?: boolean;
+}
+```
+
 ### JwtWeaknessOptions
 
 ```ts
@@ -3953,6 +5413,17 @@ interface JwtWeaknessOptions {
     inspectHeaders?: string[];
     respondWith?: string;
 }
+```
+
+### KMS_SCHEMES (experimental)
+
+```ts
+const KMS_SCHEMES: readonly [
+    "aws-kms",
+    "gcp-kms",
+    "azure-kv-key",
+    "vault-transit"
+];
 ```
 
 ### KafkaClientMissingError
@@ -4028,6 +5499,7 @@ class KafkaSink implements NotifySink {
     start(): Promise<void>;
     notify(event: NotifyEvent): void;
     send(hit: HoneypotHit): void;
+    sendOperatorEntry(entry: OperatorLogEntry): void;
     stats(): SinkStats;
     close(): Promise<void>;
     private connect;
@@ -4120,6 +5592,51 @@ class KeyRing {
 }
 ```
 
+### KeyService (experimental)
+
+```ts
+class KeyService {
+    private readonly providers;
+    constructor(providers: SecretProviders);
+    private awsRegion;
+    private awsEndpoint;
+    generate(kms: string, context: Record<string, string>): Promise<{
+        key: Buffer;
+        wrapped: WrappedDataKey;
+    }>;
+    unwrap(entry: WrappedDataKey): Promise<Buffer>;
+}
+```
+
+### KmsReference (experimental)
+
+```ts
+type KmsReference = {
+    scheme: "aws-kms";
+    keyId: string;
+    region: string;
+} | {
+    scheme: "gcp-kms";
+    name: string;
+    location: string;
+} | {
+    scheme: "azure-kv-key";
+    vault: string;
+    key: string;
+    version: string | undefined;
+} | {
+    scheme: "vault-transit";
+    mount: string;
+    key: string;
+};
+```
+
+### KmsScheme (experimental)
+
+```ts
+type KmsScheme = (typeof KMS_SCHEMES)[number];
+```
+
 ### KoaHoneypotMiddleware
 
 ```ts
@@ -4134,6 +5651,28 @@ interface KoaLikeContext {
     res: ServerResponse;
     respond?: boolean;
 }
+```
+
+### LEASE_LIMITS (experimental)
+
+```ts
+const LEASE_LIMITS: {
+    readonly minLeaseMs: 1000;
+    readonly maxLeaseMs: 300000;
+    readonly minRenewMs: 200;
+};
+```
+
+### LEASE_RELEASE_SCRIPT (experimental)
+
+```ts
+const LEASE_RELEASE_SCRIPT = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
+```
+
+### LEASE_RENEW_SCRIPT (experimental)
+
+```ts
+const LEASE_RENEW_SCRIPT = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) else return 0 end";
 ```
 
 ### LITERAL_PREFIX (experimental)
@@ -4172,6 +5711,26 @@ interface LargePayloadOptions {
     throttleMs?: number;
     contentType?: string;
     maxConcurrent?: number;
+}
+```
+
+### LeaseGrant (experimental)
+
+```ts
+interface LeaseGrant {
+    readonly fence: number;
+    valid(): boolean;
+}
+```
+
+### LeaseRedisClient (experimental)
+
+```ts
+interface LeaseRedisClient {
+    get(key: string): Promise<string | null>;
+    incr(key: string): Promise<number>;
+    set(key: string, value: string, px: "PX", ms: number, nx: "NX"): Promise<"OK" | null>;
+    eval(script: string, numKeys: number, ...args: Array<string | number>): Promise<unknown>;
 }
 ```
 
@@ -4217,6 +5776,7 @@ interface LoadConfigOptions {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     applyEnv?: boolean;
+    enforceResidency?: boolean;
 }
 ```
 
@@ -4248,6 +5808,47 @@ interface LoggingConfig {
 }
 ```
 
+### MANAGEMENT_API_PREFIX (experimental)
+
+```ts
+const MANAGEMENT_API_PREFIX = "/v1";
+```
+
+### MANAGEMENT_API_VERSION (experimental)
+
+```ts
+const MANAGEMENT_API_VERSION = "1.0.0";
+```
+
+### MANAGEMENT_JWT_ALGORITHMS (experimental)
+
+```ts
+const MANAGEMENT_JWT_ALGORITHMS: readonly [
+    "RS256",
+    "RS384",
+    "RS512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "ES256",
+    "ES384",
+    "ES512",
+    "EdDSA"
+];
+```
+
+### MANAGEMENT_OPERATIONS (experimental)
+
+```ts
+const MANAGEMENT_OPERATIONS: readonly ManagementOperation[];
+```
+
+### MANAGEMENT_SCHEMAS (experimental)
+
+```ts
+const MANAGEMENT_SCHEMAS: Readonly<Record<string, JsonSchema>>;
+```
+
 ### MANAGEMENT_SCOPES
 
 ```ts
@@ -4260,6 +5861,9 @@ const MANAGEMENT_SCOPES: readonly [
     "policy:read",
     "policy:write",
     "honeytokens:read",
+    "blocks:read",
+    "blocks:write",
+    "edl:read",
     "admin"
 ];
 ```
@@ -4268,6 +5872,30 @@ const MANAGEMENT_SCOPES: readonly [
 
 ```ts
 const MAX_APPROVERS = 10;
+```
+
+### MAX_BACKUP_REDIS_BYTES (experimental)
+
+```ts
+const MAX_BACKUP_REDIS_BYTES: number;
+```
+
+### MAX_BACKUP_REDIS_KEYS (experimental)
+
+```ts
+const MAX_BACKUP_REDIS_KEYS = 100000;
+```
+
+### MAX_BLOCK_PUSH_ENTRIES (experimental)
+
+```ts
+const MAX_BLOCK_PUSH_ENTRIES = 100000;
+```
+
+### MAX_BLOCK_PUSH_PENDING (experimental)
+
+```ts
+const MAX_BLOCK_PUSH_PENDING = 10000;
 ```
 
 ### MAX_BODY_BYTES
@@ -4286,6 +5914,12 @@ const MAX_COUNTED_TENANTS = 256;
 
 ```ts
 const MAX_DASHBOARD_SOURCES = 32;
+```
+
+### MAX_DATA_KEYS (experimental)
+
+```ts
+const MAX_DATA_KEYS = 32;
 ```
 
 ### MAX_EXPORT_SOURCES
@@ -4372,10 +6006,22 @@ const MAX_POLICY_VERSIONS = 10000;
 const MAX_PREVIOUS_PSEUDONYM_KEYS = 4;
 ```
 
+### MAX_RATE_BUCKETS (experimental)
+
+```ts
+const MAX_RATE_BUCKETS = 10000;
+```
+
 ### MAX_REFERENCE_CHARS (experimental)
 
 ```ts
 const MAX_REFERENCE_CHARS = 1024;
+```
+
+### MAX_REPLICA_ID_CHARS
+
+```ts
+const MAX_REPLICA_ID_CHARS = 128;
 ```
 
 ### MAX_REPUTATION_CACHE (experimental)
@@ -4509,6 +6155,9 @@ interface ManagementApiConfig {
     clientAuth: "none" | "optional" | "require";
     clientCertAuthOnly: boolean;
     keys: ManagementKey[];
+    rateLimit: number;
+    tenantRateLimit: number;
+    jwt: ManagementJwtConfig;
 }
 ```
 
@@ -4543,6 +6192,73 @@ interface ManagementConfig {
     webhooks?: WebhookConfig[];
     webhookGlobalMaxPerMinute?: number;
     tls?: ManagementTlsOptions;
+    jwt?: ManagementJwtOptions;
+    rateLimit?: number;
+    tenantRateLimit?: number;
+}
+```
+
+### ManagementJwtAlgorithm (experimental)
+
+```ts
+type ManagementJwtAlgorithm = (typeof MANAGEMENT_JWT_ALGORITHMS)[number];
+```
+
+### ManagementJwtCheck (experimental)
+
+```ts
+type ManagementJwtCheck = {
+    ok: true;
+    token: VerifiedManagementToken;
+} | {
+    ok: false;
+    reason: "invalid" | "expired" | "forbidden" | "unavailable";
+    detail: string;
+};
+```
+
+### ManagementJwtOptions (experimental)
+
+```ts
+interface ManagementJwtOptions {
+    issuer: string;
+    audience: string[];
+    jwksUrl: string;
+    algorithms?: ManagementJwtAlgorithm[];
+    clockSkewSeconds?: number;
+    maxLifetimeSeconds?: number;
+    subjectClaim?: string;
+    scopeClaims?: string[];
+    scopes: Record<string, ManagementScope[]>;
+    tenantClaims?: string[];
+    tenants?: Record<string, string[]>;
+    jwksRefreshSeconds?: number;
+    jwksTimeoutMs?: number;
+    rateLimit?: number;
+}
+```
+
+### ManagementJwtVerifier (experimental)
+
+```ts
+class ManagementJwtVerifier {
+    private readonly options;
+    private readonly algorithms;
+    private readonly clock;
+    private keys;
+    private lastRefetch;
+    private lastFailure;
+    private inflight;
+    private failures;
+    constructor(options: ManagementJwtOptions, clock?: Clock);
+    get rateLimit(): number | undefined;
+    get jwksFailures(): number;
+    verify(token: string): Promise<ManagementJwtCheck>;
+    private verifyOrThrow;
+    private keyFor;
+    private pick;
+    private load;
+    private fetchKeys;
 }
 ```
 
@@ -4556,6 +6272,53 @@ interface ManagementKey {
     scopes: ManagementScope[];
     expires?: string;
     tenants?: string[];
+    rateLimit?: number;
+}
+```
+
+### ManagementOperation (experimental)
+
+```ts
+interface ManagementOperation {
+    method: "GET" | "POST" | "PATCH" | "DELETE";
+    path: string;
+    operationId: string;
+    summary: string;
+    tag: string;
+    parameters?: OperationParameter[];
+    body?: {
+        schema: JsonSchema;
+        required: boolean;
+    };
+    responses: Record<number, OperationResponse>;
+}
+```
+
+### ManagementRateLimitOptions (experimental)
+
+```ts
+interface ManagementRateLimitOptions {
+    perMinute: number;
+    tenantPerMinute?: number;
+    maxBuckets?: number;
+    clock?: Clock;
+}
+```
+
+### ManagementRateLimiter (experimental)
+
+```ts
+class ManagementRateLimiter {
+    private readonly buckets;
+    private readonly perMinute;
+    private readonly tenantPerMinute;
+    private readonly maxBuckets;
+    private readonly clock;
+    constructor(options: ManagementRateLimitOptions);
+    get idle(): boolean;
+    get size(): number;
+    take(identity: string, perMinute: number | undefined, tenants?: ReadonlySet<string>): RateDecision;
+    private bucket;
 }
 ```
 
@@ -4578,6 +6341,8 @@ class ManagementServer {
     readonly broker: IncidentBroker;
     private readonly store;
     private keyRing;
+    private readonly jwt;
+    private readonly rateLimiter;
     readonly routes: RouteScopes;
     private readonly operatorLog;
     private readonly authRecorder;
@@ -4595,8 +6360,11 @@ class ManagementServer {
     private readonly intelExport;
     private readonly sensorSummary;
     private readonly triage;
+    private readonly cases;
     private policyChanges;
     private readonly honeytokens;
+    private blockPush;
+    private edl;
     private readonly startedAt;
     private readonly tracer;
     private readonly admittedKeys;
@@ -4612,6 +6380,7 @@ class ManagementServer {
     private static readonly WS_MAX_BUFFERED_BYTES;
     private static readonly WS_STALL_MS;
     private streamDroppedTotal;
+    private static openApiText;
     private readonly counters;
     private readonly tenantCounters;
     readonly readiness: Readiness;
@@ -4624,9 +6393,11 @@ class ManagementServer {
     expiredKeys(now?: number): string[];
     keysExpiringSoon(withinMs: number, now?: number): string[];
     usePolicyChanges(changes: PolicyChanges | undefined): void;
+    useBlockPush(service: BlockPushService | undefined, edl?: EdlConnector): void;
     get refusals(): Readonly<Record<ManagementRefusal, number>>;
     forwardOperatorEntry: (entry: OperatorLogEntry) => void;
     private admit;
+    private throttle;
     private scopeTenants;
     publish: (incident: Parameters<IncidentBroker["publish"]>[0]) => void;
     listen(): Promise<void>;
@@ -4640,6 +6411,7 @@ class ManagementServer {
     private handleTriage;
     private revealIoc;
     private handleUpgrade;
+    private upgrade;
     get streamDropped(): number;
     private onWsConnection;
     sensor(): Promise<SensorSummary>;
@@ -4676,9 +6448,14 @@ interface ManagementServerOptions extends ManagementConfig {
     outgoing?: (incident: Incident) => Incident;
     sensor?: () => SensorSummary | Promise<SensorSummary>;
     triage?: TriageService;
+    cases?: CaseService;
     policyChanges?: PolicyChanges;
     tracer?: Tracer;
     honeytokens?: HoneytokenAdmin;
+    blockPush?: {
+        service: BlockPushService;
+        edl?: EdlConnector | undefined;
+    };
 }
 ```
 
@@ -4853,6 +6630,19 @@ class MemoryPolicyHistory implements PolicyHistoryBackend {
 }
 ```
 
+### MemoryScimStore (experimental)
+
+```ts
+class MemoryScimStore implements ScimDirectoryStore {
+    load(): Promise<{
+        users: ScimUserRecord[];
+        groups: ScimGroupRecord[];
+    }>;
+    put(): Promise<void>;
+    remove(): Promise<void>;
+}
+```
+
 ### MemoryStore
 
 ```ts
@@ -4910,6 +6700,8 @@ class MemoryTriageStore implements TriageStore {
     private readonly records;
     private readonly rules;
     private readonly maxRecords;
+    private readonly caseFiles;
+    private readonly maxCases;
     constructor(options?: MemoryTriageStoreOptions);
     get(target: string): TriageRecord | undefined;
     put(record: TriageRecord): void;
@@ -4918,6 +6710,11 @@ class MemoryTriageStore implements TriageStore {
     suppressions(): Suppression[];
     putSuppression(suppression: Suppression): void;
     removeSuppression(id: string): boolean;
+    getCase(id: string): CaseFile | undefined;
+    putCase(record: CaseFile): void;
+    get caseCount(): number;
+    listCases(): CaseFile[];
+    removeCases(ids: readonly string[]): number;
 }
 ```
 
@@ -4926,6 +6723,7 @@ class MemoryTriageStore implements TriageStore {
 ```ts
 interface MemoryTriageStoreOptions {
     maxRecords?: number;
+    maxCases?: number;
 }
 ```
 
@@ -5263,6 +7061,28 @@ interface OpenRedirectOptions {
 }
 ```
 
+### OperationParameter
+
+```ts
+interface OperationParameter {
+    name: string;
+    in: "path" | "query";
+    description: string;
+    schema: JsonSchema;
+    required?: boolean;
+}
+```
+
+### OperationResponse
+
+```ts
+interface OperationResponse {
+    description: string;
+    schema?: JsonSchema;
+    contentType?: string;
+}
+```
+
 ### OperationalCounters
 
 ```ts
@@ -5271,7 +7091,14 @@ interface OperationalCounters {
     storeErrors?: number | undefined;
     retentionSweepFailures?: number | undefined;
     oplogWriteErrors?: number | undefined;
+    oplogAnchors?: {
+        ok: number;
+        failed: number;
+        lastSuccessSeconds?: number | undefined;
+    } | undefined;
+    dashboardRefusals?: Record<string, number> | undefined;
     webhookDropped?: Record<string, number> | undefined;
+    cluster?: ClusterCounters | undefined;
 }
 ```
 
@@ -5295,6 +7122,61 @@ interface OperatorLog {
 }
 ```
 
+### OperatorLogAnchor (experimental)
+
+```ts
+class OperatorLogAnchor {
+    private readonly options;
+    private readonly trusted;
+    readonly anchorsPath: string;
+    private timer;
+    private running;
+    private lastHead;
+    private okCount;
+    private failedCount;
+    private lastSuccessMs;
+    constructor(options: OperatorLogAnchorOptions);
+    get counters(): {
+        ok: number;
+        failed: number;
+        lastSuccessSeconds: number | undefined;
+    };
+    start(): void;
+    stop(): void;
+    anchorNow(): Promise<OperatorLogAnchorRecord | undefined>;
+    private anchorOnce;
+}
+```
+
+### OperatorLogAnchorOptions (experimental)
+
+```ts
+interface OperatorLogAnchorOptions {
+    log: AnchorableLog;
+    tsaUrl: string;
+    trusted: string | Buffer;
+    intervalSeconds: number;
+    policy?: string | undefined;
+    timeoutMs?: number;
+    anchorsPath?: string;
+    onAnchor?: (record: OperatorLogAnchorRecord) => void;
+    onError?: (error: Error) => void;
+    clock?: Clock;
+}
+```
+
+### OperatorLogAnchorRecord (experimental)
+
+```ts
+interface OperatorLogAnchorRecord {
+    seq: number;
+    head: string;
+    genTime: string;
+    tsa: string;
+    token: string;
+}
+```
+
 ### OperatorLogConfig
 
 ```ts
@@ -5304,6 +7186,8 @@ interface OperatorLogConfig {
     maxBytes: number;
     keep: number;
     syslog: boolean;
+    ship: boolean;
+    anchor: OperatorLogAnchorConfig;
 }
 ```
 
@@ -5370,6 +7254,7 @@ class OpsgenieAdapter implements PagingAdapter {
     resolve(group: PagingGroupRef, resolution: PagingResolution): Promise<void>;
     suppressed(count: number, windowMs: number, key: string): Promise<void>;
     alert(alias: string, content: PagingContent): Record<string, unknown>;
+    private responders;
     private request;
 }
 ```
@@ -5551,6 +7436,68 @@ const PSEUDONYM_PREFIX = "ph:";
 const PUBLISHED_CRAWLER_RANGES: readonly PublishedRangeSource[];
 ```
 
+### PackAlgorithm (experimental)
+
+```ts
+type PackAlgorithm = "ed25519" | "ecdsa-p256-sha256" | "ecdsa-p384-sha384";
+```
+
+### PackManifest (experimental)
+
+```ts
+interface PackManifest {
+    format: 1;
+    name: string;
+    version: string;
+    created: string;
+    files: Record<string, string>;
+}
+```
+
+### PackSignature (experimental)
+
+```ts
+interface PackSignature {
+    algorithm: PackAlgorithm;
+    keyId: string;
+    signature: string;
+}
+```
+
+### PackSigner (experimental)
+
+```ts
+interface PackSigner {
+    keyId: string;
+    algorithm: PackAlgorithm;
+    key: KeyObject;
+}
+```
+
+### PackSource (experimental)
+
+```ts
+interface PackSource {
+    origin: string;
+    files: Map<string, Buffer>;
+}
+```
+
+### PackTestReport (experimental)
+
+```ts
+interface PackTestReport {
+    pack: string;
+    version: string;
+    rules: number;
+    tests: number;
+    passed: number;
+    failed: number;
+    results: RuleTestResult[];
+    untested: string[];
+}
+```
+
 ### PagerDutyAdapter (experimental)
 
 ```ts
@@ -5690,6 +7637,27 @@ interface PagingGroupRef {
 type PagingLevel = "proof" | "high" | "low";
 ```
 
+### PagingRedisClient (experimental)
+
+```ts
+interface PagingRedisClient {
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string, px: "PX", ms: number): Promise<unknown>;
+    set(key: string, value: string, px: "PX", ms: number, nx: "NX"): Promise<"OK" | null>;
+    del(...keys: string[]): Promise<number>;
+    incr(key: string): Promise<number>;
+    pexpire(key: string, ms: number): Promise<number>;
+    getset(key: string, value: string): Promise<string | null>;
+    zadd(key: string, score: number, member: string): Promise<unknown>;
+    zscore(key: string, member: string): Promise<string | null>;
+    zrem(key: string, member: string): Promise<number>;
+    zrangebyscore(key: string, min: number | string, max: number | string, limit: "LIMIT", offset: number, count: number): Promise<string[]>;
+    zremrangebyscore(key: string, min: number | string, max: number | string): Promise<number>;
+    zcard(key: string): Promise<number>;
+    zpopmin(key: string, count: number): Promise<string[]>;
+}
+```
+
 ### PagingResolution (experimental)
 
 ```ts
@@ -5697,6 +7665,17 @@ interface PagingResolution {
     count: number;
     quietMs: number;
     last: PagingContent;
+}
+```
+
+### PagingSharedOptions (experimental)
+
+```ts
+interface PagingSharedOptions {
+    client: PagingRedisClient;
+    keyPrefix?: string;
+    isLeader: () => boolean;
+    maxInFlight?: number;
 }
 ```
 
@@ -5723,9 +7702,18 @@ class PagingSink implements NotifySink {
     private sweeper;
     private closed;
     private readonly counts;
+    private readonly shared;
+    private readonly sharedPrefix;
+    private inFlight;
+    private sweeping;
     constructor(adapter: PagingAdapter, options?: PagingSinkOptions);
     notify(event: NotifyEvent): void;
     send(hit: HoneypotHit): void;
+    private localFold;
+    escalate(key: string, content: PagingContent): boolean;
+    private sharedFold;
+    private sharedSpend;
+    private sharedSweep;
     stats(): PagingSinkStats;
     get openGroups(): number;
     close(): Promise<void>;
@@ -5759,6 +7747,7 @@ interface PagingSinkOptions extends OutgoingOptions {
     backoffMs?: number;
     maxQueued?: number;
     onError?: (error: Error) => void;
+    shared?: PagingSharedOptions;
 }
 ```
 
@@ -5770,6 +7759,7 @@ interface PagingSinkStats extends SinkStats {
     folded: number;
     opened: number;
     resolved: number;
+    sharedFallbacks: number;
 }
 ```
 
@@ -5817,6 +7807,43 @@ interface PayloadInjectionOptions {
     inspectBody?: boolean;
     inspectHeaders?: string[];
     respondWith?: string;
+}
+```
+
+### PendingBlock (experimental)
+
+```ts
+interface PendingBlock {
+    id: string;
+    address: string;
+    createdAt: number;
+    expiresAt: number;
+    lastSeenAt: number;
+    score: number;
+    proof: boolean;
+    detectors: string[];
+    hit?: string | undefined;
+    proposedBy: string;
+    reason: string;
+    approvals: Array<{
+        by: string;
+        at: number;
+    }>;
+}
+```
+
+### PendingBlockView (experimental)
+
+```ts
+interface PendingBlockView extends Omit<PendingBlock, "createdAt" | "expiresAt" | "lastSeenAt" | "approvals"> {
+    createdAt: string;
+    expiresAt: string;
+    lastSeenAt: string;
+    approvals: Array<{
+        by: string;
+        at: string;
+    }>;
+    approversMin: number;
 }
 ```
 
@@ -6420,6 +8447,7 @@ class PseudonymizingStore implements HitStore {
     scoreFor(ip: string): number | Promise<number>;
     exportSubject(ip: string): Promise<SubjectExport[]>;
     eraseSubject(ip: string): Promise<SubjectErasure[]>;
+    annotate(id: string, patch: HitAnnotation): void | Promise<void>;
     close(): Promise<void>;
 }
 ```
@@ -6437,6 +8465,68 @@ interface PublishedRangeSource {
 
 ```ts
 const REDACTED = "[redacted]";
+```
+
+### RESIDENCY_SECTIONS (experimental)
+
+```ts
+const RESIDENCY_SECTIONS: readonly [
+    "store.redis",
+    "store.elastic",
+    "store.file.kms",
+    "syslog",
+    "splunk",
+    "kafka",
+    "otel",
+    "webhooks",
+    "management.webhooks",
+    "pagerduty",
+    "opsgenie",
+    "servicenow",
+    "jira",
+    "reputation.abuseipdb",
+    "reputation.greynoise",
+    "blockpush.cloudflare",
+    "blockpush.aws",
+    "blockpush.azure",
+    "secrets.vault",
+    "secrets.aws",
+    "secrets.gcp",
+    "secrets.azure"
+];
+```
+
+### RULE_LIMITS (experimental)
+
+```ts
+const RULE_LIMITS: Readonly<{
+    packs: 32;
+    rulesPerPack: 500;
+    conditionsPerRule: 16;
+    testsPerPack: 2000;
+    valueChars: 1024;
+    regexChars: 512;
+    unboundedQuantifiers: 2;
+    narrowRepeat: 16;
+    narrowProduct: 256;
+    regexProbeMs: 25;
+    maxRepeat: 1000;
+    scanChars: 16384;
+    regexScanChars: 4096;
+    score: 100;
+}>;
+```
+
+### RateDecision (experimental)
+
+```ts
+type RateDecision = {
+    ok: true;
+} | {
+    ok: false;
+    retryAfterSeconds: number;
+    limit: "identity" | "tenant";
+};
 ```
 
 ### RateLimitOptions
@@ -6585,6 +8675,64 @@ interface RedisHoneytokenRegistryOptions extends HoneytokenRegistryOptions {
 }
 ```
 
+### RedisLeaseCoordinator (experimental)
+
+```ts
+class RedisLeaseCoordinator implements ClusterCoordinator {
+    readonly coordinated = true;
+    readonly replicaId: string;
+    private readonly client;
+    private readonly key;
+    private readonly fenceKey;
+    private readonly leaseMs;
+    private readonly renewMs;
+    private readonly margin;
+    private readonly now;
+    private readonly onChange;
+    private readonly onError;
+    private token;
+    private lastToken;
+    private fence;
+    private validUntil;
+    private timer;
+    private expiry;
+    private ticking;
+    private started;
+    private closed;
+    private readonly counts;
+    constructor(options: RedisLeaseCoordinatorOptions);
+    isLeader(): boolean;
+    runExclusive<T>(job: (lease: LeaseGrant) => Promise<T>): Promise<T | undefined>;
+    stats(): ClusterStats;
+    start(): void;
+    tick(): Promise<void>;
+    close(): Promise<void>;
+    private schedule;
+    private step;
+    private hold;
+    private lose;
+    private notify;
+}
+```
+
+### RedisLeaseCoordinatorOptions (experimental)
+
+```ts
+interface RedisLeaseCoordinatorOptions {
+    client: LeaseRedisClient;
+    keyPrefix?: string;
+    replicaId?: string;
+    leaseMs?: number;
+    renewMs?: number;
+    onChange?: (leader: boolean, detail: {
+        fence: number;
+        reason: "acquired" | "taken" | "expired" | "released";
+    }) => void;
+    onError?: (error: Error) => void;
+    now?: () => number;
+}
+```
+
 ### RedisPolicyHistory (experimental)
 
 ```ts
@@ -6601,6 +8749,35 @@ class RedisPolicyHistory implements PolicyHistoryBackend {
     propose(proposal: PolicyProposal): Promise<void>;
     approve(id: string, approval: ProposalApproval): Promise<ProposalApproval[]>;
     decide(id: string, decision: ProposalDecision): Promise<boolean>;
+}
+```
+
+### RedisScimStore (experimental)
+
+```ts
+class RedisScimStore implements ScimDirectoryStore {
+    private readonly client;
+    private readonly prefix;
+    private readonly ownsClient;
+    constructor(options: RedisScimStoreOptions);
+    close(): Promise<void>;
+    load(): Promise<{
+        users: ScimUserRecord[];
+        groups: ScimGroupRecord[];
+    }>;
+    put(kind: "user" | "group", record: ScimUserRecord | ScimGroupRecord): Promise<void>;
+    remove(kind: "user" | "group", id: string): Promise<void>;
+    version(): Promise<string>;
+}
+```
+
+### RedisScimStoreOptions (experimental)
+
+```ts
+interface RedisScimStoreOptions {
+    client: Redis;
+    keyPrefix?: string;
+    ownsClient?: boolean;
 }
 ```
 
@@ -6634,6 +8811,7 @@ class RedisStore implements HitStore {
         scores: number;
         hits: number;
     }>;
+    annotate(id: string, patch: HitAnnotation): Promise<void>;
     close(): Promise<void>;
 }
 ```
@@ -6668,6 +8846,7 @@ interface RedisStoreOptions {
     onSweep?: (sweep: RetentionSweep) => void;
     onError?: (error: Error) => void;
     now?: () => number;
+    exclusive?: ExclusiveRunner;
 }
 ```
 
@@ -6680,6 +8859,8 @@ class RedisTriageStore implements TriageStore {
     private readonly recordsKey;
     private readonly rulesKey;
     private readonly maxRecords;
+    private readonly casesKey;
+    private readonly maxCases;
     constructor(options: RedisTriageStoreOptions);
     get(target: string): Promise<TriageRecord | undefined>;
     put(record: TriageRecord): Promise<void>;
@@ -6688,6 +8869,10 @@ class RedisTriageStore implements TriageStore {
     suppressions(): Promise<Suppression[]>;
     putSuppression(suppression: Suppression): Promise<void>;
     removeSuppression(id: string): Promise<boolean>;
+    getCase(id: string): Promise<CaseFile | undefined>;
+    putCase(record: CaseFile): Promise<void>;
+    listCases(): Promise<CaseFile[]>;
+    removeCases(ids: readonly string[]): Promise<number>;
 }
 ```
 
@@ -6698,6 +8883,7 @@ interface RedisTriageStoreOptions {
     client: TriageRedisClient;
     keyPrefix?: string;
     maxRecords?: number;
+    maxCases?: number;
 }
 ```
 
@@ -6990,6 +9176,45 @@ interface RequestOutcome {
 }
 ```
 
+### ResidencyConfig (experimental)
+
+```ts
+interface ResidencyConfig {
+    region: string;
+    allowedHosts: string[];
+    hosts: Record<string, string>;
+    exceptions: string[];
+    tenantRegions: Record<string, string>;
+    privateIsLocal: boolean;
+}
+```
+
+### ResidencyEndpoint (experimental)
+
+```ts
+interface ResidencyEndpoint {
+    section: string;
+    key: string;
+    host: string;
+    region: string | undefined;
+    basis: string;
+    ok: boolean;
+    excepted: boolean;
+    note?: string;
+}
+```
+
+### ResidencyReport (experimental)
+
+```ts
+interface ResidencyReport {
+    region: string;
+    endpoints: ResidencyEndpoint[];
+    problems: string[];
+    warnings: string[];
+}
+```
+
 ### ResolveSecretsOptions (experimental)
 
 ```ts
@@ -7073,6 +9298,38 @@ interface ResponsesConfig {
     "gzip-bomb": Toggle<GzipBombOptions>;
     chaos: Toggle<ChaosOptions>;
     "rate-limit": Toggle<RateLimitOptions>;
+}
+```
+
+### RestoreOptions (experimental)
+
+```ts
+interface RestoreOptions {
+    yes?: boolean;
+    redis?: BackupRedis | undefined;
+    keys?: KeyService;
+    note?: (message: string) => void;
+    now?: () => Date;
+}
+```
+
+### RestoreReport (experimental)
+
+```ts
+interface RestoreReport {
+    header: BackupHeader;
+    manifest: BackupManifest;
+    verified: boolean;
+    parts: Array<{
+        part: BackupPart;
+        records: number;
+        target: string | undefined;
+        nonEmpty: boolean;
+        restored: boolean;
+        note?: string;
+    }>;
+    movedAside: string[];
+    dryRun: boolean;
 }
 ```
 
@@ -7215,12 +9472,106 @@ interface Rule {
 }
 ```
 
+### RuleCondition (experimental)
+
+```ts
+interface RuleCondition {
+    field: RuleField;
+    op: RuleOp;
+    value: string;
+    caseSensitive: boolean;
+}
+```
+
+### RuleError (experimental)
+
+```ts
+class RuleError extends Error {
+    constructor(message: string);
+}
+```
+
+### RuleField (experimental)
+
+```ts
+type RuleField = "path" | "method" | "query" | "body" | `query:${string}` | `header:${string}`;
+```
+
+### RuleOp (experimental)
+
+```ts
+type RuleOp = "equals" | "prefix" | "suffix" | "contains" | "regex";
+```
+
+### RulePack (experimental)
+
+```ts
+interface RulePack {
+    name: string;
+    version: string;
+    description: string;
+    rules: DetectorRule[];
+    tests: RuleTest[];
+    origin: string;
+    signer?: {
+        keyId: string;
+        algorithm: PackAlgorithm;
+    } | undefined;
+}
+```
+
 ### RulePolicyOptions
 
 ```ts
 interface RulePolicyOptions {
     fallback?: string | ResponsePolicy;
     fallbackReason?: string;
+}
+```
+
+### RuleTest (experimental)
+
+```ts
+interface RuleTest {
+    name: string;
+    expect: "fire" | "pass";
+    rule?: string | undefined;
+    request: RuleTestRequest;
+}
+```
+
+### RuleTestRequest (experimental)
+
+```ts
+interface RuleTestRequest {
+    method: string;
+    path: string;
+    headers: Record<string, string>;
+    body?: string | undefined;
+    ip: string;
+}
+```
+
+### RuleTestResult (experimental)
+
+```ts
+interface RuleTestResult {
+    name: string;
+    expect: "fire" | "pass";
+    rule?: string | undefined;
+    ok: boolean;
+    fired: string[];
+    problem?: string | undefined;
+}
+```
+
+### RulesConfig (experimental)
+
+```ts
+interface RulesConfig {
+    packs: string[];
+    signers: string[];
+    allowUnsigned: boolean;
 }
 ```
 
@@ -7247,6 +9598,31 @@ const SECRET_SCHEMES: readonly [
 
 ```ts
 const SENSOR_NAME_PATTERN: RegExp;
+```
+
+### SIGMA_FIELD_MAPPING (experimental)
+
+```ts
+const SIGMA_FIELD_MAPPING: Readonly<{
+    readonly json: {
+        readonly "cs-uri-stem": "path";
+        readonly "c-uri": "path";
+        readonly "cs-uri-query": "path";
+        readonly "c-useragent": "headers.user-agent";
+        readonly "cs-referer": "headers.referer";
+        readonly "cs-method": "method";
+        readonly "c-ip": "ip";
+    };
+    readonly ecs: {
+        readonly "cs-uri-stem": "url.path";
+        readonly "c-uri": "url.original";
+        readonly "cs-uri-query": "url.query";
+        readonly "c-useragent": "user_agent.original";
+        readonly "cs-referer": "http.request.referrer";
+        readonly "cs-method": "http.request.method";
+        readonly "c-ip": "source.ip";
+    };
+}>;
 ```
 
 ### STIX_MEDIA_TYPE (experimental)
@@ -7297,6 +9673,57 @@ interface ScheduleOptions extends RefreshOptions {
     intervalMs?: number;
     immediate?: boolean;
     onRefresh?: (result: RefreshResult) => void;
+}
+```
+
+### ScimDirectoryStore (experimental)
+
+```ts
+interface ScimDirectoryStore {
+    load(): Promise<{
+        users: ScimUserRecord[];
+        groups: ScimGroupRecord[];
+    }>;
+    put(kind: "user", record: ScimUserRecord): Promise<void>;
+    put(kind: "group", record: ScimGroupRecord): Promise<void>;
+    remove(kind: "user" | "group", id: string): Promise<void>;
+    version?(): Promise<string>;
+    close?(): Promise<void>;
+}
+```
+
+### ScimGroupRecord (experimental)
+
+```ts
+interface ScimGroupRecord {
+    id: string;
+    displayName: string;
+    externalId?: string;
+    members: string[];
+    created: number;
+    lastModified: number;
+    version: number;
+}
+```
+
+### ScimUserRecord (experimental)
+
+```ts
+interface ScimUserRecord {
+    id: string;
+    userName: string;
+    externalId?: string;
+    displayName?: string;
+    name?: {
+        formatted?: string;
+        givenName?: string;
+        familyName?: string;
+    };
+    emails?: string[];
+    active: boolean;
+    created: number;
+    lastModified: number;
+    version: number;
 }
 ```
 
@@ -7801,6 +10228,41 @@ type SiemRecordFormat = "json" | "ecs" | "ocsf";
 type SiemSinkFormat = "json" | "ecs" | "ocsf";
 ```
 
+### SigmaExportOptions (experimental)
+
+```ts
+interface SigmaExportOptions {
+    packs?: readonly RulePack[];
+    date?: Date;
+    packsOnly?: boolean;
+}
+```
+
+### SigmaFile (experimental)
+
+```ts
+interface SigmaFile {
+    path: string;
+    content: string;
+}
+```
+
+### SingleReplicaCoordinator (experimental)
+
+```ts
+class SingleReplicaCoordinator implements ClusterCoordinator {
+    readonly replicaId: string;
+    readonly coordinated = false;
+    private static readonly grant;
+    constructor(replicaId?: string);
+    isLeader(): boolean;
+    runExclusive<T>(job: (lease: LeaseGrant) => Promise<T>): Promise<T | undefined>;
+    stats(): ClusterStats;
+    start(): void;
+    close(): Promise<void>;
+}
+```
+
 ### SinkCounters
 
 ```ts
@@ -8026,6 +10488,7 @@ class SplunkHecSink implements NotifySink {
     setToken(token: string): void;
     notify(event: NotifyEvent): void;
     send(hit: HoneypotHit): void;
+    sendOperatorEntry(entry: OperatorLogEntry): void;
     stats(): SinkStats;
     close(): Promise<void>;
 }
@@ -8224,6 +10687,7 @@ interface StoreConfig {
 ```ts
 interface StoreHooks {
     onSweep?: (sweep: RetentionSweep) => void;
+    exclusive?: ExclusiveRunner;
 }
 ```
 
@@ -8383,6 +10847,7 @@ interface Suppression {
     path?: string;
     address?: string;
     fingerprint?: string;
+    tenant?: string;
     reason: string;
     author: string;
     createdAt: string;
@@ -8393,7 +10858,7 @@ interface Suppression {
 ### SuppressionInput (experimental)
 
 ```ts
-type SuppressionInput = Pick<Suppression, "detector" | "reason" | "expiresAt"> & Partial<Pick<Suppression, "path" | "address" | "fingerprint">>;
+type SuppressionInput = Pick<Suppression, "detector" | "reason" | "expiresAt"> & Partial<Pick<Suppression, "path" | "address" | "fingerprint" | "tenant">>;
 ```
 
 ### SuppressionMarker (experimental)
@@ -8411,7 +10876,7 @@ class SuppressionSet {
     private readonly compiled;
     constructor(rules?: readonly Suppression[]);
     get size(): number;
-    match(hit: Pick<HoneypotHit, "ip" | "path" | "fingerprint" | "detections">, now: number): Suppression | undefined;
+    match(hit: Pick<HoneypotHit, "ip" | "path" | "fingerprint" | "detections" | "sensor">, now: number): Suppression | undefined;
     private covering;
 }
 ```
@@ -8619,6 +11084,15 @@ const TRIAGE_STATUSES: readonly [
 ];
 ```
 
+### TarLimits (experimental)
+
+```ts
+interface TarLimits {
+    maxFiles: number;
+    maxBytes: number;
+}
+```
+
 ### TargetIntegrityOptions
 
 ```ts
@@ -8802,6 +11276,25 @@ class TenantStoreView implements HitStore {
     ping(): boolean | Promise<boolean>;
     exportSubject(ip: string): Promise<SubjectExport[]>;
 }
+```
+
+### TimeStampResponse (experimental)
+
+```ts
+interface TimeStampResponse {
+    status: number;
+    statusText?: string;
+    token?: Buffer;
+}
+```
+
+### TimeStampVerification (experimental)
+
+```ts
+type TimeStampVerification = VerifiedTimeStamp | {
+    ok: false;
+    reason: string;
+};
 ```
 
 ### TlpLevel
@@ -9014,9 +11507,9 @@ interface TriageConfig {
 
 ```ts
 class TriageError extends Error {
-    readonly status: 400 | 404 | 409;
+    readonly status: 400 | 403 | 404 | 409;
     name: string;
-    constructor(message: string, status?: 400 | 404 | 409);
+    constructor(message: string, status?: 400 | 403 | 404 | 409);
 }
 ```
 
@@ -9050,6 +11543,7 @@ interface TriageRecord {
     owner?: string;
     ip?: string;
     detector?: string;
+    tenant?: string;
     createdAt: string;
     updatedAt: string;
     updatedBy: string;
@@ -9069,6 +11563,12 @@ interface TriageRedisClient {
 }
 ```
 
+### TriageScope (experimental)
+
+```ts
+type TriageScope = ReadonlySet<string> | undefined;
+```
+
 ### TriageService (experimental)
 
 ```ts
@@ -9083,6 +11583,7 @@ class TriageService implements SuppressionMarker {
     private readonly retentionMs;
     private readonly refreshMs;
     private readonly onError;
+    private readonly exclusive;
     private active;
     private timer;
     private readonly changes;
@@ -9096,22 +11597,23 @@ class TriageService implements SuppressionMarker {
     private iso;
     private log;
     mark(hit: HoneypotHit): void;
-    get(subject: TriageSubject): Promise<TriageRecord>;
+    get(subject: TriageSubject, scope?: TriageScope): Promise<TriageRecord>;
+    private checkSubject;
     private blank;
     static parsePatch(body: unknown): TriagePatch;
-    update(subject: TriageSubject, patch: TriagePatch, by: string): Promise<TriageRecord>;
-    bulk(subjects: readonly TriageSubject[], patch: TriagePatch, by: string): Promise<{
+    update(subject: TriageSubject, patch: TriagePatch, by: string, scope?: TriageScope): Promise<TriageRecord>;
+    bulk(subjects: readonly TriageSubject[], patch: TriagePatch, by: string, scope?: TriageScope): Promise<{
         updated: number;
     }>;
     private patchOne;
-    comment(subject: TriageSubject, text: unknown, by: string): Promise<TriageRecord>;
-    list(query?: TriageQuery): Promise<TriageSummary[]>;
+    comment(subject: TriageSubject, text: unknown, by: string, scope?: TriageScope): Promise<TriageRecord>;
+    list(query?: TriageQuery, scope?: TriageScope): Promise<TriageSummary[]>;
     private countChange;
     private adjustOpen;
-    suppressions(): Promise<Suppression[]>;
+    suppressions(scope?: TriageScope): Promise<Suppression[]>;
     parseSuppression(body: unknown): SuppressionInput;
-    suppress(input: SuppressionInput, by: string): Promise<Suppression>;
-    unsuppress(id: string, by: string): Promise<boolean>;
+    suppress(input: SuppressionInput, by: string, scope?: TriageScope): Promise<Suppression>;
+    unsuppress(id: string, by: string, scope?: TriageScope): Promise<boolean>;
     sweep(): Promise<{
         suppressions: number;
         records: number;
@@ -9143,6 +11645,7 @@ interface TriageServiceOptions {
     retentionMs?: number;
     refreshMs?: number;
     onError?: (error: Error) => void;
+    exclusive?: ExclusiveRunner;
 }
 ```
 
@@ -9164,6 +11667,10 @@ interface TriageStore {
     suppressions(): Suppression[] | Promise<Suppression[]>;
     putSuppression(suppression: Suppression): void | Promise<void>;
     removeSuppression(id: string): boolean | Promise<boolean>;
+    getCase?(id: string): CaseFile | undefined | Promise<CaseFile | undefined>;
+    putCase?(record: CaseFile): void | Promise<void>;
+    listCases?(): CaseFile[] | Promise<CaseFile[]>;
+    removeCases?(ids: readonly string[]): number | Promise<number>;
     close?(): void | Promise<void>;
 }
 ```
@@ -9176,6 +11683,7 @@ interface TriageSubject {
     kind: "incident" | "case";
     ip?: string | undefined;
     detector?: string | undefined;
+    tenant?: string | undefined;
 }
 ```
 
@@ -9249,6 +11757,38 @@ type VerificationOutcome = {
     status: "indeterminate";
     reason: string;
 };
+```
+
+### VerifiedManagementToken (experimental)
+
+```ts
+interface VerifiedManagementToken extends AuthenticatedKey {
+    subject: string;
+    expiresAt: number;
+    rateLimit?: number | undefined;
+}
+```
+
+### VerifiedTimeStamp (experimental)
+
+```ts
+interface VerifiedTimeStamp {
+    ok: true;
+    genTime: string;
+    serial: string;
+    policy: string;
+    signer: string;
+}
+```
+
+### VerifyPackOptions (experimental)
+
+```ts
+interface VerifyPackOptions {
+    signers: readonly PackSigner[];
+    allowUnsigned?: boolean;
+    fips?: boolean;
+}
 ```
 
 ### WebShellOptions
@@ -9340,6 +11880,42 @@ interface WebhookEnforcerOptions {
 }
 ```
 
+### WebhookEscalation (experimental)
+
+```ts
+class WebhookEscalation implements CaseEscalationTarget {
+    readonly id = "webhook";
+    private readonly options;
+    private readonly clock;
+    constructor(options: WebhookEscalationOptions);
+    escalate(notice: CaseBreachNotice): Promise<void>;
+    private post;
+}
+```
+
+### WebhookEscalationOptions (experimental)
+
+```ts
+interface WebhookEscalationOptions {
+    url: string;
+    secret?: string | undefined;
+    timeoutMs?: number;
+    maxRetries?: number;
+    clock?: Clock;
+}
+```
+
+### WrappedDataKey (experimental)
+
+```ts
+interface WrappedDataKey {
+    kms: string;
+    wrapped: string;
+    kmsKey?: string;
+    context: Record<string, string>;
+}
+```
+
 ### abuseIpdbProvider (experimental)
 
 ```ts
@@ -9358,6 +11934,18 @@ function adfDocument(paragraphs: readonly string[]): Record<string, unknown>;
 function alertSuppressed(hit: HoneypotHit): boolean;
 ```
 
+### anchorsPathFor (experimental)
+
+```ts
+function anchorsPathFor(oplogPath: string): string;
+```
+
+### appendAnchor (experimental)
+
+```ts
+function appendAnchor(path: string, record: OperatorLogAnchorRecord): void;
+```
+
 ### applyConfigDeprecations
 
 ```ts
@@ -9365,6 +11953,12 @@ function applyConfigDeprecations(raw: Raw, source: string, table?: readonly Depr
     raw: Raw;
     deprecations: ConfigDeprecation[];
 };
+```
+
+### applyDataKeys (experimental)
+
+```ts
+function applyDataKeys(config: HackerpotConfig, service: KeyService): Promise<DataKeyResolution>;
 ```
 
 ### applyEnvOverrides
@@ -9401,6 +11995,18 @@ function applySecurityConfig(config: HackerpotConfig, options?: EnableFipsOption
 
 ```ts
 const attackToolUserAgentPatterns: RegExp[];
+```
+
+### awsWafConnector (experimental)
+
+```ts
+function awsWafConnector(options: AwsWafConnectorOptions): BlockConnector;
+```
+
+### azureWafConnector (experimental)
+
+```ts
+function azureWafConnector(options: AzureWafConnectorOptions): BlockConnector;
 ```
 
 ### blockAction
@@ -9489,6 +12095,12 @@ function buildMispEvent(sources: readonly ObservedSource[], options: MispOptions
 function buildMispFeed(sources: readonly ObservedSource[], options: MispOptions): MispFeed;
 ```
 
+### buildOpenApiDocument (experimental)
+
+```ts
+function buildOpenApiDocument(): Record<string, unknown>;
+```
+
 ### buildPolicy
 
 ```ts
@@ -9535,6 +12147,16 @@ function buildStixBundle(sources: readonly ObservedSource[], options: Pick<Resol
 function buildStixObjects(sources: readonly ObservedSource[], options: Pick<ResolvedIntelExportOptions, "sensorName" | "tlp" | "indicatorTtlSeconds">): StixObject[];
 ```
 
+### buildTimeStampRequest (experimental)
+
+```ts
+function buildTimeStampRequest(digest: Buffer, options: {
+    nonce: Buffer;
+    policy?: string | undefined;
+    certReq?: boolean;
+}): Buffer;
+```
+
 ### cachingResolver
 
 ```ts
@@ -9559,10 +12181,22 @@ function canonicalAddress(value: string): string;
 function canonicalConfig(config: HackerpotConfig): string;
 ```
 
+### caseSlaState (experimental)
+
+```ts
+function caseSlaState(record: Pick<CaseFile, "createdAt" | "severity" | "status" | "acknowledgedAt" | "breaches" | "mergedInto">, sla: Partial<Record<CaseSeverity, CaseSlaTarget>>, now: number): CaseSlaState;
+```
+
 ### caseSubject (experimental)
 
 ```ts
-function caseSubject(id: string): TriageSubject | undefined;
+function caseSubject(id: string, tenant?: string): TriageSubject | undefined;
+```
+
+### caseTenant (experimental)
+
+```ts
+function caseTenant(scope: TriageScope): string | undefined;
 ```
 
 ### cefFormat
@@ -9612,10 +12246,26 @@ function checkSecretReferences(config: HackerpotConfig, options?: {
 function checkSharedKeyId(redis: KeyIdRedis, keyPrefix: string, keyId: string): Promise<string | undefined>;
 ```
 
+### classifyHost (experimental)
+
+```ts
+function classifyHost(host: string, residency: ResidencyConfig, region: string): {
+    region: string | undefined;
+    basis: string;
+    note?: string;
+};
+```
+
 ### clientAnomalyDetector
 
 ```ts
 function clientAnomalyDetector(options?: ClientAnomalyOptions): Detector;
+```
+
+### cloudflareConnector (experimental)
+
+```ts
+function cloudflareConnector(options: CloudflareConnectorOptions): BlockConnector;
 ```
 
 ### collectObservations
@@ -9684,6 +12334,12 @@ function configHash(config: HackerpotConfig): string;
 function configuredDecoys(config: HackerpotConfig): DecoyPath[];
 ```
 
+### configuredRulePacks (experimental)
+
+```ts
+function configuredRulePacks(config: HackerpotConfig): RulePack[];
+```
+
 ### consoleNotifier
 
 ```ts
@@ -9696,10 +12352,44 @@ function consoleNotifier(options?: ConsoleNotifierOptions): NotifySink;
 function crawlerVerificationDetector(options?: CrawlerVerificationOptions): Detector;
 ```
 
+### createBackup (experimental)
+
+```ts
+function createBackup(config: HackerpotConfig, out: string, options?: BackupOptions): Promise<BackupResult>;
+```
+
+### createBlockPush (experimental)
+
+```ts
+function createBlockPush(config: HackerpotConfig, deps?: BlockPushDependencies): {
+    service: BlockPushService;
+    edl: EdlConnector | undefined;
+} | undefined;
+```
+
 ### createBlocklist
 
 ```ts
 function createBlocklist(config: HackerpotConfig, redis?: Redis, onError?: (error: Error) => void): BuiltBlocklist;
+```
+
+### createCaseService (experimental)
+
+```ts
+function createCaseService(config: HackerpotConfig, triage: TriageService | undefined, options?: {
+    operatorLog?: OperatorLog | undefined;
+    onError?: (error: Error) => void;
+    pagingSinks?: () => readonly PagingSink[];
+    isLeader?: () => boolean;
+}): CaseService | undefined;
+```
+
+### createClusterCoordinator (experimental)
+
+```ts
+function createClusterCoordinator(config: {
+    cluster: ClusterConfig;
+}, redis: LeaseRedisClient | undefined, options?: Pick<RedisLeaseCoordinatorOptions, "keyPrefix" | "onChange" | "onError">): ClusterCoordinator;
 ```
 
 ### createDashboardHandler
@@ -9717,7 +12407,7 @@ function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit
 ### createHoneytoken (experimental)
 
 ```ts
-function createHoneytoken(admin: HoneytokenAdmin, options: Omit<GenerateHoneytokenOptions, "publicUrl" | "urlPrefix" | "dnsZone" | "databaseHost">, by: string): Promise<CreatedHoneytoken>;
+function createHoneytoken(admin: HoneytokenAdmin, options: Omit<GenerateHoneytokenOptions, "publicUrl" | "urlPrefix" | "dnsZone" | "databaseHost">, by: string, tenants?: ReadonlySet<string>): Promise<CreatedHoneytoken>;
 ```
 
 ### createHoneytokenRegistry
@@ -9729,7 +12419,7 @@ function createHoneytokenRegistry(config: HackerpotConfig, redis?: Redis, onErro
 ### createJiraSink
 
 ```ts
-function createJiraSink(config: HackerpotConfig, onError?: (error: Error) => void): JiraSink | undefined;
+function createJiraSink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): JiraSink | undefined;
 ```
 
 ### createKafkaSink
@@ -9741,7 +12431,7 @@ function createKafkaSink(config: HackerpotConfig, onError?: (error: Error) => vo
 ### createManagementServer
 
 ```ts
-function createManagementServer(config: HackerpotConfig, store: HitStore, onError?: (error: Error) => void, metrics?: () => Record<string, number> | Promise<Record<string, number>>, detectorFailures?: () => Map<string, number> | Record<string, number>, broker?: IncidentBroker, engineCounters?: () => EngineCounters, operatorLog?: ManagementServerOptions["operatorLog"], readiness?: Readiness, privacy?: Pick<ManagementServerOptions, "privacy" | "revealAddress" | "outgoing">, sensor?: ManagementServerOptions["sensor"], triage?: TriageService, tracer?: Tracer, extras?: Pick<ManagementServerOptions, "honeytokens">): ManagementServer | undefined;
+function createManagementServer(config: HackerpotConfig, store: HitStore, onError?: (error: Error) => void, metrics?: () => Record<string, number> | Promise<Record<string, number>>, detectorFailures?: () => Map<string, number> | Record<string, number>, broker?: IncidentBroker, engineCounters?: () => EngineCounters, operatorLog?: ManagementServerOptions["operatorLog"], readiness?: Readiness, privacy?: Pick<ManagementServerOptions, "privacy" | "revealAddress" | "outgoing">, sensor?: ManagementServerOptions["sensor"], triage?: TriageService, tracer?: Tracer, extras?: Pick<ManagementServerOptions, "honeytokens" | "cases">): ManagementServer | undefined;
 ```
 
 ### createMiddleware
@@ -9759,7 +12449,7 @@ function createOperatorLog(config: HackerpotConfig, onError?: (error: Error) => 
 ### createOpsgenieSink
 
 ```ts
-function createOpsgenieSink(config: HackerpotConfig, onError?: (error: Error) => void): OpsgenieSink | undefined;
+function createOpsgenieSink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): OpsgenieSink | undefined;
 ```
 
 ### createOtelExporter (experimental)
@@ -9771,13 +12461,13 @@ function createOtelExporter(config: HackerpotConfig, metricsSource?: () => strin
 ### createPagerDutySink
 
 ```ts
-function createPagerDutySink(config: HackerpotConfig, onError?: (error: Error) => void): PagerDutySink | undefined;
+function createPagerDutySink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): PagerDutySink | undefined;
 ```
 
 ### createPagingSinks
 
 ```ts
-function createPagingSinks(config: HackerpotConfig, onError?: (sink: string, error: Error) => void): PagingSink[];
+function createPagingSinks(config: HackerpotConfig, onError?: (sink: string, error: Error) => void, shared?: PagingSharedOptions): PagingSink[];
 ```
 
 ### createPolicyChanges
@@ -9797,7 +12487,7 @@ function createPortScanSentinel(config: HackerpotConfig, onEvent: (event: PortSc
 ### createServiceNowSink
 
 ```ts
-function createServiceNowSink(config: HackerpotConfig, onError?: (error: Error) => void): ServiceNowSink | undefined;
+function createServiceNowSink(config: HackerpotConfig, onError?: (error: Error) => void, shared?: PagingSharedOptions): ServiceNowSink | undefined;
 ```
 
 ### createSmtpHoneypot
@@ -9849,6 +12539,7 @@ function createTriageService(config: HackerpotConfig, options?: {
     redis?: Redis | undefined;
     operatorLog?: OperatorLog | undefined;
     onError?: (error: Error) => void;
+    exclusive?: ExclusiveRunner | undefined;
 }): BuiltTriage | undefined;
 ```
 
@@ -9880,6 +12571,12 @@ function dashboardLink(publicUrl: string | undefined, incidentId: string): strin
 
 ```ts
 function dashboardSourceKeyEnv(name: string): string;
+```
+
+### dataKeyFilePath (experimental)
+
+```ts
+function dataKeyFilePath(config: HackerpotConfig): string;
 ```
 
 ### decoyContentAction
@@ -9937,6 +12634,18 @@ function defaultDetectors(): Detector[];
 
 ```ts
 function defaultIpEnricher(): IpEnricher;
+```
+
+### defaultReplicaId (experimental)
+
+```ts
+function defaultReplicaId(name?: string): string;
+```
+
+### defaultResidencyConfig (experimental)
+
+```ts
+function defaultResidencyConfig(): ResidencyConfig;
 ```
 
 ### defaultResponseActions
@@ -10058,6 +12767,12 @@ function ecsFormat(hit: HoneypotHit, options?: SiemFormatOptions): string;
 function ecsIndexTemplate(index: string): Record<string, unknown>;
 ```
 
+### edlConnector (experimental)
+
+```ts
+function edlConnector(options?: EdlConnectorOptions): EdlConnector;
+```
+
 ### effectiveTenants (experimental)
 
 ```ts
@@ -10074,6 +12789,12 @@ function emptySource(description: string): DashboardSource;
 
 ```ts
 function enableFipsMode(options?: EnableFipsOptions): void;
+```
+
+### enforceResidency (experimental)
+
+```ts
+function enforceResidency(config: HackerpotConfig): string[];
 ```
 
 ### engineSource
@@ -10104,6 +12825,15 @@ function expandTenantTemplate(template: string, tenant: string | undefined, fall
 
 ```ts
 function explainRequest(engine: HoneypotEngine, facts: RequestFacts): Promise<EvaluationResult>;
+```
+
+### exportSigma (experimental)
+
+```ts
+function exportSigma(options?: SigmaExportOptions): {
+    files: SigmaFile[];
+    skipped: string[];
+};
 ```
 
 ### extractApiKey
@@ -10274,6 +13004,12 @@ function groupKey(hit: HoneypotHit, groupBy: PagingGroupBy): string;
 function gzipBombAction(options?: GzipBombOptions): ResponseAction;
 ```
 
+### handleBlockPushRoute (experimental)
+
+```ts
+function handleBlockPushRoute(request: BlockPushRouteRequest, service: BlockPushService | undefined, edl: EdlConnector | undefined): Promise<BlockPushRouteAnswer | undefined>;
+```
+
 ### handleTaxii (experimental)
 
 ```ts
@@ -10360,6 +13096,14 @@ const honeytokenGuard: typeof trapFormGuard;
 function honeytokenHitInfo(record: HoneytokenRecord): HoneytokenHitInfo;
 ```
 
+### honeytokenInScope (experimental)
+
+```ts
+function honeytokenInScope(token: {
+    tenant?: string | undefined;
+}, tenants: ReadonlySet<string> | undefined): boolean;
+```
+
 ### honeytokenView (experimental)
 
 ```ts
@@ -10385,7 +13129,7 @@ function inTenantScope(hit: {
 ### incidentSubject (experimental)
 
 ```ts
-function incidentSubject(incident: Pick<HoneypotHit, "id" | "ip" | "detections">): TriageSubject;
+function incidentSubject(incident: Pick<HoneypotHit, "id" | "ip" | "detections" | "sensor">): TriageSubject;
 ```
 
 ### injectionSignatures
@@ -10400,10 +13144,28 @@ const injectionSignatures: InjectionSignature[];
 function insecureDeserializationDetector(options?: InsecureDeserializationOptions): Detector;
 ```
 
+### ipv6Slash64 (experimental)
+
+```ts
+function ipv6Slash64(address: string): string | undefined;
+```
+
 ### isAuthorized
 
 ```ts
 function isAuthorized(presented: string | undefined, acceptedKeys: string[]): boolean;
+```
+
+### isBlockPushRoute (experimental)
+
+```ts
+function isBlockPushRoute(path: string): boolean;
+```
+
+### isCaseSeverity (experimental)
+
+```ts
+function isCaseSeverity(value: unknown): value is CaseSeverity;
 ```
 
 ### isFiltered
@@ -10448,10 +13210,22 @@ function isWatched(record: HoneytokenRecord, now: number): boolean;
 function jiraWikiText(value: string, max?: number): string;
 ```
 
+### jwtActorName (experimental)
+
+```ts
+function jwtActorName(subject: string): string;
+```
+
 ### jwtWeaknessDetector
 
 ```ts
 function jwtWeaknessDetector(options?: JwtWeaknessOptions): Detector;
+```
+
+### keyIdOf (experimental)
+
+```ts
+function keyIdOf(key: KeyObject): string;
 ```
 
 ### koaHoneypot
@@ -10470,6 +13244,12 @@ function ladderPolicy(blockThreshold?: number, tarpitThreshold?: number): Respon
 
 ```ts
 function largePayloadAction(options?: LargePayloadOptions): ResponseAction;
+```
+
+### leaseTimingProblem (experimental)
+
+```ts
+function leaseTimingProblem(leaseMs: number, renewMs: number): string | undefined;
 ```
 
 ### leefFormat
@@ -10504,10 +13284,42 @@ function loadResolvedConfig(options?: LoadConfigOptions & {
 }): Promise<HackerpotConfig>;
 ```
 
+### loadRulePack (experimental)
+
+```ts
+function loadRulePack(path: string, options: VerifyPackOptions): RulePack;
+```
+
+### loadRulePacks (experimental)
+
+```ts
+function loadRulePacks(config: RulesConfig, options?: {
+    fips?: boolean;
+}): RulePack[];
+```
+
+### loadSigners (experimental)
+
+```ts
+function loadSigners(entries: readonly string[]): PackSigner[];
+```
+
+### looksLikeJwt (experimental)
+
+```ts
+function looksLikeJwt(presented: string): boolean;
+```
+
 ### managementApiSource
 
 ```ts
 function managementApiSource(options: ManagementApiSourceOptions): DashboardSource;
+```
+
+### managementJwtProblem (experimental)
+
+```ts
+function managementJwtProblem(options: ManagementJwtOptions): string | undefined;
 ```
 
 ### managementServerSource
@@ -10647,6 +13459,21 @@ function ocsfFormat(hit: HoneypotHit, options?: SiemFormatOptions): string;
 function openRedirectDetector(options?: OpenRedirectOptions): Detector;
 ```
 
+### operationAccess (experimental)
+
+```ts
+function operationAccess(operation: Pick<ManagementOperation, "method" | "path">, routes?: RouteScopes): {
+    access: RouteAccess;
+    tenants: RouteTenancy;
+};
+```
+
+### packDetectors (experimental)
+
+```ts
+function packDetectors(packs: readonly RulePack[]): Detector[];
+```
+
 ### pagingContent (experimental)
 
 ```ts
@@ -10656,6 +13483,14 @@ function pagingContent(hit: HoneypotHit, options: {
     count: number;
     folded: number;
 }): PagingContent;
+```
+
+### pagingEscalation (experimental)
+
+```ts
+function pagingEscalation(id: string, sink: () => {
+    escalate(key: string, content: PagingContent): boolean;
+} | undefined): CaseEscalationTarget;
 ```
 
 ### pagingLevel (experimental)
@@ -10682,6 +13517,12 @@ function parseConfigText(text: string, source: string): HackerpotConfig;
 function parseCreateRequest(raw: unknown): Omit<GenerateHoneytokenOptions, "publicUrl" | "urlPrefix" | "dnsZone" | "databaseHost">;
 ```
 
+### parseDetectorRules (experimental)
+
+```ts
+function parseDetectorRules(raw: Raw, where: string): DetectorRule[];
+```
+
 ### parseDuration
 
 ```ts
@@ -10700,6 +13541,12 @@ function parseFileKey(value: string): Buffer;
 function parseIps(text: string): string[];
 ```
 
+### parseKmsReference (experimental)
+
+```ts
+function parseKmsReference(value: string): KmsReference;
+```
+
 ### parseLogLine
 
 ```ts
@@ -10710,6 +13557,12 @@ function parseLogLine(line: string): LogRequest | undefined;
 
 ```ts
 function parseOpsgenieResponder(spec: string): OpsgenieResponder | undefined;
+```
+
+### parsePack (experimental)
+
+```ts
+function parsePack(source: PackSource): RulePack;
 ```
 
 ### parseQuery
@@ -10730,6 +13583,12 @@ function parseRequest(text: string, overrides?: ExplainOverrides): RequestFacts;
 const parseRequestText: typeof parseRequest;
 ```
 
+### parseRuleTests (experimental)
+
+```ts
+function parseRuleTests(raw: Raw, where: string): RuleTest[];
+```
+
 ### parseRules
 
 ```ts
@@ -10746,6 +13605,12 @@ function parseSecretReference(value: string): SecretReference | undefined;
 
 ```ts
 function parseTenantParam(raw: string): string[] | string;
+```
+
+### parseTimeStampResponse (experimental)
+
+```ts
+function parseTimeStampResponse(der: Buffer): TimeStampResponse;
 ```
 
 ### parseTraceparent (experimental)
@@ -10832,6 +13697,12 @@ function protectApp(thresholds?: PresetThresholds): Rule[];
 function prototypePollutionDetector(options?: PrototypePollutionOptions): Detector;
 ```
 
+### pruneRetiredDataKeys (experimental)
+
+```ts
+function pruneRetiredDataKeys(config: HackerpotConfig): number;
+```
+
 ### pseudonymizingSink
 
 ```ts
@@ -10865,16 +13736,46 @@ function rateLimitAction(options?: RateLimitOptions): ResponseAction;
 function rateSpikeDetector(options?: RateSpikeOptions): Detector;
 ```
 
+### readAnchors (experimental)
+
+```ts
+function readAnchors(path: string): {
+    anchors: OperatorLogAnchorRecord[];
+    problems: Array<{
+        line: number;
+        reason: string;
+    }>;
+};
+```
+
 ### readBody
 
 ```ts
 function readBody(req: IncomingMessage): Promise<string | undefined>;
 ```
 
+### readDataKeyFile (experimental)
+
+```ts
+function readDataKeyFile(path: string): DataKeyFile | undefined;
+```
+
 ### readLogLines
 
 ```ts
 function readLogLines(path: string): string[];
+```
+
+### readPackSource (experimental)
+
+```ts
+function readPackSource(path: string): PackSource;
+```
+
+### readTar (experimental)
+
+```ts
+function readTar(archive: Buffer, limits: TarLimits): Map<string, Buffer>;
 ```
 
 ### readinessStatus
@@ -10899,6 +13800,12 @@ function redirectAction(): ResponseAction;
 
 ```ts
 function refreshCrawlerRanges(ranges: CrawlerRanges, options?: RefreshOptions): Promise<RefreshResult>;
+```
+
+### regexProblem (experimental)
+
+```ts
+function regexProblem(source: string, flags?: string): string | undefined;
 ```
 
 ### renderAlert
@@ -10975,6 +13882,27 @@ function replayDecision(incident: Incident, policy: ResponsePolicy, options?: Pr
 function replayLog(engine: HoneypotEngine, lines: Iterable<string>, options?: ReplayOptions): Promise<ReplaySummary>;
 ```
 
+### replicaIdProblem (experimental)
+
+```ts
+function replicaIdProblem(value: string): string | undefined;
+```
+
+### requestTimestamp (experimental)
+
+```ts
+function requestTimestamp(digest: Buffer, options: RequestTimestampOptions): Promise<{
+    token: Buffer;
+    verified: VerifiedTimeStamp;
+}>;
+```
+
+### residencyReport (experimental)
+
+```ts
+function residencyReport(config: HackerpotConfig): ResidencyReport;
+```
+
 ### resolveConfigSecrets (experimental)
 
 ```ts
@@ -10996,10 +13924,27 @@ function resolveDelay(delayMs: number | [
 function resolveIntelExportOptions(options?: IntelExportOptions): ResolvedIntelExportOptions;
 ```
 
+### restoreBackup (experimental)
+
+```ts
+function restoreBackup(config: HackerpotConfig, path: string, options?: RestoreOptions): Promise<RestoreReport>;
+```
+
 ### retireHoneytoken (experimental)
 
 ```ts
-function retireHoneytoken(admin: HoneytokenAdmin, id: string, by: string): Promise<HoneytokenView | undefined>;
+function retireHoneytoken(admin: HoneytokenAdmin, id: string, by: string, tenants?: ReadonlySet<string>): Promise<HoneytokenView | undefined>;
+```
+
+### rotateDataKey (experimental)
+
+```ts
+function rotateDataKey(config: HackerpotConfig, service: KeyService): Promise<{
+    path: string;
+    key: Buffer;
+    id: string;
+    previous: Buffer[];
+}>;
 ```
 
 ### rotatedOperatorLogs
@@ -11008,10 +13953,22 @@ function retireHoneytoken(admin: HoneytokenAdmin, id: string, by: string): Promi
 function rotatedOperatorLogs(path: string): string[];
 ```
 
+### ruleDetector (experimental)
+
+```ts
+function ruleDetector(pack: string, rule: DetectorRule): Detector;
+```
+
 ### rulePolicy
 
 ```ts
 function rulePolicy(rules: readonly Rule[], options?: RulePolicyOptions): ResponsePolicy;
+```
+
+### runPackTests (experimental)
+
+```ts
+function runPackTests(pack: RulePack): Promise<PackTestReport>;
 ```
 
 ### sanitizeHoneytoken (experimental)
@@ -11083,6 +14040,23 @@ function serviceNowBaseUrl(instance: string): string;
 
 ```ts
 function serviceNowText(value: string, max?: number): string;
+```
+
+### signPack (experimental)
+
+```ts
+function signPack(source: PackSource, privateKeyPem: string | Buffer, now?: Date): {
+    manifest: Buffer;
+    signature: Buffer;
+    keyId: string;
+    algorithm: PackAlgorithm;
+};
+```
+
+### signerFromPem (experimental)
+
+```ts
+function signerFromPem(pem: string | Buffer): PackSigner;
 ```
 
 ### sleep
@@ -11281,10 +14255,22 @@ function uaClass(userAgent: string | undefined): string;
 function uaRotationDetector(options?: UaRotationOptions): Detector;
 ```
 
+### unversionedPath (experimental)
+
+```ts
+function unversionedPath(pathname: string): string;
+```
+
 ### validateRanges
 
 ```ts
 function validateRanges(prefixes: readonly string[]): string[];
+```
+
+### valueKey (experimental)
+
+```ts
+function valueKey(text: string): string;
 ```
 
 ### verifiableCrawlers
@@ -11293,10 +14279,36 @@ function validateRanges(prefixes: readonly string[]): string[];
 const verifiableCrawlers: VerifiableCrawler[];
 ```
 
+### verifyAnchors (experimental)
+
+```ts
+function verifyAnchors(path: string, chain: {
+    hashes: ReadonlyMap<number, string>;
+    lastSeq: number | undefined;
+}, trusted: string | Buffer | readonly X509Certificate[]): AnchorVerification;
+```
+
 ### verifyOperatorLog
 
 ```ts
-function verifyOperatorLog(files: readonly string[]): OperatorLogVerification;
+function verifyOperatorLog(files: readonly string[], options?: {
+    onEntry?: (entry: OperatorLogEntry) => void;
+}): OperatorLogVerification;
+```
+
+### verifyPack (experimental)
+
+```ts
+function verifyPack(source: PackSource, options: VerifyPackOptions): {
+    keyId: string;
+    algorithm: PackAlgorithm;
+} | undefined;
+```
+
+### verifyTimeStampToken (experimental)
+
+```ts
+function verifyTimeStampToken(token: Buffer, options: VerifyTimeStampOptions): TimeStampVerification;
 ```
 
 ### webShellDetector
@@ -11323,6 +14335,12 @@ function webhookEnforcer(options: WebhookEnforcerOptions): BlockEnforcer;
 function webhookNotifySink(dispatcher: WebhookDispatcher): NotifySink;
 ```
 
+### withCaseRules (experimental)
+
+```ts
+function withCaseRules(store: HitStore, cases: Pick<CaseService, "observe">): HitStore;
+```
+
 ### withFetchHoneypot
 
 ```ts
@@ -11333,6 +14351,12 @@ function withFetchHoneypot(engine: HoneypotEngine, handler: FetchHandler, option
 
 ```ts
 function withSuppressions(store: HitStore, marker: SuppressionMarker): HitStore;
+```
+
+### writeTar (experimental)
+
+```ts
+function writeTar(files: Map<string, Buffer>): Buffer;
 ```
 
 ## @osqd/hackerpot/adapters
@@ -12156,6 +15180,801 @@ function main(argv: readonly string[]): Promise<number>;
 
 ```ts
 function readStdin(): Promise<string>;
+```
+
+## @osqd/hackerpot/client
+
+50 exports.
+
+### ActorGroup
+
+```ts
+interface ActorGroup {
+    fingerprint: string;
+    ips: string[];
+    score: number;
+    incidents: number;
+    detectors: string[];
+    firstSeen: string;
+    lastSeen: string;
+}
+```
+
+### AttackSession
+
+```ts
+interface AttackSession {
+    ip: string;
+    score: number;
+    incidents: number;
+    detectors: string[];
+    responses: string[];
+    firstSeen: string;
+    lastSeen: string;
+    timeline: Array<{
+        timestamp: string;
+        method: string;
+        path: string;
+        detectors: string[];
+        score: number;
+        totalScore: number;
+        respondedWith: string;
+    }>;
+}
+```
+
+### BlockPushConnectorView (experimental)
+
+```ts
+interface BlockPushConnectorView {
+    id: string;
+    dryRun: boolean;
+    requireProof: boolean;
+    minScore: number;
+    ttlSeconds: number;
+    maxEntries: number;
+    maxCallsPerMinute: number;
+    entries: number;
+    queuedAdds: number;
+    queuedRemovals: number;
+    stats: ConnectorStats;
+}
+```
+
+### BlockPushEntryView (experimental)
+
+```ts
+interface BlockPushEntryView extends BlockPushEntry {
+    connector: string;
+    state: "active" | "queued" | "removing";
+}
+```
+
+### CallOptions (experimental)
+
+```ts
+interface CallOptions {
+    signal?: AbortSignal | undefined;
+    timeoutMs?: number | undefined;
+    deadline?: number | Date | undefined;
+}
+```
+
+### CaseBreachEntry (experimental)
+
+```ts
+type CaseBreachEntry = CaseBreach & {
+    caseId: string;
+    title: string;
+    status: TriageStatus;
+};
+```
+
+### CaseChange (experimental)
+
+```ts
+interface CaseChange {
+    title?: string | undefined;
+    severity?: CaseSeverity | undefined;
+    status?: TriageStatus | undefined;
+    owner?: string | undefined;
+    group?: string | undefined;
+    tags?: string[] | undefined;
+}
+```
+
+### CaseDraft (experimental)
+
+```ts
+interface CaseDraft {
+    title: string;
+    severity?: CaseSeverity | undefined;
+    owner?: string | undefined;
+    group?: string | undefined;
+    tags?: string[] | undefined;
+    incidents?: string[] | undefined;
+    cases?: string[] | undefined;
+}
+```
+
+### CaseFile (experimental)
+
+```ts
+interface CaseFile {
+    id: string;
+    title: string;
+    severity: CaseSeverity;
+    status: TriageStatus;
+    owner?: string;
+    group?: string;
+    tags: string[];
+    tenant?: string;
+    incidents: string[];
+    cases: string[];
+    links: string[];
+    mergedInto?: string;
+    rule?: string;
+    key?: string;
+    createdAt: string;
+    createdBy: string;
+    updatedAt: string;
+    updatedBy: string;
+    firstActivity: string;
+    lastActivity: string;
+    acknowledgedAt?: string;
+    resolvedAt?: string;
+    breaches: CaseBreach[];
+    comments: TriageComment[];
+    timeline: CaseEvent[];
+    timelineDropped: number;
+}
+```
+
+### CaseListQuery (experimental)
+
+```ts
+interface CaseListQuery {
+    status?: TriageStatus | undefined;
+    open?: boolean | undefined;
+    severity?: CaseSeverity | undefined;
+    owner?: string | undefined;
+    group?: string | undefined;
+    tag?: string | undefined;
+    limit?: number | undefined;
+}
+```
+
+### CaseListing (experimental)
+
+```ts
+type CaseListing = CaseSummary & {
+    sla: CaseSlaState;
+};
+```
+
+### CaseSeverity (experimental)
+
+```ts
+type CaseSeverity = (typeof CASE_SEVERITIES)[number];
+```
+
+### CaseSlaState (experimental)
+
+```ts
+interface CaseSlaState {
+    acknowledgeDue?: string;
+    resolveDue?: string;
+    remainingMs?: number;
+    breached: CaseBreachKind[];
+}
+```
+
+### CaseView (experimental)
+
+```ts
+type CaseView = CaseFile & {
+    sla: CaseSlaState;
+};
+```
+
+### CreatedHoneytoken (experimental)
+
+```ts
+interface CreatedHoneytoken {
+    honeytoken: HoneytokenView;
+    material: GeneratedHoneytoken["material"];
+    snippet: string;
+    file?: {
+        name: string;
+        contentType: string;
+        base64: string;
+    };
+}
+```
+
+### HoneytokenRequest (experimental)
+
+```ts
+interface HoneytokenRequest {
+    kind: HoneytokenKind;
+    location?: string | undefined;
+    owner?: string | undefined;
+    system?: string | undefined;
+    tags?: string[] | undefined;
+    expires?: string | undefined;
+    format?: "html" | "docx" | undefined;
+    title?: string | undefined;
+    engine?: "postgres" | "mysql" | undefined;
+    database?: string | undefined;
+    prefix?: string | undefined;
+}
+```
+
+### HoneytokenView (experimental)
+
+```ts
+type HoneytokenView = Omit<HoneytokenRecord, "value" | "sha256">;
+```
+
+### Incident
+
+```ts
+type Incident = HoneypotHit;
+```
+
+### IncidentListQuery (experimental)
+
+```ts
+interface IncidentListQuery {
+    since?: string | Date | undefined;
+    until?: string | Date | undefined;
+    ip?: string | undefined;
+    detector?: string | undefined;
+    sensor?: string | undefined;
+    site?: string | undefined;
+    limit?: number | undefined;
+}
+```
+
+### IncidentStream (experimental)
+
+```ts
+interface IncidentStream extends AsyncIterableIterator<StreamMessage> {
+    close(): void;
+}
+```
+
+### IocEntry
+
+```ts
+interface IocEntry {
+    ip: string;
+    score: number;
+    incidents: number;
+    detectors: string[];
+    firstSeen: string;
+    lastSeen: string;
+}
+```
+
+### ManagementApiError (experimental)
+
+```ts
+class ManagementApiError extends Error {
+    readonly status: number;
+    readonly code: "http" | "timeout" | "network" | "aborted" | "too-large" | "invalid-answer";
+    readonly method: string;
+    readonly path: string;
+    readonly body?: unknown;
+    constructor(message: string, status: number, code: "http" | "timeout" | "network" | "aborted" | "too-large" | "invalid-answer", method: string, path: string, body?: unknown);
+}
+```
+
+### ManagementClient (experimental)
+
+```ts
+interface ManagementClient {
+    health(options?: CallOptions): Promise<{
+        status: "ok";
+    }>;
+    ready(options?: CallOptions): Promise<ReadinessReport>;
+    openapi(options?: CallOptions): Promise<Record<string, unknown>>;
+    incidents: {
+        list(query?: IncidentListQuery, options?: CallOptions): Promise<Incident[]>;
+        get(id: string, options?: CallOptions): Promise<Incident>;
+        pages(query?: Omit<IncidentListQuery, "limit" | "until"> & {
+            pageSize?: number;
+            maxPages?: number;
+        }, options?: CallOptions): AsyncIterableIterator<Incident[]>;
+        each(query?: Omit<IncidentListQuery, "limit" | "until"> & {
+            pageSize?: number;
+            maxPages?: number;
+        }, options?: CallOptions): AsyncIterableIterator<Incident>;
+    };
+    sessions: {
+        list(options?: CallOptions): Promise<AttackSession[]>;
+        get(ip: string, options?: CallOptions): Promise<AttackSession>;
+    };
+    actors: {
+        list(options?: CallOptions): Promise<ActorGroup[]>;
+        get(fingerprint: string, options?: CallOptions): Promise<ActorGroup>;
+    };
+    stats(options?: CallOptions): Promise<StatsSummary>;
+    ioc(query?: {
+        minScore?: number;
+    }, options?: CallOptions): Promise<IocEntry[]>;
+    iocAddresses(query?: {
+        minScore?: number;
+    }, options?: CallOptions): Promise<string[]>;
+    metrics(options?: CallOptions): Promise<string>;
+    oplog(query?: OperatorLogListQuery, options?: CallOptions): Promise<OperatorLogEntry[]>;
+    sensor(options?: CallOptions): Promise<SensorSummary>;
+    misp(query?: {
+        minScore?: number;
+    }, options?: CallOptions): Promise<{
+        Event: Record<string, unknown>;
+    }>;
+    triage: {
+        list(query?: TriageListQuery, options?: CallOptions): Promise<TriageSummary[]>;
+        get(target: TriageTarget, options?: CallOptions): Promise<TriageRecord>;
+        update(target: TriageTarget, patch: TriagePatch, options?: CallOptions): Promise<TriageRecord>;
+        comment(target: TriageTarget, text: string, options?: CallOptions): Promise<TriageRecord>;
+        bulk(ids: readonly string[], patch: TriagePatch, options?: CallOptions): Promise<{
+            updated: number;
+            missing: number;
+        }>;
+    };
+    cases: {
+        list(query?: CaseListQuery, options?: CallOptions): Promise<CaseListing[]>;
+        get(id: string, options?: CallOptions): Promise<CaseView>;
+        create(draft: CaseDraft, options?: CallOptions): Promise<CaseView>;
+        update(id: string, change: CaseChange, options?: CallOptions): Promise<CaseView>;
+        comment(id: string, text: string, options?: CallOptions): Promise<CaseView>;
+        merge(id: string, members: {
+            incidents?: string[];
+            cases?: string[];
+            caseFiles?: string[];
+        }, options?: CallOptions): Promise<CaseView>;
+        split(id: string, members: {
+            incidents?: string[];
+            cases?: string[];
+        }, into?: CaseDraft, options?: CallOptions): Promise<{
+            case: CaseView;
+            created?: CaseView;
+        }>;
+        link(id: string, other: string, remove?: boolean, options?: CallOptions): Promise<CaseView>;
+        bulk(ids: readonly string[], change: CaseChange, options?: CallOptions): Promise<{
+            updated: number;
+            missing: number;
+        }>;
+        breaches(query?: {
+            limit?: number;
+        }, options?: CallOptions): Promise<CaseBreachEntry[]>;
+    };
+    suppressions: {
+        list(options?: CallOptions): Promise<Suppression[]>;
+        create(input: SuppressionInput, options?: CallOptions): Promise<Suppression>;
+        remove(id: string, options?: CallOptions): Promise<void>;
+    };
+    policy: {
+        versions(query?: {
+            limit?: number;
+        }, options?: CallOptions): Promise<{
+            versions: PolicyVersionSummary[];
+            live: string | null;
+            backend: string;
+        }>;
+        version(id: string, options?: CallOptions): Promise<PolicyVersion>;
+        diff(from: string, to?: string, options?: CallOptions): Promise<PolicyDiff & {
+            from: string;
+            to: string;
+            text: string[];
+        }>;
+        proposals(options?: CallOptions): Promise<{
+            proposals: ProposalView[];
+            settings: PolicyChangeSettings;
+        }>;
+        proposal(id: string, options?: CallOptions): Promise<ProposalView>;
+        propose(draft: PolicyDraft, options?: CallOptions): Promise<PolicyChangeOutcome>;
+        approve(id: string, note?: string, options?: CallOptions): Promise<ProposalView>;
+        reject(id: string, note?: string, options?: CallOptions): Promise<ProposalView>;
+        rollback(id: string, reason?: string, options?: CallOptions): Promise<PolicyChangeOutcome>;
+    };
+    blockPush: {
+        status(options?: CallOptions): Promise<{
+            connectors: BlockPushConnectorView[];
+            pending: number;
+            requireApproval: boolean;
+            approversMin: number;
+            skipped: Record<string, number>;
+        }>;
+        entries(query?: {
+            connector?: string;
+            limit?: number;
+        }, options?: CallOptions): Promise<BlockPushEntryView[]>;
+        pending(options?: CallOptions): Promise<PendingBlockView[]>;
+        nominate(address: string, reason?: string, options?: CallOptions): Promise<PendingBlockView>;
+        approve(id: string, note?: string, options?: CallOptions): Promise<PendingBlockView>;
+        reject(id: string, note?: string, options?: CallOptions): Promise<PendingBlockView>;
+        unblock(address: string, options?: CallOptions): Promise<{
+            address: string;
+            connectors: string[];
+        }>;
+        feed(options?: CallOptions): Promise<string[]>;
+    };
+    honeytokens: {
+        list(options?: CallOptions): Promise<HoneytokenView[]>;
+        get(id: string, options?: CallOptions): Promise<HoneytokenView>;
+        plant(request: HoneytokenRequest, options?: CallOptions): Promise<CreatedHoneytoken>;
+        retire(id: string, options?: CallOptions): Promise<HoneytokenView>;
+    };
+    privacy: {
+        export(ip: string, options?: CallOptions & {
+            by?: string;
+        }): Promise<SubjectExportReport>;
+        erase(ip: string, options?: CallOptions & {
+            by?: string;
+        }): Promise<SubjectErasureReport>;
+    };
+    stream(options?: {
+        signal?: AbortSignal;
+        timeoutMs?: number;
+    }): IncidentStream;
+}
+```
+
+### ManagementClientOptions (experimental)
+
+```ts
+interface ManagementClientOptions extends TlsMaterial {
+    url: string | URL;
+    apiKey?: string | undefined;
+    token?: string | undefined;
+    tenant?: string | readonly string[] | undefined;
+    timeoutMs?: number | undefined;
+    retries?: number | undefined;
+    retryDelayMs?: number | undefined;
+    maxResponseBytes?: number | undefined;
+    userAgent?: string | undefined;
+}
+```
+
+### OperatorLogEntry
+
+```ts
+interface OperatorLogEntry {
+    seq: number;
+    ts: string;
+    actor: string;
+    action: string;
+    target?: string;
+    detail?: Record<string, unknown>;
+    outcome: OperatorOutcome;
+    prev: string;
+    hash: string;
+}
+```
+
+### OperatorLogListQuery (experimental)
+
+```ts
+interface OperatorLogListQuery {
+    since?: string | Date | undefined;
+    actor?: string | undefined;
+    action?: string | undefined;
+    limit?: number | undefined;
+}
+```
+
+### PendingBlockView (experimental)
+
+```ts
+interface PendingBlockView extends Omit<PendingBlock, "createdAt" | "expiresAt" | "lastSeenAt" | "approvals"> {
+    createdAt: string;
+    expiresAt: string;
+    lastSeenAt: string;
+    approvals: Array<{
+        by: string;
+        at: string;
+    }>;
+    approversMin: number;
+}
+```
+
+### PolicyChangeOutcome (experimental)
+
+```ts
+type PolicyChangeOutcome = {
+    kind: "applied";
+    version: PolicyVersion;
+    unchanged: boolean;
+} | {
+    kind: "proposed";
+    proposal: ProposalView;
+};
+```
+
+### PolicyChangeSettings (experimental)
+
+```ts
+interface PolicyChangeSettings {
+    requireApproval: boolean;
+    approversMin: number;
+    proposalTtlMs: number;
+    shadowMs: number;
+    shadowSampleRate: number;
+}
+```
+
+### PolicyDiff (experimental)
+
+```ts
+interface PolicyDiff {
+    same: boolean;
+    settings: PolicyFieldChange[];
+    added: PolicyRuleConfig[];
+    removed: PolicyRuleConfig[];
+    changed: Array<{
+        id: string;
+        fields: PolicyFieldChange[];
+    }>;
+    reordered?: {
+        before: string[];
+        after: string[];
+    } | undefined;
+}
+```
+
+### PolicyDraft (experimental)
+
+```ts
+interface PolicyDraft {
+    rules?: PolicyRuleConfig[] | Array<Record<string, unknown>> | undefined;
+    blockThreshold?: number | undefined;
+    tarpitThreshold?: number | undefined;
+    preset?: string | undefined;
+    reason?: string | undefined;
+}
+```
+
+### PolicyVersion (experimental)
+
+```ts
+interface PolicyVersion {
+    id: string;
+    seq: number;
+    createdAt: string;
+    author: string;
+    source: PolicySource;
+    reason: string;
+    hash: string;
+    spec: PolicySpec;
+    rollbackOf?: string | undefined;
+    proposal?: string | undefined;
+    approvedBy?: string[] | undefined;
+}
+```
+
+### PolicyVersionSummary
+
+```ts
+type PolicyVersionSummary = Omit<PolicyVersion, "spec"> & {
+    rules: number;
+    blockThreshold: number;
+    tarpitThreshold: number;
+    preset?: string | undefined;
+};
+```
+
+### ProposalView (experimental)
+
+```ts
+interface ProposalView extends PolicyProposal {
+    status: ProposalStatus;
+    approvals: ProposalApproval[];
+    approversMin: number;
+    decision?: ProposalDecision | undefined;
+    version?: string | undefined;
+    diff?: PolicyDiff | undefined;
+    diffText?: string[] | undefined;
+    shadow?: ShadowReport | undefined;
+}
+```
+
+### ReadinessReport
+
+```ts
+interface ReadinessReport {
+    status: "ready" | "unready";
+    checks: {
+        name: string;
+        ok: boolean;
+    }[];
+}
+```
+
+### SensorSummary
+
+```ts
+interface SensorSummary {
+    id: string;
+    site?: string;
+    tenant?: string;
+    tags: string[];
+    version: string;
+    node: string;
+    startedAt: string;
+    uptimeSeconds: number;
+    configHash: string;
+    listeners: SensorListener[];
+    protocols: string[];
+    stores: string[];
+    counters: {
+        hits: number;
+        downgrades: number;
+        drops: number;
+    };
+    lastReload?: SensorReload;
+}
+```
+
+### StatsSummary
+
+```ts
+interface StatsSummary {
+    totalIncidents: number;
+    uniqueIps: number;
+    byDetector: Record<string, number>;
+    byResponse: Record<string, number>;
+    topOffenders: Array<{
+        ip: string;
+        score: number;
+        incidents: number;
+    }>;
+    firstSeen?: string;
+    lastSeen?: string;
+}
+```
+
+### StreamMessage (experimental)
+
+```ts
+type StreamMessage = {
+    type: "connected";
+    ts: string;
+} | {
+    type: "incident";
+    incident: Incident;
+} | {
+    type: "lagged";
+    dropped: number;
+};
+```
+
+### SubjectErasureReport
+
+```ts
+interface SubjectErasureReport {
+    subject: string;
+    pseudonymized: boolean;
+    erasedAt: string;
+    stores: SubjectErasure[];
+    memory: Record<string, number>;
+    errors: string[];
+}
+```
+
+### SubjectExportReport
+
+```ts
+interface SubjectExportReport {
+    subject: string;
+    pseudonymized: boolean;
+    exportedAt: string;
+    stores: SubjectExport[];
+    triage?: TriageRecord[];
+}
+```
+
+### Suppression (experimental)
+
+```ts
+interface Suppression {
+    id: string;
+    detector: string;
+    path?: string;
+    address?: string;
+    fingerprint?: string;
+    tenant?: string;
+    reason: string;
+    author: string;
+    createdAt: string;
+    expiresAt: string;
+}
+```
+
+### SuppressionInput (experimental)
+
+```ts
+type SuppressionInput = Pick<Suppression, "detector" | "reason" | "expiresAt"> & Partial<Pick<Suppression, "path" | "address" | "fingerprint" | "tenant">>;
+```
+
+### TlsMaterial
+
+```ts
+interface TlsMaterial {
+    ca?: string | Buffer | undefined;
+    cert?: string | Buffer | undefined;
+    key?: string | Buffer | undefined;
+}
+```
+
+### TriageListQuery (experimental)
+
+```ts
+interface TriageListQuery {
+    status?: TriageStatus | undefined;
+    owner?: string | undefined;
+    kind?: "incident" | "case" | undefined;
+    limit?: number | undefined;
+}
+```
+
+### TriagePatch (experimental)
+
+```ts
+interface TriagePatch {
+    status?: TriageStatus | undefined;
+    owner?: string | undefined;
+}
+```
+
+### TriageRecord (experimental)
+
+```ts
+interface TriageRecord {
+    target: string;
+    kind: "incident" | "case";
+    status: TriageStatus;
+    owner?: string;
+    ip?: string;
+    detector?: string;
+    tenant?: string;
+    createdAt: string;
+    updatedAt: string;
+    updatedBy: string;
+    comments: TriageComment[];
+}
+```
+
+### TriageStatus (experimental)
+
+```ts
+type TriageStatus = (typeof TRIAGE_STATUSES)[number];
+```
+
+### TriageSummary (experimental)
+
+```ts
+type TriageSummary = Omit<TriageRecord, "comments"> & {
+    commentCount: number;
+};
+```
+
+### TriageTarget (experimental)
+
+```ts
+type TriageTarget = {
+    incident: string;
+} | {
+    case: string;
+};
+```
+
+### createManagementClient (experimental)
+
+```ts
+function createManagementClient(options: ManagementClientOptions): ManagementClient;
 ```
 
 ## @osqd/hackerpot/element

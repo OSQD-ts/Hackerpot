@@ -154,7 +154,14 @@ export function diffPolicies(before: PolicySpec, after: PolicySpec): PolicyDiff 
   return { same: policyHash(a) === policyHash(b), settings, added, removed, changed, ...(reordered !== undefined ? { reordered } : {}) };
 }
 
-const show = (value: unknown): string => (value === null || value === undefined ? "(unset)" : JSON.stringify(value));
+/**
+ * JSON, with the two line terminators JSON leaves raw escaped as well. The diff is what an
+ * approver reads before a change goes live, so nothing in it may start a line of its own: a rule
+ * id or a value carrying a newline could otherwise print a forged `+`/`-` line under it. An
+ * ordinary rule id still reads `"id"`, as it always has.
+ */
+const json = (value: unknown): string => JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+const show = (value: unknown): string => (value === null || value === undefined ? "(unset)" : json(value));
 
 /** One line per rule, the way the file would say it. */
 function describeRule(rule: PolicyRuleConfig): string {
@@ -169,13 +176,13 @@ function describeRule(rule: PolicyRuleConfig): string {
 export function formatPolicyDiff(diff: PolicyDiff): string[] {
   const lines: string[] = [];
   for (const change of diff.settings) lines.push(`~ ${change.field}: ${show(change.before)} -> ${show(change.after)}`);
-  for (const rule of diff.removed) lines.push(`- rule "${rule.id}": ${describeRule(rule)}`);
-  for (const rule of diff.added) lines.push(`+ rule "${rule.id}": ${describeRule(rule)}`);
+  for (const rule of diff.removed) lines.push(`- rule ${json(rule.id)}: ${describeRule(rule)}`);
+  for (const rule of diff.added) lines.push(`+ rule ${json(rule.id)}: ${describeRule(rule)}`);
   for (const change of diff.changed) {
-    lines.push(`~ rule "${change.id}":`);
+    lines.push(`~ rule ${json(change.id)}:`);
     for (const field of change.fields) lines.push(`    ${field.field}: ${show(field.before)} -> ${show(field.after)}`);
   }
-  if (diff.reordered !== undefined) lines.push(`~ order: ${diff.reordered.before.join(", ")} -> ${diff.reordered.after.join(", ")}`);
+  if (diff.reordered !== undefined) lines.push(`~ order: ${diff.reordered.before.map((id) => json(id).slice(1, -1)).join(", ")} -> ${diff.reordered.after.map((id) => json(id).slice(1, -1)).join(", ")}`);
   return lines;
 }
 

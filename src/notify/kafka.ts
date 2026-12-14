@@ -1,4 +1,5 @@
 import type { HoneypotHit } from "../types.js";
+import type { OperatorLogEntry } from "../oplog.js";
 import { BatchQueue, type OutgoingOptions, outgoingCopy, type SinkStats } from "./batch.js";
 import { type SiemRecordFormat, siemRecord } from "./siem.js";
 import type { NotifyEvent, NotifySink } from "./types.js";
@@ -64,6 +65,9 @@ export interface KafkaSinkOptions extends OutgoingOptions {
 
 /** The package name, in one place, because the startup error has to say it exactly. */
 export const KAFKA_PEER_PACKAGE = "kafkajs";
+
+/** The record key every shipped operator log entry carries, keeping them on one partition, in order. */
+export const KAFKA_OPLOG_KEY = "hackerpot-oplog";
 
 /** The message a deployment sees when `[kafka]` is configured and the client is not installed. */
 export class KafkaClientMissingError extends Error {
@@ -143,6 +147,23 @@ export class KafkaSink implements NotifySink {
       const value = JSON.stringify(siemRecord(this.opts.format ?? "json", outgoing, { includeBody: this.opts.includeBody === true }));
       // Keyed by source address, so one attacker's incidents land on one partition, in order.
       this.queue.push({ key: outgoing.ip, value, ...(Number.isFinite(time) ? { timestamp: String(time) } : {}) });
+    } catch (error) {
+      this.opts.onError?.(error as Error);
+    }
+  }
+
+  /**
+   * Queues one operator log entry (`[oplog] ship`) on the same topic: the entry exactly as
+   * written plus `kind: "oplog"`. Every entry has the one key `KAFKA_OPLOG_KEY`, so they all
+   * land on one partition in chain order, and a consumer checking `prev` against the hash
+   * before it sees a gap only where an entry was really lost. Never throws.
+   *
+   * @experimental
+   */
+  sendOperatorEntry(entry: OperatorLogEntry): void {
+    try {
+      const time = Date.parse(entry.ts);
+      this.queue.push({ key: KAFKA_OPLOG_KEY, value: JSON.stringify({ kind: "oplog", ...entry }), ...(Number.isFinite(time) ? { timestamp: String(time) } : {}) });
     } catch (error) {
       this.opts.onError?.(error as Error);
     }

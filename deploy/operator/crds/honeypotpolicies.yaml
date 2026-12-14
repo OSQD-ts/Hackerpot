@@ -1,0 +1,56 @@
+# HoneypotPolicy: a response policy for some sensors, submitted through the management API's
+# POST /v1/policy/proposals. With four-eyes approval on a sensor it becomes a proposal a person
+# approves; the operator never approves anything. See docs/integration/operator.md.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: honeypotpolicies.hackerpot.osqd.dev
+spec:
+  group: hackerpot.osqd.dev
+  scope: Namespaced
+  names:
+    kind: HoneypotPolicy
+    listKind: HoneypotPolicyList
+    plural: honeypotpolicies
+    singular: honeypotpolicy
+    shortNames: [hpp]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Applied
+          type: string
+          jsonPath: .status.conditions[?(@.type=="Applied")].status
+        - name: Pending
+          type: string
+          jsonPath: .status.conditions[?(@.type=="PendingApproval")].status
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [sensors, policy]
+              properties:
+                sensors:
+                  type: array
+                  minItems: 1
+                  maxItems: 64
+                  items: { type: string }
+                  description: HoneypotSensors in this namespace.
+                policy:
+                  type: object
+                  description: The policy as the management API's draft takes it (rules, blockThreshold, tarpitThreshold, preset), checked by the sensor.
+                  x-kubernetes-preserve-unknown-fields: true
+                reason:
+                  type: string
+                  maxLength: 500
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

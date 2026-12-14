@@ -29,6 +29,17 @@ const DEFAULT_HOSTNAME = "srv01";
 const DEFAULT_USER = "root";
 const KERNEL = "5.15.0-91-generic #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023";
 
+/**
+ * The account name as the fake shell shows it: in the prompt, `whoami` and `id`. Cut to the 32
+ * characters a Linux account name can have, because the prompt is written after every line:
+ * a login name of a few kilobytes made each bare Enter answer with kilobytes, an amplifier on
+ * the honeypot's own bandwidth and on the memory a non-reading client leaves queued. The full
+ * name is still what is captured and reported.
+ */
+export function shellUser(name: string | undefined): string {
+  return (name === undefined || name === "" ? DEFAULT_USER : name).slice(0, 32);
+}
+
 /** The distro string a fresh login prints, for callers that open with a banner. */
 export const FAKE_MOTD = "Welcome to Ubuntu 22.04.3 LTS (GNU/Linux 5.15.0-91-generic x86_64)";
 

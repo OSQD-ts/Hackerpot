@@ -36,6 +36,7 @@ import type { SyslogSink } from "./notify/syslog.js";
 import type { SplunkHecSink } from "./notify/splunk.js";
 import { KafkaClientMissingError, type KafkaSink } from "./notify/kafka.js";
 import type { OtlpExporter } from "./notify/otel.js";
+import type { FinishedSpan } from "./notify/trace.js";
 import type { PagingSink } from "./notify/paging.js";
 import { displayUrl } from "./notify/paging.js";
 import { serviceNowBaseUrl } from "./notify/servicenow.js";
@@ -53,8 +54,10 @@ import { formatReplaySummary, readLogLines, replayLog } from "./replay.js";
 import { formatExplanation, parseRequest } from "./explain.js";
 import { CrawlerRanges, startCrawlerRangeRefresh } from "./crawler-ranges.js";
 import { ServiceTokens } from "./service-tokens.js";
-import { buildDashboardOptions, createOperatorLog, createTriageService } from "./config/build.js";
+import { buildDashboardOptions, createOperatorLog, createOperatorLogAnchor, createTriageService } from "./config/build.js";
 import { withSuppressions } from "./triage/suppressions.js";
+import { createCaseService } from "./config/build.js";
+import { withCaseRules } from "./triage/case-service.js";
 import { managementTlsOptions, metricsTlsOptions, syslogTlsOptions } from "./config/build.js";
 import { isLoopbackHost } from "./internal/tls.js";
 import { AuthFailureRecorder, formatOperatorEntry, type OperatorLog, NO_OPERATOR_LOG } from "./oplog.js";
@@ -66,7 +69,10 @@ import type { HoneypotHit } from "./types.js";
 import { buildPseudonymizer, fileEncryption } from "./config/build.js";
 import { RecordCipher } from "./stores/cipher.js";
 import { SubjectRequests, checkSharedKeyId, pseudonymizingSink } from "./privacy/index.js";
+import { pseudonymizeSpans } from "./privacy/sinks.js";
 import { buildSensorStamp, effectiveRedisPrefix } from "./config/build.js";
+import { createClusterCoordinator } from "./config/cluster.js";
+import type { ClusterCoordinator, ExclusiveRunner } from "./cluster/coordinator.js";
 import { applySecurityConfig } from "./config/security.js";
 import { SensorStatus, configHash, describeSensor, type SensorListener } from "./sensor.js";
 import { changedSecretKeys, resolveConfigSecrets, SecretResolver } from "./config/secrets.js";
@@ -74,6 +80,9 @@ import type { ReloadPlan } from "./config/index.js";
 import { buildReputationService, honeytokenDefaults } from "./config/build.js";
 import { honeytokenAwareStore } from "./honeytokens/protocols.js";
 import { describeReputation } from "./reputation/index.js";
+import { createBlockPush } from "./config/blockpush.js";
+import { configuredRulePacks } from "./config/build.js";
+import type { BlockPushService } from "./blockpush/service.js";
 
 /**
  * The standalone service: every listener a config file turns on, in one process. Settings
@@ -549,6 +558,14 @@ export async function runService(argv: string[]): Promise<void> {
 
   // Filled in once the operator log exists, below; a sweep can only run after startup.
   let sweepLog: OperatorLog | undefined;
+  // Who runs the once-only jobs when several replicas share [store.redis]. Built once the store's
+  // connection exists, just below; the store's sweep timer reads it through this binding, and its
+  // first tick is minutes away. Until then (and without [cluster]) every job runs here.
+  let cluster: ClusterCoordinator | undefined;
+  const exclusive: ExclusiveRunner = (job) => (cluster ? cluster.runExclusive(job) : job({ fence: 0, valid: () => true }));
+  // Block push, when [blockpush] is on: told about every recorded hit, built once the operator
+  // log and the engine exist. `observe` is synchronous and never throws.
+  let blockPush: BlockPushService | undefined;
   // Failures the engine and the store report through callbacks, counted so `/metrics` can
   // carry them: a store that rejects every write otherwise shows only as log lines.
   const failures = { store: 0, retentionSweeps: 0 };
@@ -564,6 +581,7 @@ export async function runService(argv: string[]): Promise<void> {
       log(hitEvent(running, hit));
       logHoneytoken(hit);
       logVerdict(hit);
+      blockPush?.observe(hit);
       // One publish reaches every sink: the management feed and its counters, webhooks, and
       // syslog. Declared below and filled in before any listener binds — the store this
       // closure needs has to exist before the thing that consumes it can be constructed.
@@ -585,8 +603,19 @@ export async function runService(argv: string[]): Promise<void> {
         log({ kind: "retention", store: sweep.store, removedHits: sweep.removedHits, removedScores: sweep.removedScores, cutoff: sweep.cutoff });
         sweepLog?.record({ actor: "system", action: "retention.sweep", target: sweep.store, detail: { removedHits: sweep.removedHits, removedScores: sweep.removedScores, cutoff: sweep.cutoff } });
       },
+      exclusive,
     },
   );
+  // A lease on the store's own connection. Leadership changes are logged and written to the
+  // operator log, so "which replica swept, resolved, summarised" has an answer later.
+  cluster = createClusterCoordinator(config, built.redis, {
+    keyPrefix: effectiveRedisPrefix(config),
+    onChange: (leader, detail) => {
+      log({ kind: "cluster-leader", replica: cluster?.replicaId, leader, reason: detail.reason, fence: detail.fence });
+      sweepLog?.record({ actor: "system", action: leader ? "cluster.lease-acquired" : "cluster.lease-lost", target: cluster?.replicaId ?? "", detail: { reason: detail.reason, fence: detail.fence } });
+    },
+    onError: (error) => log({ kind: "cluster-error", error: error.message }),
+  });
 
   // A swallowed failure is the invisible kind: a store that rejects every write, or
   // a detector throwing on every request, leaves the honeypot looking healthy while
@@ -606,16 +635,34 @@ export async function runService(argv: string[]): Promise<void> {
   // a binding when an entry is written, never captured here: it is created further down.
   const triage = createTriageService(config, {
     redis: built.redis,
+    exclusive,
     operatorLog: { record: (action) => oplog.record(action) },
     onError: (error) => log({ kind: "triage-error", error: error.message }),
   });
-  /** What every recording path writes to: the hit store, with suppressions applied when triage is on. */
-  const recordStore = triage ? withSuppressions(built.store, triage.service) : built.store;
+  // Explicit cases over the same store. The paging sinks are read through a binding when a
+  // breach is escalated: they are created further down. With [cluster] only the leader checks
+  // targets and escalates; the others keep their gauges. Without it this replica always leads.
+  const cases = createCaseService(config, triage?.service, {
+    operatorLog: { record: (action) => oplog.record(action) },
+    onError: (error) => log({ kind: "cases-error", error: error.message }),
+    pagingSinks: () => pagingSinks,
+    isLeader: () => cluster?.isLeader() ?? true,
+  });
+  /**
+   * What every recording path writes to: the hit store, with suppressions applied when triage is
+   * on, and each recorded hit queued for the assignment rules when cases are.
+   */
+  const suppressedStore = triage ? withSuppressions(built.store, triage.service) : built.store;
+  const recordStore = cases && cases.rules.length > 0 ? withCaseRules(suppressedStore, cases) : suppressedStore;
   built.config.store = recordStore;
   if (triage) await triage.service.start();
+  if (cases) await cases.start();
   // Spans, when `[otel] traces` is on. Built ahead of the server so the engine records from the
   // first request; the exporter is created further down and read only when a span is kept.
-  const tracer = createTracer(config, (spans) => otelExporter?.exportSpans(spans));
+  // With `[privacy] scope` including "sinks", the collector gets tokens, as every other sink does;
+  // the pseudonymiser is built further down, and the hook is read only when a span is kept.
+  let spanPrivacy = (spans: FinishedSpan[]): FinishedSpan[] => spans;
+  const tracer = createTracer(config, (spans) => otelExporter?.exportSpans(spanPrivacy(spans)));
   if (tracer) built.config.tracer = tracer;
   // Third-party reputation: asked after a hit is recorded, never on the request path. What it
   // says about itself (a quota spent, a quota renewed) is a notice, like any degraded component.
@@ -642,11 +689,14 @@ export async function runService(argv: string[]): Promise<void> {
     build: { version: VERSION, configHash: sensorStatus.configHash, sensor: sensorStatus.stamp.id, site: sensorStatus.stamp.site ?? "" },
     storeErrors: failures.store,
     retentionSweepFailures: failures.retentionSweeps,
+    ...(cluster?.coordinated ? { cluster: { ...cluster.stats(), pagingFallbacks: pagingSinks.reduce((sum, sink) => sum + sink.stats().sharedFallbacks, 0) } } : {}),
     ...(fileOplog ? { oplogWriteErrors: fileOplog.writeErrors } : {}),
+    ...(oplogAnchor ? { oplogAnchors: oplogAnchor.counters } : {}),
     webhookDropped: {
       ...(topLevelWebhooks ? { webhooks: topLevelWebhooks.droppedCount } : {}),
       ...(management ? { management: management.webhookDropped } : {}),
     },
+    ...(dashboard ? { dashboardRefusals: dashboard.refusalCounts() } : {}),
   });
   const engineCounters = (): EngineCounters => ({ ...server.engine.counters(), sinks: sinkCounters(), operational: operationalCounters() });
 
@@ -664,12 +714,26 @@ export async function runService(argv: string[]): Promise<void> {
     (error) => log({ kind: "oplog-error", error: error.message }),
     (entry) => {
       if (running.oplog.syslog) syslogSink?.sendMessage(formatOperatorEntry(entry, running.syslog.format, VERSION), entry.ts);
+      // `[oplog] ship`: the SIEM sinks too, each entry whole with its hash and link, so the
+      // collector holds a copy of the chain the host cannot rewrite.
+      if (running.oplog.ship) {
+        splunkSink?.sendOperatorEntry(entry);
+        kafkaSink?.sendOperatorEntry(entry);
+      }
       management?.forwardOperatorEntry(entry);
       topLevelWebhooks?.operation(entry);
     },
   );
   const oplog: OperatorLog = fileOplog ?? NO_OPERATOR_LOG;
   sweepLog = oplog;
+  // `[oplog.anchor]`: the chain head time-stamped by an outside authority, on a timer. Started
+  // with the other background work below, once everything is listening.
+  const oplogAnchor = fileOplog
+    ? createOperatorLogAnchor(config, fileOplog, {
+        onAnchor: (record) => log({ kind: "oplog-anchor", seq: record.seq, head: record.head, genTime: record.genTime }),
+        onError: (error) => log({ kind: "oplog-anchor-error", error: error.message }),
+      })
+    : undefined;
   // Refused dashboard sign-ins and controls come from whoever reaches the page, so they are
   // bounded the way refused management keys are: ten a minute in full, then a summary.
   const dashboardRefusals = new AuthFailureRecorder(oplog);
@@ -704,11 +768,19 @@ export async function runService(argv: string[]): Promise<void> {
     server.engine.warn("[privacy] pseudonymize is on, but no file, Redis or Elasticsearch store is configured, so nothing is persisted and there is nothing to pseudonymise; add \"sinks\" to scope to cover syslog and webhooks");
   }
   const sinksPseudonymized = pseudonymizer !== undefined && config.privacy.scope.includes("sinks");
+  if (sinksPseudonymized) spanPrivacy = (spans) => pseudonymizeSpans(spans, pseudonymizer);
   const subjects = new SubjectRequests({
     store: built.store,
     pseudonymizer,
     forget: [(ip) => server.engine.forgetAddress(ip), (ip) => ({ verdicts: verdicts.forget(ip) }), (ip) => ({ reputation: reputation?.forget(ip) ?? 0 })],
-    triage: triage?.service,
+    // Cases name addresses too (an implicit `ip:` member, a rule-made title), so an erasure
+    // reaches them through the same notes hook as triage.
+    triage: triage && cases ? { exportSubject: (forms: readonly string[]) => triage.service.exportSubject(forms), eraseSubject: async (forms: readonly string[]) => {
+      const notes = await triage.service.eraseSubject(forms);
+      const files = await cases.eraseSubject(forms);
+      const errors = [...(notes.errors ?? []), ...(files.errors ?? [])];
+      return { ...notes, removed: notes.removed + files.removed, ...(errors.length > 0 ? { errors } : {}) };
+    } } : triage?.service,
     onPrivacyAction: (event) => {
       log({ kind: "privacy", action: event.action, subject: event.subject, pseudonymized: event.pseudonymized, by: event.by, records: event.records, errors: event.errors, ...(event.tenants !== undefined ? { tenants: event.tenants } : {}) });
       // The subject is already the token when pseudonymising, so the operator log never keeps
@@ -737,7 +809,10 @@ export async function runService(argv: string[]): Promise<void> {
       stores: storeKinds(config),
       // Every place this process drops rather than queues, together: one number to alert on.
       drops: (syslogSink?.droppedCount ?? 0) + (management?.streamDropped ?? 0) + (webhookDispatcher?.droppedCount ?? 0),
-    }), triage?.service, tracer, built.honeytokens ? { honeytokens: { registry: built.honeytokens, defaults: honeytokenDefaults(config), operatorLog: oplog } } : undefined);
+    }), triage?.service, tracer, {
+      ...(built.honeytokens ? { honeytokens: { registry: built.honeytokens, defaults: honeytokenDefaults(config), operatorLog: oplog } } : {}),
+      ...(cases ? { cases } : {}),
+    });
   // Controlled policy changes: every applied policy becomes a version, with four-eyes approval
   // and a shadow comparison when [policy.change] asks for them. Built here, once the engine and
   // the management server exist, and settled (`start`) before any listener takes traffic.
@@ -750,6 +825,25 @@ export async function runService(argv: string[]): Promise<void> {
     redis: built.redis,
   });
   management?.usePolicyChanges(policyChanges);
+
+  // Pushing proven attackers to the operator's own defences. Built after the operator log (every
+  // push and removal is recorded there) and the engine (whose allowlist is never pushed); the
+  // state file is read before any hit can arrive, so entries pushed before a restart still expire.
+  const builtBlockPush = createBlockPush(config, {
+    operatorLog: oplog,
+    isAllowlisted: (ip) => server.engine.isAllowlisted(ip),
+    crawlerRanges,
+    onError: (error, connector) => log({ kind: "blockpush-error", ...(connector !== undefined ? { connector } : {}), error: error.message }),
+    onEvent: (event) => log(event),
+  });
+  if (builtBlockPush) {
+    await builtBlockPush.service.start();
+    blockPush = builtBlockPush.service;
+    management?.useBlockPush(builtBlockPush.service, builtBlockPush.edl);
+    if (config.blockpush.statePath === "") log({ kind: "warning", what: "blockpush.state_path", detail: "block push keeps its lists in memory only: entries pushed before a restart are not removed when they expire; set [blockpush] state_path" });
+    const onScore = builtBlockPush.service.connectors().filter((connector) => !connector.requireProof).map((connector) => connector.id);
+    if (onScore.length > 0) log({ kind: "warning", what: "blockpush.require_proof", detail: `require_proof is off for ${onScore.join(", ")}: addresses are pushed to your edge on score alone, and scores are sums of guesses` });
+  }
 
   // Replicas sharing a Redis must share the key; say so now rather than let scores split quietly.
   if (pseudonymizer && built.redis) {
@@ -853,8 +947,13 @@ export async function runService(argv: string[]): Promise<void> {
   // Paging and ticketing ride the same hub, behind its dedupe and ceiling, and then fold incidents
   // into groups of their own so a burst opens one alert. Pseudonymised like syslog and webhooks
   // when [privacy] scope includes "sinks": an on-call tool run by somebody else sees tokens.
-  pagingSinks = createPagingSinks(config, (sink, error) => log({ kind: `${sink}-error`, error: error.message }));
+  // With [cluster] on, the groups live in Redis, so N replicas open one alert per attack, and only
+  // the lease holder resolves, forgets and summarises.
+  const sharedPaging = cluster.coordinated && built.redis ? { client: built.redis, keyPrefix: effectiveRedisPrefix(config), isLeader: () => cluster?.isLeader() ?? true } : undefined;
+  pagingSinks = createPagingSinks(config, (sink, error) => log({ kind: `${sink}-error`, error: error.message }), sharedPaging);
   for (const sink of pagingSinks) notify.add(sinksPseudonymized ? pseudonymizingSink(sink, pseudonymizer) : sink);
+  // Campaigning starts once every job it gates exists.
+  cluster.start();
 
   // Webhooks configured at the top level are delivered by the hub, so an alert in a chat
   // channel no longer requires exposing a REST API over the captured data.
@@ -884,6 +983,7 @@ export async function runService(argv: string[]): Promise<void> {
     log(hitEvent(running, hit));
     logHoneytoken(hit);
     logVerdict(hit);
+    blockPush?.observe(hit);
     // Protocol hits are recorded by their listener, so the reputation lookup is asked for here.
     reputation?.request(hit.ip, (verdict) => {
       Promise.resolve(built.store.annotate?.(hit.id, { reputation: verdict })).catch((error: unknown) => log({ kind: "store-error", error: (error as Error).message }));
@@ -923,6 +1023,7 @@ export async function runService(argv: string[]): Promise<void> {
     // First, before any listener closes: every probe from here on answers 503, so a load
     // balancer stops routing new connections to a replica that is going away.
     readiness.shutdown();
+    oplogAnchor?.stop();
     // Before the sinks close, so the entry is forwarded as well as written.
     dashboardRefusals.flush();
     oplog.record({ actor: "signal", action: "service.stop", target: signal });
@@ -941,13 +1042,18 @@ export async function runService(argv: string[]): Promise<void> {
       if (metricsListener) await metricsListener.close();
       if (dashboard) await dashboard.close();
       await policyChanges.close();
+      // A last flush, so removals already due reach the vendors before the process goes.
+      if (blockPush) await blockPush.close();
       // Closes every sink it owns, syslog and the SIEM sinks included.
       if (notify) await notify.close();
       // Added to the hub only when it exports logs; a metrics-only exporter is closed here.
       if (otelExporter && !running.otel.logs) await otelExporter.close();
       const sinks = sinkCounters();
       if (sinks) log({ kind: "sinks", ...sinks });
+      if (cases) await cases.close();
       if (triage) await triage.close();
+      // Released before the connection closes, so another replica takes over at once.
+      await cluster?.close();
       await built.close();
     } catch (err) {
       log({ kind: "shutdown-error", error: (err as Error).message });
@@ -1142,6 +1248,9 @@ export async function runService(argv: string[]): Promise<void> {
       let next: HackerpotConfig;
       try {
         nextWritten = loadConfig({ path: args.configPath });
+        // Read and verified here, where a refusal keeps the running configuration; the detector
+        // rebuild below reads them again.
+        if (nextWritten.rules.packs.length > 0) configuredRulePacks(nextWritten);
         // A reference that fails keeps the value already running for that key; a new one fails the reload.
         const resolution = await resolveConfigSecrets(nextWritten, { resolver: secretResolver, previous: running });
         next = resolution.config;
@@ -1218,6 +1327,7 @@ export async function runService(argv: string[]): Promise<void> {
       ...buildDashboardOptions(config),
       ...(fileOplog ? { operatorLog: fileOplog } : {}),
       ...(triage ? { triage: triage.service } : {}),
+      ...(cases ? { cases } : {}),
       policyChanges,
       onError: (error) => log({ kind: "dashboard-error", error: error instanceof Error ? error.message : String(error) }),
       onAccess: (event) => {
@@ -1241,6 +1351,10 @@ export async function runService(argv: string[]): Promise<void> {
   syslogSink?.start();
   otelExporter?.start();
   poller?.start();
+  oplogAnchor?.start();
+  if (config.oplog.ship && !splunkSink && !kafkaSink) {
+    server.engine.warn("[oplog] ship = true, but neither [splunk] nor [kafka] is configured, so it ships nothing; syslog receives entries through [oplog] syslog");
+  }
 
   // A threshold that decides nothing says so here, rather than sitting in the startup line
   // beside the active ones looking like it does.
@@ -1306,6 +1420,8 @@ export async function runService(argv: string[]): Promise<void> {
       honeytokens: config.detectors.honeytoken.options.tokens.length,
       // How many are planted and where the registry lives; never a token.
       honeytokenRegistry: built.honeytokens ? `${config.honeytokens.backend === "redis" ? "redis" : config.honeytokens.path} (${built.honeytokens.list().length} planted)` : "off",
+      blockpush: blockPush ? `${blockPush.connectorIds.join(" + ")}${config.blockpush.requireProof ? ", proof only" : `, min score ${config.blockpush.minScore}`}${config.blockpush.requireApproval ? `, approval by ${config.blockpush.approversMin}` : ""}${config.blockpush.dryRun ? ", DRY RUN" : ""}` : "off",
+      rulePacks: config.rules.packs.length,
       reputation: reputation ? [config.reputation.abuseipdb.enabled ? "abuseipdb" : "", config.reputation.greynoise.enabled ? `greynoise ${config.reputation.greynoise.edition}` : ""].filter(Boolean).join(" + ") + `, bump ${config.reputation.scoreBump}` : "off",
       scanPorts: config.portScan.enabled ? config.portScan.ports : [],
       smtp: smtp ? `${config.smtp.host}:${config.smtp.port}` : "off",
@@ -1331,6 +1447,8 @@ export async function runService(argv: string[]): Promise<void> {
       oplog: fileOplog ? fileOplog.path : "off",
       fips: config.security.fips ? "on" : "off",
       triage: triage ? triage.describe : "off",
+      cluster: cluster.coordinated ? `replica ${cluster.replicaId}, lease ${config.cluster.leaseMs}ms renewed every ${config.cluster.renewMs}ms, shared paging groups` : "off",
+      cases: cases ? `on (${cases.rules.length} rules, targets for ${Object.keys(cases.sla).join(", ") || "no severity"})` : "off",
     });
   }
 }

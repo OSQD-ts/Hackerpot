@@ -29,10 +29,14 @@ export const EXPERIMENTAL_CONFIG_KEYS: readonly string[] = [
   "triage",
   "dashboard.controls.triage",
   "dashboard.controls.suppress",
+  // Explicit cases, response-time targets, escalation and assignment rules.
+  "cases",
   // Multiple customers on one installation.
   "sensor.tenant",
   "tenants",
   "store.redis.tenant_namespacing",
+  // Annotation lines merged into their hit by every read of the file store.
+  "store.file.annotations",
   "management.keys.tenants",
   "dashboard.tenants",
   "dashboard.oidc.tenants",
@@ -55,16 +59,39 @@ export const EXPERIMENTAL_CONFIG_KEYS: readonly string[] = [
   "honeytokens",
   "dashboard.controls.retire_honeytokens",
   "reputation",
+  // Several replicas: the leader lease and shared paging groups.
+  "cluster",
+  // Envelope encryption with a key service, and data residency.
+  "store.file.kms",
+  "store.file.kms_key_file",
+  "store.file.kms_per_tenant",
+  "secrets.aws.kms_endpoint",
+  "secrets.gcp.kms_endpoint",
+  "residency",
+  // Identity-provider tokens and request budgets on the management API.
+  "management.jwt",
+  "management.rate_limit",
+  "management.tenant_rate_limit",
+  "management.keys.rate_limit",
+  // Operator log anchoring (RFC 3161) and shipping to the SIEM sinks.
+  "oplog.anchor",
+  "oplog.ship",
+  // SAML 2.0 sign-in and SCIM provisioning for the dashboard.
+  "dashboard.saml",
+  "dashboard.scim",
+  // Pushing proven attackers to the operator's own defences, and signed rule packs.
+  "blockpush",
+  "rules",
 ];
 
 /** Management API routes, by path prefix. */
-export const EXPERIMENTAL_ROUTE_PREFIXES: readonly string[] = ["/taxii2", "/triage", "/suppressions", "/cases", "/policy", "/honeytokens"];
+export const EXPERIMENTAL_ROUTE_PREFIXES: readonly string[] = ["/taxii2", "/triage", "/suppressions", "/cases", "/policy", "/honeytokens", "/openapi.json", "/blockpush"];
 
 /** Management API routes, by last path segment: the triage routes hung under `/incidents/:id`. */
 export const EXPERIMENTAL_ROUTE_SUFFIXES: readonly string[] = ["/triage", "/comments"];
 
 /** Commands, as typed after `hackerpot`. */
-export const EXPERIMENTAL_COMMANDS: readonly string[] = ["report compliance", "policy", "secrets check", "privacy rekey", "tokens"];
+export const EXPERIMENTAL_COMMANDS: readonly string[] = ["report compliance", "policy", "secrets check", "privacy rekey", "tokens", "backup", "residency check", "operator", "oplog anchor", "cases", "rules"];
 
 /** True when a dotted config path is experimental. */
 export function isExperimentalConfigKey(path: string): boolean {

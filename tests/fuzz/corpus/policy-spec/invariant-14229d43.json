@@ -1,0 +1,8 @@
+{
+  "target": "policy-spec",
+  "kind": "invariant",
+  "message": "a rule id with a newline split a diff line; fixed: ids printed JSON-escaped",
+  "seed": 1,
+  "iteration": 78,
+  "input": "{\"rules\":[{\"id\":\"x\\ny\",\"respondWith\":\"tarpit\",\"match\":{\"path\":[\"/a\"],\"detector\":\"decoy-path\"}}]}"
+}

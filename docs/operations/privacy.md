@@ -41,8 +41,8 @@ keep_prefix_v6 = 0
 Detection, scoring, the blocklist and firewall enforcement keep working on real addresses, in
 memory, where they live for minutes. Only what is **persisted** carries a pseudonym: the file
 store's lines, the Redis hit log and score keys, the Elasticsearch documents. With `"sinks"` in
-`scope`, syslog, webhooks, Splunk, Kafka, OpenTelemetry logs and the paging and ticketing sinks
-receive the same tokens.
+`scope`, syslog, webhooks, Splunk, Kafka, OpenTelemetry logs and traces (the spans'
+`client.address`) and the paging and ticketing sinks receive the same tokens.
 
 A pseudonym is HMAC-SHA256 of the address under your key, truncated to 80 bits and written in
 base32 behind a `ph:` prefix:
@@ -355,6 +355,70 @@ Run `rekey` with the service stopped: it rewrites segments in place and would ra
 writer. `decrypt` reads a live file or an archive, compressed or not, and writes plain JSON Lines
 to stdout; both exit `1` when a line could not be opened.
 
+### Keys in a key service
+
+Experimental. In place of a key in config, a key service can hold the key that protects it:
+
+```toml
+[store.file]
+path = "/data/hits.jsonl"
+encrypt = true
+kms = "aws-kms:arn:aws:kms:eu-central-1:111122223333:key/1234abcd-…"
+# kms = "gcp-kms:projects/p/locations/europe-west3/keyRings/hp/cryptoKeys/store"
+# kms = "azure-kv-key:hp-vault/store-key"
+# kms = "vault-transit:transit/hackerpot"
+# kms_key_file = ""        # default <path>.keys.json
+# kms_per_tenant = false
+```
+
+This is envelope encryption. Lines are still sealed with a 32-byte data key exactly as above; the
+difference is where that key lives. On first start a data key is made by the key service (AWS KMS
+`GenerateDataKey`, Vault Transit `datakey/plaintext`) or drawn locally and wrapped by it (Cloud KMS
+`encrypt`, Key Vault `wrapkey` with RSA-OAEP-256), and only the *wrapped* key is written, to
+`kms_key_file`:
+
+```json
+{ "format": "hackerpot-data-keys/1",
+  "keys": [ { "id": "K3FQ7ZRN", "tenant": "", "state": "current", "created": "…",
+              "kms": "aws-kms:arn:…", "wrapped": "AQIDAHh…", "context": { "purpose": "hackerpot-store" } } ] }
+```
+
+At every start the process asks the key service to unwrap it, once, under a 30-second deadline,
+and keeps the plain key in memory only; a SIGHUP or a secrets refresh does not ask again. The
+logins are the ones [`[secrets]`](secrets.md) already configures (`[secrets.aws]`, `[secrets.gcp]`,
+`[secrets.azure]`, `[secrets.vault]`), with `kms_endpoint` overrides for AWS and Google. The same
+key seals the triage file and the honeytoken registry, as the static key does. A current data key
+that cannot be unwrapped stops the start with a config error naming the entry: a store that cannot
+read or seal its own data must not look healthy.
+
+What it buys over a key in the environment: the key file is useless without the key service, so a
+copied volume, backup or key file is not enough; every unwrap is a call the key service
+authorises, logs and can refuse, so revoking this host's grant (or disabling the key) locks the
+data. What it does not change: the running process holds the plain key, as it must to write.
+
+**Rotation.** `hackerpot store rekey` makes a new data key, marks the old one `retired` in the key
+file (still unwrapped, decrypt-only), re-seals the hit log, its archives, the triage file and the
+honeytoken registry file, and then drops the retired entry. A rekey that stops part-way leaves both
+keys in the file, and running it again finishes. The retired key is kept when some line could not
+be opened, or when the honeytoken registry is in Redis (which this command does not rewrite).
+Rotating the key service's own key (AWS automatic rotation, a new Key Vault version) needs nothing
+here: each wrapped key records what it needs to be unwrapped.
+
+**Migrating from a static key.** Move `key` to `old_keys`, set `kms`, start (a data key is made),
+then `hackerpot store rekey`, then drop `old_keys`.
+
+**Tenants.** With `kms_per_tenant = true` and `[sensor] tenant` set, each tenant gets its own data
+key in the same file, wrapped with `{ "purpose": "hackerpot-store", "tenant": "<id>" }` as the
+encryption context (AWS) or additional authenticated data (Google), so one tenant's wrapped key
+does not unwrap under another tenant's entry. Key Vault's RSA wrap and a non-derived Transit key
+have no context field; there the separation is the entry's label and the sensor reading only its
+own tenant's entries. A key policy or IAM condition on the context
+(`kms:EncryptionContext:tenant`) can make the key service enforce it as well.
+
+**Back the key file up with the data.** Without it nothing opens, even with full access to the key
+service. [`hackerpot backup create`](backup.md) does not depend on it: a bundle carries its own
+wrapped key.
+
 What it protects: the file on a stolen disk, in a backup, or on a volume another tenant can read.
 What it does not: an attacker on the running host, who can read the key from the environment or
 the key file the same way the service does. The score checkpoint (`<path>.scores.json`) holds
@@ -371,3 +435,5 @@ it.
 - [Configuration](../reference/configuration.md) — `[privacy]` and the store keys
 - [Multiple customers on one installation](multi-tenancy.md) — per-tenant retention and scoped requests
 - [Secrets and key rotation](secrets.md) — the keys as secret references, and a runbook per secret
+- [Backup and restore](backup.md) — a verified bundle, and the restore drill
+- [Data residency](residency.md) — which endpoints data may be sent to

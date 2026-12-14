@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Clock } from "../internal/clock.js";
 import type { OperatorLog } from "../oplog.js";
 import type { TriageService } from "../triage/service.js";
+import type { CaseService } from "../triage/case-service.js";
 import type { PolicyChanges } from "../policy/changes.js";
 
 /**
@@ -43,6 +44,11 @@ export type DashboardAuth =
    * proxy outpost, oauth2-proxy, Authelia). See {@link DashboardForwardAuthOptions}.
    */
   | { forwardAuth: DashboardForwardAuthOptions }
+  /**
+   * Single sign-on against a SAML 2.0 identity provider. See {@link DashboardSamlOptions}.
+   * @experimental
+   */
+  | { saml: DashboardSamlOptions }
   /**
    * No authentication. An explicit, greppable opt-out: write it when something in front of
    * the dashboard already authenticates, never merely to make the startup error go away.
@@ -163,13 +169,141 @@ export interface DashboardForwardAuthOptions {
   tenants?: DashboardTenantMap;
 }
 
+/**
+ * SAML 2.0 sign-in: SP-initiated, the AuthnRequest sent by HTTP-Redirect and the Response
+ * received by HTTP-POST at `<base>/auth/saml/acs`.
+ *
+ * Verified here with nothing but `node:crypto`: the XML signature on the Response or the
+ * Assertion against the identity provider's configured certificates (Exclusive C14N,
+ * RSA-SHA256 or ECDSA-SHA256, SHA-256 digests; SHA-1 refused), the signed element being the
+ * one read (by ID reference, one Assertion only), Destination, Recipient, Audience,
+ * InResponseTo against a request this dashboard sent (single use), and the validity window.
+ * Encrypted assertions are refused. Sessions and roles work as for OpenID Connect.
+ * @experimental
+ */
+export interface DashboardSamlOptions {
+  /** The identity provider's metadata URL (`https`, or `http` on loopback). One of this, `idpMetadataXml`, or the three `idp*` values below. */
+  idpMetadataUrl?: string;
+  /** The identity provider's metadata document itself, for a file read by the caller. */
+  idpMetadataXml?: string;
+  /** The identity provider's entity id. With metadata, it picks the entity and must match it. */
+  idpEntityId?: string;
+  /** The HTTP-Redirect single sign-on URL. Overrides the metadata's. */
+  idpSsoUrl?: string;
+  /**
+   * The identity provider's signing certificates, PEM. Given, they replace the metadata's
+   * certificates: a pin, so a metadata URL that starts serving another key changes nothing.
+   */
+  idpCertificates?: readonly string[];
+  /** This dashboard's entity id, as registered at the identity provider (the Audience it must name). */
+  spEntityId: string;
+  /** The assertion consumer service URL: this dashboard's `<base>/auth/saml/acs`, as a browser reaches it. `https`, or `http` on loopback. */
+  acsUrl: string;
+  /** The attribute holding the name people read. Default `""`: the Subject's NameID. */
+  nameAttribute?: string;
+  /** The attribute holding the email address. Default `"email"`. */
+  emailAttribute?: string;
+  /** The attribute holding groups. Default `"groups"`. */
+  groupsAttribute?: string;
+  /** The NameIDPolicy Format asked for. Default none: whatever the identity provider sends. */
+  nameIdFormat?: string;
+  roles?: DashboardRoleMap;
+  /** The role of somebody whose groups match nothing. Default `"none"`: refused. */
+  defaultRole?: DashboardRole | "none";
+  /** Groups per tenant, from the groups attribute. See {@link DashboardTenantMap}. */
+  tenants?: DashboardTenantMap;
+  /** Require the Assertion itself to be signed, not only the Response around it. Default false. */
+  wantAssertionsSigned?: boolean;
+  /** Idle timeout of a session. Default 30 minutes. */
+  sessionIdleMs?: number;
+  /** Absolute lifetime of a session, however busy; capped by the assertion's SessionNotOnOrAfter. Default 12 hours. */
+  sessionMaxMs?: number;
+  /** Most concurrent sessions. Default 1000. */
+  maxSessions?: number;
+  /** Clock skew tolerated on the validity windows. Default 60 seconds, at most 5 minutes. */
+  clockSkewMs?: number;
+  /** How long fetched metadata is trusted before it is fetched again. Default 1 hour. */
+  metadataTtlMs?: number;
+}
+
+/**
+ * SCIM 2.0 provisioning for the dashboard's single sign-on (`<base>/scim/v2/`): the identity
+ * provider creates, deactivates and deletes the people who may sign in. With it configured,
+ * signing in (OpenID Connect, SAML or forward auth) needs a provisioned, active user, and
+ * deactivating or deleting one ends their sessions at once.
+ * @experimental
+ */
+export interface DashboardScimOptions {
+  /** The bearer token the identity provider presents. At least 32 characters. One of this or `tokenSha256`. */
+  token?: string;
+  /** The SHA-256 of the token, as 64 hex digits, so the configuration need not hold the token. */
+  tokenSha256?: string;
+  /** Where users and groups are kept. Default in memory: the identity provider must push again after a restart. */
+  store?: ScimDirectoryStore;
+  /** Most users. Default 10000. */
+  maxUsers?: number;
+  /** Most groups. Default 1000. */
+  maxGroups?: number;
+  /** Most members in one group. Default 10000. */
+  maxMembers?: number;
+}
+
+/**
+ * One provisioned person as the directory keeps it.
+ * @experimental
+ */
+export interface ScimUserRecord {
+  id: string;
+  userName: string;
+  externalId?: string;
+  displayName?: string;
+  name?: { formatted?: string; givenName?: string; familyName?: string };
+  emails?: string[];
+  active: boolean;
+  /** Epoch ms. */
+  created: number;
+  lastModified: number;
+  version: number;
+}
+
+/**
+ * One provisioned group.
+ * @experimental
+ */
+export interface ScimGroupRecord {
+  id: string;
+  displayName: string;
+  externalId?: string;
+  /** User ids. */
+  members: string[];
+  created: number;
+  lastModified: number;
+  version: number;
+}
+
+/**
+ * Where the SCIM directory is persisted. The directory keeps its working copy in memory and
+ * writes every change through; `version` lets several dashboards share one store and notice
+ * each other's writes.
+ * @experimental
+ */
+export interface ScimDirectoryStore {
+  load(): Promise<{ users: ScimUserRecord[]; groups: ScimGroupRecord[] }>;
+  put(kind: "user", record: ScimUserRecord): Promise<void>;
+  put(kind: "group", record: ScimGroupRecord): Promise<void>;
+  remove(kind: "user" | "group", id: string): Promise<void>;
+  /** A token that changes whenever anybody writes; absent for a store only this process writes. */
+  version?(): Promise<string>;
+  close?(): Promise<void>;
+}
+
 /** Who is looking at the dashboard, as far as the configured authentication can say. */
 export interface DashboardIdentity {
   /** A name for people to read: a username, an email, a subject. `""` when the mode names nobody. */
   name: string;
   role: DashboardRole;
   /** How they got in. */
-  via: "none" | "basic" | "token" | "authorize" | "oidc" | "forward-auth";
+  via: "none" | "basic" | "token" | "authorize" | "oidc" | "forward-auth" | "saml";
   /**
    * The tenants this person may read, when they are bound to some. Absent: every tenant, as
    * before tenants existed. Present: every read, every aggregate, the live feed and the Fleet
@@ -420,6 +554,19 @@ export interface DashboardOptions {
    * management API so both surfaces see the same records. See `TriageService`.
    */
   triage?: TriageService;
+  /**
+   * Explicit cases: the Cases screen, with response-time countdowns, timelines, merge and split.
+   * Reading needs only the service (and the Incidents section); every write needs the `triage`
+   * control, like the triage writes it sits beside. Share one service with the management API.
+   * @experimental
+   */
+  cases?: CaseService;
+  /**
+   * SCIM 2.0 provisioning, for single sign-on: see {@link DashboardScimOptions}. Needs `auth`
+   * to be `oidc`, `saml` or `forwardAuth`.
+   * @experimental
+   */
+  scim?: DashboardScimOptions;
 }
 
 /**
@@ -450,6 +597,12 @@ export interface DashboardServer {
    * open stream and signed-in session. False when this auth mode has no such credential.
    */
   rotateCredentials(credentials: { token?: string; password?: string; clientSecret?: string }): boolean;
+  /**
+   * Refused SAML sign-ins, refused SCIM requests and sign-ins the SCIM directory refused, by
+   * `<kind>:<reason>`, since start. For `hackerpot_dashboard_refusals_total`.
+   * @experimental
+   */
+  refusalCounts(): Record<string, number>;
   /** Stops listening, drops every stream, unsubscribes. Idempotent. */
   close(): Promise<void>;
 }
@@ -470,6 +623,13 @@ export interface DashboardBootstrap {
   source: string;
   /** True when triage is configured, so the page shows statuses and the Suppressions screen. */
   triage?: boolean;
+  /** True when case management is configured, so the page shows the Cases screen. @experimental */
+  cases?: boolean;
+  /**
+   * False when the dashboard has no policy history to show (it reads another process, or was
+   * started without one), so the page says so instead of asking for one and logging a 404.
+   */
+  policyHistory?: boolean;
   redaction: Required<DashboardRedaction>;
   /**
    * Who is looking, when the authentication names them, and how to sign out. Absent when the

@@ -33,6 +33,7 @@ import { MemoryStore } from "./stores/index.js";
 import { ServiceTokens, type ServiceTokenOptions } from "./service-tokens.js";
 import type { TrafficAudit } from "./audit.js";
 import type { HitStore, HoneypotConfig, HoneypotHit, ProxyConfig, ReputationLookup, ShadowEvent } from "./types.js";
+import { scrubDeep } from "./honeytokens/matcher.js";
 import type { HoneytokenRegistry } from "./honeytokens/registry.js";
 import type { HoneytokenHitInfo } from "./honeytokens/types.js";
 import { MAX_REPUTATION_SCORE_BUMP, type ReputationVerdict } from "./reputation/index.js";
@@ -950,9 +951,20 @@ export class HoneypotEngine {
    * graft the honeypot's spans into a trace of their choosing.
    */
   private beginTrace(tracer: Tracer, facts: RequestFacts): TraceRecording {
+    // Honeytoken material in the path is masked here as it is in the stored hit: a span
+    // attribute must not hand a live token to the collector.
+    const matcher = this.honeytokens?.matcher;
+    let path = facts.path;
+    if (matcher !== undefined && !matcher.empty) {
+      try {
+        path = matcher.scrub(matcher.scrubPath(path));
+      } catch {
+        path = "[unavailable]";
+      }
+    }
     const trace = tracer.begin("hackerpot.request", SpanKind.SERVER, {
       "http.request.method": facts.method,
-      "url.path": facts.path,
+      "url.path": path,
       "client.address": facts.ip,
     });
     trace.incoming(facts.headers["traceparent"], tracer.trusts(facts.ip));
@@ -1015,18 +1027,25 @@ export class HoneypotEngine {
     const matcher = this.honeytokens?.matcher;
     if (matcher === undefined || matcher.empty) return;
     try {
+      hit.method = matcher.scrub(hit.method);
       hit.path = matcher.scrub(matcher.scrubPath(hit.path));
       if (hit.rawPath !== undefined) hit.rawPath = matcher.scrub(matcher.scrubPath(hit.rawPath));
       if (hit.body !== undefined) hit.body = matcher.scrub(hit.body);
       const headers: HoneypotHit["headers"] = {};
       for (const [name, value] of Object.entries(hit.headers)) {
-        headers[name] = Array.isArray(value) ? value.map((one) => this.scrubHeader(name, one)) : value === undefined ? undefined : this.scrubHeader(name, value);
+        // The name too: it is as much the client's to choose as the value.
+        headers[matcher.scrub(name)] = Array.isArray(value) ? value.map((one) => this.scrubHeader(name, one)) : value === undefined ? undefined : this.scrubHeader(name, value);
       }
       hit.headers = headers;
-      hit.detections = hit.detections.map((detection) => {
+      // Metadata too: detectors quote what matched (`payload-injection` keeps a sample of the
+      // request), and a shadow detection is stored beside the live ones.
+      const scrubDetection = (detection: Detection): Detection => {
         const summary = matcher.scrub(detection.summary);
-        return summary === detection.summary ? detection : { ...detection, summary };
-      });
+        const metadata = detection.metadata === undefined ? undefined : (scrubDeep(matcher, detection.metadata) as Record<string, unknown>);
+        return summary === detection.summary && metadata === detection.metadata ? detection : { ...detection, summary, ...(metadata !== undefined ? { metadata } : {}) };
+      };
+      hit.detections = hit.detections.map(scrubDetection);
+      if (hit.shadowDetections !== undefined) hit.shadowDetections = hit.shadowDetections.map(scrubDetection);
     } catch (err) {
       this.reportError(err, { source: "honeytokens" });
     }

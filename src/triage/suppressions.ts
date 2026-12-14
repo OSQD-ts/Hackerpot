@@ -1,6 +1,6 @@
 import net from "node:net";
 import { IpAllowlist } from "../allowlist.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import type { Suppression } from "./types.js";
 
 /**
@@ -95,7 +95,7 @@ export class SuppressionSet {
    * honeytoken at the same time: the unsuppressed detection is news, so the hit alerts.
    * The rule answered is the one covering the strongest detection.
    */
-  match(hit: Pick<HoneypotHit, "ip" | "path" | "fingerprint" | "detections">, now: number): Suppression | undefined {
+  match(hit: Pick<HoneypotHit, "ip" | "path" | "fingerprint" | "detections" | "sensor">, now: number): Suppression | undefined {
     if (this.compiled.length === 0 || hit.detections.length === 0) return undefined;
     let first: Suppression | undefined;
     for (const detection of hit.detections) {
@@ -106,10 +106,13 @@ export class SuppressionSet {
     return first;
   }
 
-  private covering(detector: string, hit: Pick<HoneypotHit, "ip" | "path" | "fingerprint">, now: number): Suppression | undefined {
+  private covering(detector: string, hit: Pick<HoneypotHit, "ip" | "path" | "fingerprint" | "sensor">, now: number): Suppression | undefined {
     for (const entry of this.compiled) {
       const rule = entry.rule;
       if (rule.detector !== detector || now >= entry.expiresAt) continue;
+      // A tenant's suppression is about that tenant's incidents: it never silences the same
+      // pattern on another customer's sensor, and an unstamped incident is no tenant's.
+      if (rule.tenant !== undefined && rule.tenant !== hit.sensor?.tenant) continue;
       if (rule.path !== undefined && rule.path !== "" && !globMatch(rule.path, hit.path)) continue;
       if (rule.fingerprint !== undefined && rule.fingerprint !== "" && rule.fingerprint !== hit.fingerprint) continue;
       if (entry.addresses !== undefined && (net.isIP(hit.ip) === 0 || !entry.addresses.allows(hit.ip))) continue;
@@ -153,6 +156,9 @@ export function withSuppressions(store: HitStore, marker: SuppressionMarker): Hi
   if (store.query) wrapped.query = (query: HitQuery) => (store.query as NonNullable<HitStore["query"]>).call(store, query);
   if (store.ping) wrapped.ping = () => (store.ping as NonNullable<HitStore["ping"]>).call(store);
   if (store.exportSubject) wrapped.exportSubject = (ip: string): SubjectExport[] | Promise<SubjectExport[]> => (store.exportSubject as NonNullable<HitStore["exportSubject"]>).call(store, ip);
+  // The engine annotates through the store it records into, which is this wrapper: without the
+  // forward a reputation verdict never reached the stored hit while triage was on.
+  if (store.annotate) wrapped.annotate = (id: string, patch: HitAnnotation): void | Promise<void> => (store.annotate as NonNullable<HitStore["annotate"]>).call(store, id, patch);
   if (store.eraseSubject) wrapped.eraseSubject = (ip: string): SubjectErasure[] | Promise<SubjectErasure[]> => (store.eraseSubject as NonNullable<HitStore["eraseSubject"]>).call(store, ip);
   return wrapped;
 }

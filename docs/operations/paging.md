@@ -112,7 +112,11 @@ these sinks sees them.
 
 Requests go out one at a time from a queue of at most `max_queued` (100). A full queue drops new
 requests first; a failing request is retried `max_retries` (3) times with backoff from one second and
-then dropped. Every loss is counted in `hackerpot_sink_dropped_total{sink}` (`queue_full`, `failed`)
+then dropped. A request the service refused as wrong (a `4xx` other than 401, 408, 409, 425 and 429:
+PagerDuty's `400 invalid event`, a Jira field error, a ServiceNow data policy) is dropped at once,
+because sending it again cannot succeed. A `Retry-After` on a `429` or `503` is waited out, up to 30
+seconds, before the next attempt. Each vendor's documented request and answer shapes are pinned by
+contract tests (`tests/paging-contract.test.ts`). Every loss is counted in `hackerpot_sink_dropped_total{sink}` (`queue_full`, `failed`)
 and reported once per outage under the sink's own log kind (`pagerduty-error`, `opsgenie-error`,
 `servicenow-error`, `jira-error`). Every request has a deadline, `timeout_ms`. `ca` names a PEM bundle
 for a private ServiceNow or Jira Data Center, read at startup.
@@ -206,6 +210,11 @@ const hub = new NotificationHub();
 hub.add(new PagerDutySink({ routingKey: process.env.PAGERDUTY_ROUTING_KEY!, resolveAfterMs: 30 * 60_000 }));
 hub.add(new JiraSink({ baseUrl: "https://acme.atlassian.net", email, apiToken, project: "SEC" }));
 ```
+
+With several replicas behind a load balancer, each keeps its own groups and pages for the same
+attack; `[cluster] enabled = true` moves the groups into Redis so an attack opens one alert across
+every replica, the hourly cap is shared, and only one replica resolves and summarises. See
+[high availability](high-availability.md#shared-paging-groups).
 
 `PagingSink` takes any `PagingAdapter` (`open`, `update`, `resolve`, `suppressed`), so another
 service gets the same grouping, cap and queue by writing those four requests.

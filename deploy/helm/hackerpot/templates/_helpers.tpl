@@ -135,3 +135,52 @@ port = {{ $p.port | int }}
 {{- else if .Values.management.enabled }}management
 {{- end }}
 {{- end }}
+
+{{/*
+The lowest enabled listener port when it is below 1024, else empty. The image never needs one (put
+the Service port on 22 and the container port on 2222, as the defaults do). When a value asks for
+one anyway, two things are added, and only then:
+
+- the pod sysctl net.ipv4.ip_unprivileged_port_start, lowered to exactly that port. This is what
+  lets the unprivileged process bind it: Kubernetes grants an added capability to a non-root
+  container's bounding set but not its effective set, so the capability alone does nothing.
+  It is a namespaced, "safe" sysctl (allowed by the restricted Pod Security Standard).
+- NET_BIND_SERVICE, for runtimes configured to pass added capabilities on as ambient ones.
+*/}}
+{{- define "hackerpot.lowestPort" -}}
+{{- $ports := list (int .Values.honeypot.http.port) -}}
+{{- range $name, $p := (include "hackerpot.protocols" . | fromYaml) }}
+{{- if $p.enabled }}{{ $ports = append $ports (int $p.port) }}{{ end }}
+{{- end }}
+{{- if .Values.metrics.enabled }}{{ $ports = append $ports (int .Values.metrics.port) }}{{ end }}
+{{- if .Values.management.enabled }}{{ $ports = append $ports (int .Values.management.port) }}{{ end }}
+{{- if .Values.dashboard.enabled }}{{ $ports = append $ports (int .Values.dashboard.port) }}{{ end }}
+{{- $low := 1024 -}}
+{{- range $ports }}{{ if lt . $low }}{{ $low = . }}{{ end }}{{ end }}
+{{- if lt $low 1024 }}{{ $low }}{{ end }}
+{{- end }}
+
+{{/* The container securityContext: the values, plus NET_BIND_SERVICE for a port below 1024. */}}
+{{- define "hackerpot.containerSecurityContext" -}}
+{{- $sc := deepCopy (.Values.securityContext | default dict) -}}
+{{- if include "hackerpot.lowestPort" . }}
+{{- $caps := deepCopy (get $sc "capabilities" | default dict) -}}
+{{- $_ := set $caps "add" (append (get $caps "add" | default list) "NET_BIND_SERVICE" | uniq) -}}
+{{- $_ := set $sc "capabilities" $caps -}}
+{{- end }}
+{{- toYaml $sc }}
+{{- end }}
+
+{{/* The pod securityContext: the values, plus the unprivileged-port sysctl for a port below 1024. */}}
+{{- define "hackerpot.podSecurityContext" -}}
+{{- $sc := deepCopy (.Values.podSecurityContext | default dict) -}}
+{{- with include "hackerpot.lowestPort" . }}
+{{- $sysctls := list -}}
+{{- range (get $sc "sysctls" | default list) }}
+{{- if ne .name "net.ipv4.ip_unprivileged_port_start" }}{{ $sysctls = append $sysctls . }}{{ end }}
+{{- end }}
+{{- $sysctls = append $sysctls (dict "name" "net.ipv4.ip_unprivileged_port_start" "value" (toString .)) -}}
+{{- $_ := set $sc "sysctls" $sysctls -}}
+{{- end }}
+{{- toYaml $sc }}
+{{- end }}

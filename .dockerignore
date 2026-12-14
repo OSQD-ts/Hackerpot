@@ -1,24 +1,25 @@
-node_modules
-dist
-coverage
-nginx
-.git
-.gitignore
-*.log
-.DS_Store
-npm-debug.log*
-Dockerfile
-.dockerignore
-docker-compose.yml
-README.md
-data
-# Not COPYed into any stage — excluded so they stay out of the build context too.
-tests
-scripts
-# Except the scripts the build runs: one bundles the dashboard client, one inlines the
-# @osqd/ui stylesheet into it, one trims the sourcemaps.
+# An allowlist: everything is excluded, then exactly what the Dockerfile COPYs is let back
+# in. A new file in the repository (a local .env, a key, a data dump) stays out of the build
+# context until somebody adds it here on purpose, and the context hash — part of what a
+# reproducible build compares — depends on nothing else.
+*
+
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.element.json
+!tsup.config.ts
+!hackerpot.toml
+!src/
+# The scripts the build runs: one bundles the dashboard client, one inlines the @osqd/ui
+# stylesheet into it, one trims the sourcemaps.
 !scripts/build-client.mjs
 !scripts/build-ui-css.mjs
 !scripts/strip-sources-content.mjs
-examples
-.github
+
+# Never, even inside an allowed directory.
+**/.DS_Store
+**/*.log
+**/.env
+**/.env.*
+src/dashboard/*.generated.ts

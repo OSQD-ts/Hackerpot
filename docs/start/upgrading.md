@@ -127,6 +127,15 @@ and a higher threshold. See [adapters](../integration/adapters.md#path-bruteforc
 `[redacted]` in the delivered copy. Set `redact = false` on a webhook whose receiver needs
 the captured credentials.
 
+**The image is distroless and runs as uid 65532.** It has no shell, so a `command:` or
+`docker exec` that started with `sh -c` no longer runs; give the whole command line
+(`node dist/standalone.js <command>`, as before). The user moved from uid 1000 to 65532: a fresh
+named volume is seeded with the right owner, but one created by an older image keeps uid 1000's
+files and the hit log can no longer be written. Fix it once, then upgrade:
+`docker run --rm --user 0 -v <volume>:/data --entrypoint /nodejs/bin/node ghcr.io/osqd-ts/hackerpot -e 'const fs=require("fs"),p=require("path");(function own(d){fs.chownSync(d,65532,65532);for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);e.isDirectory()?own(f):fs.chownSync(f,65532,65532)}})("/data")'`.
+In Kubernetes the chart's `fsGroup` (now 65532) takes care of a PVC. A `preStop` hook that ran
+`sleep` is replaced by the kubelet's sleep action (Kubernetes 1.30+) or a Node one-liner.
+
 **Webhooks do not retry refusals.** A 4xx other than 408, 425 or 429 is reported at once.
 
 **Detectors that reason from absence skip replayed requests.** Facts rebuilt from a log are

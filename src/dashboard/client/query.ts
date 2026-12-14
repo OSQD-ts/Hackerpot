@@ -12,7 +12,7 @@ import type { Incident, Sections, TabName } from "./types.js";
  */
 
 /** The screens in tab-strip order. */
-export const TAB_ORDER: readonly TabName[] = ["overview", "incidents", "statistics", "sessions", "actors", "intel", "fleet", "suppressions", "honeytokens", "policy", "reference"];
+export const TAB_ORDER: readonly TabName[] = ["overview", "incidents", "cases", "statistics", "sessions", "actors", "intel", "fleet", "suppressions", "honeytokens", "policy", "reference"];
 
 export const TAB_LABELS: Readonly<Record<TabName, string>> = {
   overview: "Overview",
@@ -23,6 +23,7 @@ export const TAB_LABELS: Readonly<Record<TabName, string>> = {
   intel: "Threat intel",
   fleet: "Fleet",
   suppressions: "Suppressions",
+  cases: "Cases",
   honeytokens: "Honeytokens",
   policy: "Policy",
   reference: "Reference",
@@ -31,11 +32,14 @@ export const TAB_LABELS: Readonly<Record<TabName, string>> = {
 /**
  * The screens this dashboard has. Most exist because their section is on; `policy` because a
  * control was granted; `suppressions` because triage is configured (it belongs to the
- * Incidents section); `reference` always, because it explains the library rather than this
- * deployment and needs nothing from the server.
+ * Incidents section); `cases` because case management is configured (Incidents section too);
+ * `reference` always, because it explains the library rather than this deployment and needs
+ * nothing from the server.
  */
-export function availableTabs(sections: Sections, policy = false, suppressions = false): TabName[] {
-  return TAB_ORDER.filter((tab) => (tab === "policy" ? policy : tab === "suppressions" ? suppressions && sections.incidents : tab === "reference" ? true : sections[tab] === true));
+export function availableTabs(sections: Sections, policy = false, suppressions = false, cases = false): TabName[] {
+  return TAB_ORDER.filter((tab) =>
+    tab === "policy" ? policy : tab === "suppressions" ? suppressions && sections.incidents : tab === "cases" ? cases && sections.incidents : tab === "reference" ? true : sections[tab] === true,
+  );
 }
 
 export function isTabName(value: unknown): value is TabName {
@@ -172,7 +176,14 @@ export function parseQuery(text: string): UntypedQuery {
 
 /** A compiled test for the search box's expression. */
 export function queryMatcher(text: string): (incident: Incident) => boolean {
-  return compile<Incident>(parseQuery(text), { vocabulary: INCIDENT_VOCABULARY });
+  try {
+    return compile<Incident>(parseQuery(text), { vocabulary: INCIDENT_VOCABULARY });
+  } catch {
+    // The text reader is lenient and the compiler is not: a box of nested `$not (` reads fine
+    // and then nests past what `compile` accepts, which threw out of the feed's render. A query
+    // that cannot be compiled matches nothing, so the feed visibly empties instead of breaking.
+    return () => false;
+  }
 }
 
 /**

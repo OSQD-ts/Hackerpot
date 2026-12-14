@@ -408,6 +408,40 @@ describe("Telnet honeypot", () => {
     expect(Number(summary?.headers["telnet-command-count"])).toBeGreaterThanOrEqual(2);
   });
 
+  // Found by the fuzzer (tests/fuzz/corpus/telnet): the prompt carried the whole login name, and
+  // is written after every line, so a 4 KB name made each bare Enter answer with 4 KB.
+  it("shows at most 32 characters of the login name in the prompt, and captures all of it", async () => {
+    const { port, hits } = await start({ interactive: true, acceptOnAttempt: 1 });
+    const name = `u${"x".repeat(2000)}`;
+    const seen = await new Promise<string>((resolve, reject) => {
+      const socket = net.createConnection({ port, host: "127.0.0.1" });
+      let out = "";
+      let step = 0;
+      socket.setTimeout(4000, () => socket.destroy());
+      socket.on("data", (d) => {
+        out += d.toString("latin1");
+        if (step === 0 && out.includes("login: ")) {
+          step = 1;
+          socket.write(`${name}\r\n`);
+        } else if (step === 1 && out.includes("Password: ")) {
+          step = 2;
+          socket.write("pw\r\n");
+        } else if (step === 2 && out.endsWith("# ")) {
+          step = 3;
+          socket.write(`${"\r\n".repeat(20)}exit\r\n`);
+        }
+      });
+      socket.on("close", () => resolve(out));
+      socket.on("error", reject);
+    });
+    await settle();
+    const prompts = seen.split(`${name.slice(0, 32)}@`).length - 1;
+    expect(prompts).toBeGreaterThanOrEqual(20);
+    expect(seen).not.toContain(`${name.slice(0, 33)}@`);
+    const captured = String(hits.find((h) => h.detections[0]?.detector === "telnet-auth-bruteforce")?.headers["telnet-user"]);
+    expect(name.startsWith(captured) && captured.length > 32).toBe(true);
+  });
+
   it("records a connection that takes the banner and leaves as a scan", async () => {
     const { port, hits } = await start();
     await new Promise<void>((resolve) => {

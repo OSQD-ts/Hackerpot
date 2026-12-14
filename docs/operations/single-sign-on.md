@@ -7,15 +7,16 @@ The dashboard signed in through your identity provider, with roles from its grou
 ---
 
 A password or a token shared by a team says nothing about who used it, and cannot be taken from one
-person without changing it for everybody. Two modes hand the question to the identity provider the
+person without changing it for everybody. Three modes hand the question to the identity provider the
 organisation already runs:
 
 | Mode | When | What the dashboard trusts |
 | --- | --- | --- |
 | [OpenID Connect](#openid-connect) (`auth = "oidc"`) | the dashboard is reached directly, or through a proxy that does not authenticate | an ID token it verified itself, then a session it keeps |
+| [SAML 2.0](#saml-20) (`auth = "saml"`, experimental) | the identity provider offers SAML, or policy requires it | an XML signature it verified itself, then a session it keeps |
 | [Forward auth](#forward-auth-behind-a-proxy-that-signs-people-in) (`auth = "forward_auth"`) | a reverse proxy already signs people in (authentik's proxy outpost, oauth2-proxy, Authelia) | identity headers, and only from the proxies you name |
 
-Both bring a **role** from the provider's groups, which narrows what the person may do on the page:
+All three bring a **role** from the provider's groups, which narrows what the person may do on the page:
 
 | Role | May |
 | --- | --- |
@@ -25,6 +26,10 @@ Both bring a **role** from the provider's groups, which narrows what the person 
 
 A role never grants a control the deployment did not switch on in `[dashboard.controls]`; it only takes
 them away. See [roles](dashboard.md#roles) for the model and how it applies to the other auth modes.
+
+With [SCIM provisioning](scim.md) on, any of the three also needs the person to be provisioned and
+active in the dashboard's directory, and deactivating them at the identity provider ends their
+sessions at once.
 
 ---
 
@@ -278,6 +283,138 @@ viewer = ["Hackerpot.Viewer"]
 
 ---
 
+## SAML 2.0
+
+Experimental. SP-initiated Web Browser SSO: the dashboard sends an AuthnRequest by HTTP-Redirect and
+the identity provider posts the Response back to `<base>/auth/saml/acs`.
+
+```toml
+[dashboard]
+enabled = true
+host = "0.0.0.0"
+allowed_hosts = ["hackerpot.example.com"]
+auth = "saml"
+
+[dashboard.saml]
+idp_metadata_url = "https://auth.example.com/application/saml/hackerpot/metadata/"
+sp_entity_id = "https://hackerpot.example.com/saml"
+acs_url = "https://hackerpot.example.com/auth/saml/acs"
+groups_attribute = "http://schemas.xmlsoap.org/claims/Group"
+
+[dashboard.saml.roles]
+admin = ["hackerpot-admins"]
+analyst = ["soc"]
+viewer = ["staff"]
+```
+
+Opening the page without a session sends the browser to `/auth/login` and on to the identity
+provider; it comes back with a POST to `/auth/saml/acs`, the dashboard checks the response, starts a
+session and opens the page. The dashboard's own metadata, for registering it, is at
+`/auth/saml/metadata`.
+
+The identity provider is described by its **metadata** — `idp_metadata_url` (https; fetched at the
+first sign-in and again after `metadata_ttl_ms`, keeping the last good copy if a refresh fails) or
+`idp_metadata_file` (read at startup) — or by `idp_entity_id`, `idp_sso_url` and `idp_certificates`
+written out. `idp_certificates` given beside metadata **pins** the signing certificates: a metadata URL
+that starts serving another key then changes nothing. The metadata document itself is not
+signature-checked; it is trusted for coming over https from the identity provider, which is why plain
+http is refused for it except on loopback.
+
+### What is checked
+
+Implemented with `node:crypto` and a strict XML reader of its own, without an XML or SAML library:
+signature wrapping, the classic SAML flaw, comes from the code that checks a signature and the code
+that reads the identity looking at different elements, and here one function does both on one parsed
+element.
+
+| Check | Why |
+| --- | --- |
+| The XML has no DTD and no entities but XML's five, and is at most 384 KB of base64 | XXE and entity expansion have no syntax to arrive through |
+| The Response or the Assertion carries an enveloped signature that verifies with a configured certificate (never one from the message's own KeyInfo) | anybody can sign with their own key |
+| Exclusive C14N, RSA-SHA256 or ECDSA-SHA256 (P-256), a SHA-256 digest, exactly the enveloped-signature and Exclusive C14N transforms; RSA keys of 2048 bits or more | SHA-1 signatures and digests are forgeable in practice; everything else is a door left open for nothing |
+| The signature is a direct child of the Response or the Assertion, its one Reference names that element's `ID`, no two elements share an `ID`, and there is exactly one Assertion, a direct child of the Response | signature wrapping: a second assertion, or the signed one hidden under another element, is refused rather than read |
+| Every signature present verifies | a bad signature is never skipped in favour of another |
+| `want_assertions_signed`, when set: the Assertion itself is signed | some policies require it; Keycloak signs only the Response by default |
+| `InResponseTo` names a request this dashboard sent to this browser (the `RelayState` must match a short-lived cookie), used once | a response cannot be replayed, posted into somebody else's browser, or sent unsolicited (IdP-initiated sign-in is refused) |
+| `Destination` is the ACS URL (required when the Response is signed), and a bearer `SubjectConfirmationData` has `Recipient` = the ACS URL and an unexpired `NotOnOrAfter` | a response meant for another service provider is not one for this dashboard |
+| Every `AudienceRestriction` names `sp_entity_id`; an unknown condition is refused | an assertion for another application of the same identity provider is refused |
+| `Issuer` is the identity provider's entity id; the status is Success | |
+| `NotBefore` / `NotOnOrAfter` with `clock_skew_ms` (60 s, at most 5 minutes), and the assertion ID is not reused | an old assertion cannot be replayed |
+| Encrypted assertions, IDs and attributes are refused, with a message saying so | see below |
+
+Text is read the way it was signed: a comment inside the NameID (`alice@example.com<!---->.evil.test`)
+does not cut the name short, because the canonical form the signature covers has no comments.
+
+**Encrypted assertions are not supported.** Decrypting them would need the dashboard to hold a private
+key and an XML Encryption implementation, both more code to trust, and the assertion is already
+protected in transit by TLS to the dashboard. Turn assertion encryption off for this application at
+the identity provider. AuthnRequests are sent unsigned, so the identity provider must not require
+signed requests.
+
+### Sessions and sign-out
+
+Sessions are the same as for OpenID Connect ([above](#sessions)), with one addition: a session never
+outlives the assertion's `SessionNotOnOrAfter`. The sign-in state cookie (`hackerpot-saml`, or
+`__Host-hackerpot-saml` behind https) is `SameSite=None; Secure`, because the identity provider posts
+the response from its own origin and a `Lax` cookie would not be sent; browsers treat
+`http://localhost` as secure, so it works there too.
+
+**Sign-out is local**: it ends the dashboard's session and leaves the identity provider's alone (no
+SAML Single Logout). Somebody who signs out of the dashboard and opens it again is signed straight back
+in while their identity provider session lasts.
+
+### Attributes, roles and tenants
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name_attribute` | `""` | the attribute holding the name people read; empty uses the Subject's NameID |
+| `email_attribute` | `"email"` | the attribute holding the email address |
+| `groups_attribute` | `"groups"` | the attribute holding groups, read by `[dashboard.saml.roles]` and `[dashboard.saml.tenants]` |
+
+Attributes are matched by `Name`, and by `FriendlyName` too. Roles and tenants work as
+[for OpenID Connect](#roles): the strongest matching role wins, `default_role = "none"` refuses
+somebody whose groups match nothing, and with a tenant map somebody in none of its groups is refused.
+Refused sign-ins answer `403` with the check that failed and count in
+`hackerpot_dashboard_refusals_total{kind="saml",reason}` ([metrics](metrics.md)).
+
+### authentik
+
+**Applications → Providers → Create → SAML Provider.** *ACS URL*
+`https://hackerpot.example.com/auth/saml/acs`, *Issuer* (the identity provider's entity id) as you like,
+*Service Provider Binding* Post, *Audience* `https://hackerpot.example.com/saml`. Pick a *Signing
+Certificate*, sign assertions (and optionally the response), leave the *Encryption Certificate* empty,
+and keep the digest and signature algorithms at SHA256. The default property mappings send groups as
+`http://schemas.xmlsoap.org/claims/Group`. Download the metadata or use the provider's metadata URL.
+
+### Keycloak
+
+Create a *SAML* client with client ID `https://hackerpot.example.com/saml` (Keycloak uses it as the
+audience) and valid redirect URI `https://hackerpot.example.com/auth/saml/acs`. Under *Keys*, turn
+**Client signature required off** (the dashboard does not sign requests); under *Signature and
+Encryption*, keep *Sign documents* on, the algorithm RSA_SHA256, and *Encrypt assertions* off. Add a
+*Group list* mapper with attribute name `groups` and *Full group path* off. Metadata is at
+`https://keycloak.example.com/realms/<realm>/protocol/saml/descriptor`.
+
+### Microsoft Entra ID
+
+*Enterprise applications → New → Create your own → Non-gallery*, then *Single sign-on → SAML*:
+*Identifier* `https://hackerpot.example.com/saml`, *Reply URL* `https://hackerpot.example.com/auth/saml/acs`.
+Entra signs the assertion with RSA-SHA256 by default. Add a *group claim* (or app roles) and set
+`groups_attribute = "http://schemas.microsoft.com/ws/2008/06/identity/claims/groups"` (app roles arrive
+as `http://schemas.microsoft.com/ws/2008/06/identity/claims/role`); groups arrive as object IDs, so map
+those IDs. Leave *token encryption* off. The *App Federation Metadata Url* is the `idp_metadata_url`.
+
+### Okta
+
+Create a *SAML 2.0* app integration: *Single sign-on URL* `https://hackerpot.example.com/auth/saml/acs`
+(*Use this for Recipient URL and Destination URL* on), *Audience URI* `https://hackerpot.example.com/saml`,
+signature algorithm RSA-SHA256, *Assertion Encryption* Unencrypted. Add a *group attribute statement*
+named `groups` with a filter such as *starts with* `hackerpot-`. Okta's assertions declare `xs` for
+typed attribute values and list it in `InclusiveNamespaces`, which the dashboard honours. The metadata
+URL is on the app's *Sign On* tab.
+
+---
+
 ## Forward auth: behind a proxy that signs people in
 
 When a reverse proxy already authenticates every request — authentik's proxy outpost behind nginx
@@ -426,8 +563,9 @@ The shape is in [data shapes](../reference/data-shapes.md#dashboard-access-event
 
 - [The dashboard](dashboard.md): authentication, roles, controls and the security model
 - [Embedding the dashboard](embedding.md): roles through your own `authorize` hook
-- [Configuration](../reference/configuration.md#dashboardoidc): every key in `[dashboard.oidc]` and `[dashboard.forward_auth]`
-- [Environment](../reference/environment.md): `DASHBOARD_OIDC_CLIENT_SECRET`
+- [Configuration](../reference/configuration.md#dashboardoidc): every key in `[dashboard.oidc]`, [`[dashboard.saml]`](../reference/configuration.md#dashboardsaml) and `[dashboard.forward_auth]`
+- [SCIM provisioning](scim.md): who may sign in, kept by the identity provider
+- [Environment](../reference/environment.md): `DASHBOARD_OIDC_CLIENT_SECRET`, `DASHBOARD_SCIM_TOKEN`
 - [Design decisions](../design/decisions.md#roles-narrow-controls-and-come-from-the-identity-provider): why roles, and what they cost
 - [Multiple customers on one installation](multi-tenancy.md): binding people to tenants
 - [Integration tests](../testing/integration.md): the sign-in run against a real Keycloak

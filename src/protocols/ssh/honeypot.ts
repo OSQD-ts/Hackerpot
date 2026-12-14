@@ -8,7 +8,7 @@ import { traceSession } from "../session-trace.js";
 
 const { Server, utils } = ssh2;
 import type { HoneypotHit } from "../../types.js";
-import { FAKE_MOTD, fakeShellOutput } from "../shell.js";
+import { FAKE_MOTD, fakeShellOutput, shellUser } from "../shell.js";
 import type { SshFinding, SshHoneypotOptions, SshIncident } from "./types.js";
 
 const SCORES: Record<SshFinding, number> = {
@@ -144,7 +144,7 @@ export class SshHoneypot {
 
     let attempts = 0;
     let credentialSeen = false;
-    let shellUser: string | undefined;
+    let acceptedUser: string | undefined;
 
     client.on("authentication", (ctx) => {
       if (ctx.method === "none") {
@@ -160,7 +160,7 @@ export class SshHoneypot {
         void this.report("ssh-auth-bruteforce", `SSH password attempt user="${ctx.username}"`, { clientVersion, username: ctx.username, password: ctx.password }, ip);
         // Interactive mode: let them "in" after the configured attempt, into a fake shell.
         if (this.interactive && attempts >= this.acceptOnAttempt) {
-          shellUser = ctx.username;
+          acceptedUser = ctx.username;
           ctx.accept();
           return;
         }
@@ -182,7 +182,7 @@ export class SshHoneypot {
     });
 
     if (this.interactive) {
-      client.on("ready", () => this.handleShellSession(client, ip, clientVersion, shellUser));
+      client.on("ready", () => this.handleShellSession(client, ip, clientVersion, acceptedUser));
     }
 
     // A connection that handshook but never tried a credential is a scanner / banner grab.
@@ -199,7 +199,7 @@ export class SshHoneypot {
    * and the full transcript is emitted when the session closes.
    */
   private handleShellSession(client: Connection, ip: string, clientVersion: string | undefined, user: string | undefined): void {
-    const prompt = `${user ?? "root"}@${this.shellHostname}:~# `;
+    const prompt = `${shellUser(user)}@${this.shellHostname}:~# `;
     const transcript: string[] = [];
 
     const capture = (raw: string): void => {
@@ -265,7 +265,7 @@ export class SshHoneypot {
    * honeypot, which presents the same fiction to the same botnets — see `src/protocols/shell.ts`.
    */
   private fakeOutput(command: string, user: string | undefined): string {
-    return fakeShellOutput(command, { hostname: this.shellHostname, ...(user !== undefined ? { user } : {}) });
+    return fakeShellOutput(command, { hostname: this.shellHostname, user: shellUser(user) });
   }
 
   private emittedSessions = new WeakSet<string[]>();

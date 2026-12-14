@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { systemClock, type Clock } from "../internal/clock.js";
+import type { ExclusiveRunner } from "../cluster/coordinator.js";
 import type { OperatorLog } from "../oplog.js";
+import { tenantNameProblem } from "../tenancy.js";
 import type { HoneypotHit, SubjectErasure } from "../types.js";
 import { isAddressOrRange, SuppressionSet, type SuppressionMarker } from "./suppressions.js";
 import {
@@ -39,7 +41,7 @@ export class TriageError extends Error {
   override name = "TriageError";
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 400,
+    readonly status: 400 | 403 | 404 | 409 = 400,
   ) {
     super(message);
   }
@@ -54,30 +56,69 @@ export interface TriageSubject {
   kind: "incident" | "case";
   ip?: string | undefined;
   detector?: string | undefined;
+  /**
+   * The tenant the subject belongs to: the incident's `sensor.tenant`, or the tenant a case was
+   * opened for. A new record is stamped with it.
+   * @experimental
+   */
+  tenant?: string | undefined;
 }
 
 /**
- * The triage subject for one incident.
+ * The tenants one request may read and write triage for: `undefined` for an unbound reader
+ * (every record), otherwise the request's effective tenant set. Every service method that
+ * reads or writes a record takes one, so a route cannot forget the check by forgetting to
+ * filter afterwards.
  * @experimental
  */
-export function incidentSubject(incident: Pick<HoneypotHit, "id" | "ip" | "detections">): TriageSubject {
-  return { target: `incident:${incident.id}`, kind: "incident", ip: incident.ip, detector: incident.detections[0]?.detector };
+export type TriageScope = ReadonlySet<string> | undefined;
+
+/**
+ * The triage subject for one incident. Its tenant is the incident's own stamp.
+ * @experimental
+ */
+export function incidentSubject(incident: Pick<HoneypotHit, "id" | "ip" | "detections" | "sensor">): TriageSubject {
+  const subject: TriageSubject = { target: `incident:${incident.id}`, kind: "incident", ip: incident.ip, detector: incident.detections[0]?.detector };
+  if (incident.sensor?.tenant !== undefined) subject.tenant = incident.sensor.tenant;
+  return subject;
 }
 
 /**
  * The triage subject for a case id, `ip:<address>` or `actor:<fingerprint>`, or undefined when
- * the id is neither.
+ * the id is neither (or `tenant` is not a usable tenant id). With `tenant`, the case is that
+ * tenant's own, keyed `case@<tenant>:…`; without, it is the installation-wide case, `case:…`.
  * @experimental
  */
-export function caseSubject(id: string): TriageSubject | undefined {
+export function caseSubject(id: string, tenant?: string): TriageSubject | undefined {
   const colon = id.indexOf(":");
   if (colon === -1) return undefined;
   const kind = id.slice(0, colon);
   const value = id.slice(colon + 1);
   if (value === "" || value.length > TRIAGE_LIMITS.maxFieldChars) return undefined;
-  if (kind === "ip") return { target: `case:ip:${value}`, kind: "case", ip: value };
-  if (kind === "actor") return { target: `case:actor:${value}`, kind: "case" };
+  if (tenant !== undefined && tenantNameProblem(tenant) !== undefined) return undefined;
+  const prefix = tenant === undefined ? "case" : `case@${tenant}`;
+  const scoped = tenant === undefined ? {} : { tenant };
+  if (kind === "ip") return { target: `${prefix}:ip:${value}`, kind: "case", ip: value, ...scoped };
+  if (kind === "actor") return { target: `${prefix}:actor:${value}`, kind: "case", ...scoped };
   return undefined;
+}
+
+/**
+ * The tenant a case is opened for, for a request reading with `scope`: none for an unbound
+ * reader, the one tenant of a reader scoped to exactly one. A reader scoped to several must
+ * say which (`?tenant=`), because a case belongs to one tenant and guessing would put an
+ * analyst's notes on the wrong customer's thread.
+ * @experimental
+ */
+export function caseTenant(scope: TriageScope): string | undefined {
+  if (scope === undefined) return undefined;
+  if (scope.size !== 1) throw new TriageError("a case belongs to one tenant, and this request may read several: name one with ?tenant=");
+  return [...scope][0]!;
+}
+
+/** True when a record (or suppression) with this tenant is visible to `scope`. Untenanted ones are unbound readers' only. */
+function inScope(tenant: string | undefined, scope: TriageScope): boolean {
+  return scope === undefined || (tenant !== undefined && scope.has(tenant));
 }
 
 /**
@@ -108,6 +149,13 @@ export interface TriageServiceOptions {
   refreshMs?: number;
   /** Background failures: a refresh or a sweep that could not reach the store. */
   onError?: (error: Error) => void;
+  /**
+   * Runs the timer's sweeps, when given: a cluster coordinator's `runExclusive`, so with several
+   * replicas sharing one store only the lease holder expires suppressions (and writes the one
+   * operator-log entry for each). The refresh is never gated: every replica matches against its
+   * own copy of the list. @experimental
+   */
+  exclusive?: ExclusiveRunner;
 }
 
 /** Distinct detectors the counters keep. Detector ids come from the configuration, so this is generous. */
@@ -146,6 +194,7 @@ export class TriageService implements SuppressionMarker {
   private readonly retentionMs: number;
   private readonly refreshMs: number;
   private readonly onError: ((error: Error) => void) | undefined;
+  private readonly exclusive: ExclusiveRunner | undefined;
   private active = new SuppressionSet();
   private timer: ReturnType<typeof setInterval> | undefined;
   /** Status changes by detector and new status, counted in memory so the counter never falls. */
@@ -170,6 +219,7 @@ export class TriageService implements SuppressionMarker {
     this.retentionMs = Math.max(0, options.retentionMs ?? 0);
     this.refreshMs = Math.max(1000, options.refreshMs ?? 10_000);
     this.onError = options.onError;
+    this.exclusive = options.exclusive;
   }
 
   /**
@@ -183,8 +233,9 @@ export class TriageService implements SuppressionMarker {
     await this.refresh().catch((error: unknown) => this.onError?.(error instanceof Error ? error : new Error(String(error))));
     if (this.timer !== undefined) return;
     this.timer = setInterval(() => {
+      const exclusive = this.exclusive;
       this.refresh()
-        .then(() => this.sweep())
+        .then(() => (exclusive ? exclusive(() => this.sweep()) : this.sweep()))
         .catch((error: unknown) => this.onError?.(error instanceof Error ? error : new Error(String(error))));
     }, this.refreshMs);
     this.timer.unref();
@@ -241,9 +292,21 @@ export class TriageService implements SuppressionMarker {
 
   // ---- records -------------------------------------------------------------------
 
-  /** The record for a subject, or the implicit `new` one when nobody has touched it yet. */
-  async get(subject: TriageSubject): Promise<TriageRecord> {
-    return (await this.store.get(subject.target)) ?? this.blank(subject, "");
+  /**
+   * The record for a subject, or the implicit `new` one when nobody has touched it yet. A
+   * subject (or a stored record) outside `scope` answers 404, the same as one that does not
+   * exist, so a tenant-bound reader cannot even learn that another tenant's record is there.
+   */
+  async get(subject: TriageSubject, scope?: TriageScope): Promise<TriageRecord> {
+    this.checkSubject(subject, scope);
+    const stored = await this.store.get(subject.target);
+    if (stored !== undefined && !inScope(stored.tenant, scope)) throw new TriageError("not found", 404);
+    return stored ?? this.blank(subject, "");
+  }
+
+  /** Refuses a subject outside the request's tenants before anything is read or written. */
+  private checkSubject(subject: TriageSubject, scope: TriageScope): void {
+    if (!inScope(subject.tenant, scope)) throw new TriageError("not found", 404);
   }
 
   private blank(subject: TriageSubject, by: string): TriageRecord {
@@ -251,6 +314,7 @@ export class TriageService implements SuppressionMarker {
     const record: TriageRecord = { target: subject.target, kind: subject.kind, status: "new", createdAt: at, updatedAt: at, updatedBy: by, comments: [] };
     if (subject.ip !== undefined && subject.ip !== "") record.ip = subject.ip;
     if (subject.detector !== undefined && subject.detector !== "") record.detector = subject.detector;
+    if (subject.tenant !== undefined) record.tenant = subject.tenant;
     return record;
   }
 
@@ -268,28 +332,43 @@ export class TriageService implements SuppressionMarker {
     return patch;
   }
 
-  /** Changes status and/or owner. Answers the record as stored. */
-  async update(subject: TriageSubject, patch: TriagePatch, by: string): Promise<TriageRecord> {
-    const { record, was } = await this.patchOne(subject, patch, by);
+  /** Changes status and/or owner. Answers the record as stored. 404 outside `scope`. */
+  async update(subject: TriageSubject, patch: TriagePatch, by: string, scope?: TriageScope): Promise<TriageRecord> {
+    this.checkSubject(subject, scope);
+    const { record, was } = await this.patchOne(subject, patch, by, scope);
     this.log(by, "triage.update", subject.target, { before: was, after: { status: record.status, owner: record.owner } });
     return record;
   }
 
-  /** The same patch on many incidents. Answers how many changed. One operator-log entry for the batch. */
-  async bulk(subjects: readonly TriageSubject[], patch: TriagePatch, by: string): Promise<{ updated: number }> {
+  /**
+   * The same patch on many incidents. Answers how many changed. One operator-log entry for the
+   * batch. With `scope`, every subject and every stored record is checked first, and one
+   * outside it refuses the whole batch: nothing is written, rather than the in-scope part.
+   */
+  async bulk(subjects: readonly TriageSubject[], patch: TriagePatch, by: string, scope?: TriageScope): Promise<{ updated: number }> {
     if (subjects.length === 0) throw new TriageError("no incidents given");
     if (subjects.length > TRIAGE_LIMITS.maxBulk) throw new TriageError(`at most ${TRIAGE_LIMITS.maxBulk} incidents in one change, got ${subjects.length}`);
+    if (scope !== undefined) {
+      for (const subject of subjects) {
+        this.checkSubject(subject, scope);
+        const stored = await this.store.get(subject.target);
+        if (stored !== undefined && !inScope(stored.tenant, scope)) throw new TriageError("not found", 404);
+      }
+    }
     let updated = 0;
     for (const subject of subjects) {
-      await this.patchOne(subject, patch, by);
+      await this.patchOne(subject, patch, by, scope);
       updated += 1;
     }
     this.log(by, "triage.bulk", `${updated} incidents`, { status: patch.status, owner: patch.owner, targets: subjects.slice(0, 50).map((s) => s.target) });
     return { updated };
   }
 
-  private async patchOne(subject: TriageSubject, patch: TriagePatch, by: string): Promise<{ record: TriageRecord; was: { status: TriageStatus; owner: string | undefined } }> {
+  private async patchOne(subject: TriageSubject, patch: TriagePatch, by: string, scope: TriageScope): Promise<{ record: TriageRecord; was: { status: TriageStatus; owner: string | undefined } }> {
     const before = await this.store.get(subject.target);
+    // Checked against the stored record too: a record written before tenants has none, and a
+    // tenant-bound writer may not claim it.
+    if (before !== undefined && !inScope(before.tenant, scope)) throw new TriageError("not found", 404);
     const was = { status: before?.status ?? ("new" as TriageStatus), owner: before?.owner };
     let record = before ?? this.blank(subject, by);
     if (patch.status !== undefined) record.status = patch.status;
@@ -300,6 +379,9 @@ export class TriageService implements SuppressionMarker {
     // A record written before its incident's detector was known learns it now.
     if (record.detector === undefined && subject.detector !== undefined && subject.detector !== "") record.detector = subject.detector;
     if (record.ip === undefined && subject.ip !== undefined && subject.ip !== "") record.ip = subject.ip;
+    // An untenanted record an unbound analyst edits learns its incident's tenant, so it becomes
+    // visible to that tenant's own readers from then on.
+    if (record.tenant === undefined && subject.tenant !== undefined) record.tenant = subject.tenant;
     record.updatedAt = this.iso();
     record.updatedBy = by;
     await this.store.put(record);
@@ -309,13 +391,16 @@ export class TriageService implements SuppressionMarker {
   }
 
   /** Adds a comment. Refused past the comment cap or the length cap rather than trimmed. */
-  async comment(subject: TriageSubject, text: unknown, by: string): Promise<TriageRecord> {
+  async comment(subject: TriageSubject, text: unknown, by: string, scope?: TriageScope): Promise<TriageRecord> {
+    this.checkSubject(subject, scope);
     if (typeof text !== "string") throw new TriageError("expected { text } with the comment as a string");
     const cleaned = cleanText(text).trim();
     if (cleaned === "") throw new TriageError("a comment cannot be empty");
     if (cleaned.length > this.maxCommentChars) throw new TriageError(`a comment is at most ${this.maxCommentChars} characters, this one is ${cleaned.length}`);
     const before = await this.store.get(subject.target);
+    if (before !== undefined && !inScope(before.tenant, scope)) throw new TriageError("not found", 404);
     const record = before ?? this.blank(subject, by);
+    if (record.tenant === undefined && subject.tenant !== undefined) record.tenant = subject.tenant;
     if (record.comments.length >= this.maxComments) throw new TriageError(`this record already has ${this.maxComments} comments, the most one may hold; continue in your ticketing system`, 409);
     const comment: TriageComment = { id: randomUUID(), author: by, at: this.iso(), text: cleaned };
     record.comments.push(comment);
@@ -328,10 +413,11 @@ export class TriageService implements SuppressionMarker {
     return record;
   }
 
-  /** Records without their threads, most recently updated first. */
-  async list(query: TriageQuery = {}): Promise<TriageSummary[]> {
+  /** Records without their threads, most recently updated first. Only those in `scope`. */
+  async list(query: TriageQuery = {}, scope?: TriageScope): Promise<TriageSummary[]> {
     const limit = Math.min(Math.max(1, query.limit ?? TRIAGE_LIMITS.maxRecords), TRIAGE_LIMITS.maxRecords);
     const records = (await this.store.list())
+      .filter((record) => inScope(record.tenant, scope))
       .filter((record) => (query.status === undefined || record.status === query.status) && (query.kind === undefined || record.kind === query.kind))
       .filter((record) => query.owner === undefined || (query.owner === "" ? record.owner === undefined : record.owner === query.owner))
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
@@ -359,9 +445,9 @@ export class TriageService implements SuppressionMarker {
 
   // ---- suppressions ----------------------------------------------------------------
 
-  /** Every stored suppression, soonest to expire first. */
-  async suppressions(): Promise<Suppression[]> {
-    return (await this.store.suppressions()).sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+  /** Every stored suppression in `scope`, soonest to expire first. Unscoped ones only an unbound reader sees. */
+  async suppressions(scope?: TriageScope): Promise<Suppression[]> {
+    return (await this.store.suppressions()).filter((rule) => inScope(rule.tenant, scope)).sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
   }
 
   /** Checks a suppression before anything is written. */
@@ -392,23 +478,49 @@ export class TriageService implements SuppressionMarker {
     }
     const fingerprint = cleanName(v["fingerprint"], "fingerprint");
     if (fingerprint !== undefined) input.fingerprint = fingerprint;
+    if (v["tenant"] !== undefined && v["tenant"] !== null) {
+      if (typeof v["tenant"] !== "string") throw new TriageError("tenant must be a string");
+      const problem = tenantNameProblem(v["tenant"]);
+      if (problem !== undefined) throw new TriageError(`tenant ${problem}`);
+      input.tenant = v["tenant"];
+    }
     return input;
   }
 
-  /** Creates a suppression. It applies to new incidents from the next one on, in this process; other replicas within `refreshMs`. */
-  async suppress(input: SuppressionInput, by: string): Promise<Suppression> {
+  /**
+   * Creates a suppression. It applies to new incidents from the next one on, in this process;
+   * other replicas within `refreshMs`.
+   *
+   * With `scope`, the suppression must be one of the scope's tenants': one named outside it is
+   * refused (403), and one naming none is scoped to the scope's only tenant, or refused when
+   * the scope has several. An unscoped suppression covers every tenant's incidents, so only
+   * an unbound caller creates one.
+   */
+  async suppress(input: SuppressionInput, by: string, scope?: TriageScope): Promise<Suppression> {
+    if (scope !== undefined) {
+      if (input.tenant === undefined) {
+        if (scope.size !== 1) throw new TriageError("a suppression made by a reader bound to several tenants must name one: give tenant");
+        input = { ...input, tenant: [...scope][0]! };
+      } else if (!scope.has(input.tenant)) {
+        throw new TriageError("this request may not suppress incidents of a tenant outside its own", 403);
+      }
+    }
     const existing = await this.store.suppressions();
     const live = existing.filter((rule) => Date.parse(rule.expiresAt) > this.now());
     if (live.length >= this.maxSuppressions) throw new TriageError(`there are already ${this.maxSuppressions} suppressions, the most allowed; remove one first`, 409);
     const rule: Suppression = { id: randomUUID(), ...input, author: by, createdAt: this.iso() };
     await this.store.putSuppression(rule);
     this.active = new SuppressionSet([...live, rule]);
-    this.log(by, "triage.suppress", rule.id, { detector: rule.detector, path: rule.path, address: rule.address, fingerprint: rule.fingerprint, expiresAt: rule.expiresAt, reason: rule.reason });
+    this.log(by, "triage.suppress", rule.id, { detector: rule.detector, path: rule.path, address: rule.address, fingerprint: rule.fingerprint, tenant: rule.tenant, expiresAt: rule.expiresAt, reason: rule.reason });
     return rule;
   }
 
-  /** Removes a suppression. False when there was none by that id. */
-  async unsuppress(id: string, by: string): Promise<boolean> {
+  /** Removes a suppression. False when there was none by that id, or none `scope` may see. */
+  async unsuppress(id: string, by: string, scope?: TriageScope): Promise<boolean> {
+    if (scope !== undefined) {
+      const rule = (await this.store.suppressions()).find((candidate) => candidate.id === id);
+      if (rule === undefined || !inScope(rule.tenant, scope)) return false;
+    }
     const removed = await this.store.removeSuppression(id);
     if (removed) {
       this.active = new SuppressionSet((await this.store.suppressions()).filter((rule) => rule.id !== id));

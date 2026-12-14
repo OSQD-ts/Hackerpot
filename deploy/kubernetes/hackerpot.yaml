@@ -10,6 +10,9 @@
 #   helm template hackerpot deploy/helm/hackerpot --set fullnameOverride=hackerpot \
 #     | grep -v -e '^# Source:' -e 'helm.sh/chart:' -e 'app.kubernetes.io/managed-by:'
 #
+# Written for Kubernetes 1.30 or later (the preStop sleep action; see the comment there).
+# For the narrower seccomp profile in deploy/security/, see docs/integration/kubernetes.md.
+#
 # The config lives in the ConfigMap below; editing it there does not roll the pods (the
 # chart's checksum annotation does that), so run `kubectl rollout restart
 # deployment/hackerpot` after a change. For the management API, the dashboard, Redis or
@@ -165,10 +168,11 @@ spec:
       serviceAccountName: hackerpot
       automountServiceAccountToken: false
       securityContext:
-        fsGroup: 1000
-        runAsGroup: 1000
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65532
         runAsNonRoot: true
-        runAsUser: 1000
+        runAsUser: 65532
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 30
@@ -181,7 +185,9 @@ spec:
             capabilities:
               drop:
               - ALL
+            privileged: false
             readOnlyRootFilesystem: true
+            runAsNonRoot: true
           env:
             - name: HACKERPOT_CONFIG
               value: /etc/hackerpot/hackerpot.toml
@@ -218,10 +224,13 @@ spec:
             initialDelaySeconds: 3
             periodSeconds: 5
             timeoutSeconds: 3
+          # The image has no shell and no sleep binary. Kubernetes 1.30+ sleeps itself (the
+          # PodLifecycleSleepAction); on an older cluster replace `sleep` with
+          #   exec: {command: ["node", "-e", "setTimeout(() => {}, 5000)"]}
           lifecycle:
             preStop:
-              exec:
-                command: ["sleep", "5"]
+              sleep:
+                seconds: 5
           resources:
             limits:
               memory: 512Mi

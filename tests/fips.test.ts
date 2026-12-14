@@ -127,7 +127,9 @@ describe("[security] fips in the config", () => {
 
 describe("algorithms FIPS mode refuses or switches", () => {
   it("refuses the MISP feed, which MISP indexes with MD5", () => {
-    expect(() => buildMispFeed([], { sensorName: "s", tlp: "amber" } as Parameters<typeof buildMispFeed>[1])).not.toThrow();
+    // On a real FIPS provider the feed is refused even with FIPS mode off: the provider has no MD5.
+    if (getFips() === 1) expect(() => buildMispFeed([], { sensorName: "s", tlp: "amber" } as Parameters<typeof buildMispFeed>[1])).toThrow(/MD5, which FIPS mode does not allow/);
+    else expect(() => buildMispFeed([], { sensorName: "s", tlp: "amber" } as Parameters<typeof buildMispFeed>[1])).not.toThrow();
     enableFipsMode({ getFips: () => 1, tlsDefaults: false });
     expect(() => buildMispFeed([], { sensorName: "s", tlp: "amber" } as Parameters<typeof buildMispFeed>[1])).toThrow(/MD5, which FIPS mode does not allow/);
   });
@@ -150,7 +152,13 @@ describe("algorithms FIPS mode refuses or switches", () => {
         };
         client.on("handshake", (negotiated) => done(`ok ${negotiated.kex} ${negotiated.cs.cipher}`));
         client.on("error", (error) => done(`error ${error.message}`));
-        client.connect({ host: "127.0.0.1", port, username: "root", password: "x", algorithms: algorithms as never, readyTimeout: 5_000 });
+        // On a real FIPS provider ssh2 drops ChaCha20 from what it supports, and a client asked
+        // to offer only that throws here instead of failing the handshake (scripts/fips-it.sh).
+        try {
+          client.connect({ host: "127.0.0.1", port, username: "root", password: "x", algorithms: algorithms as never, readyTimeout: 5_000 });
+        } catch (error) {
+          done(`error ${(error as Error).message}`);
+        }
       });
 
     it("negotiates only approved algorithms", { timeout: 20_000 }, async () => {

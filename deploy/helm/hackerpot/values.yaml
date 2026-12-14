@@ -5,6 +5,8 @@
 # More than one replica needs a shared store, or every replica keeps its own scores and
 # blocks and an attacker spread over them is never blocked. The chart refuses to render
 # replicaCount > 1 unless redis.enabled is true or `config` enables [store.redis].
+# With more than one replica, also put `[cluster] enabled = true` in `config`, so paging opens one
+# alert per attack and retention, triage and paging sweeps run once (docs/operations/high-availability.md).
 replicaCount: 1
 
 image:
@@ -228,16 +230,35 @@ affinity: {}
 topologySpreadConstraints: []
 priorityClassName: ""
 
+# The image's own user (distroless `nonroot`, 65532). fsGroup makes a PVC and the secretFiles
+# readable and writable by it.
+#
+# seccomp: RuntimeDefault, the container runtime's default profile. For the narrower profile
+# shipped in deploy/security/seccomp-hackerpot.json (the runtime default minus what Node never
+# calls), install it on every node under the kubelet's seccomp directory
+# (/var/lib/kubelet/seccomp/hackerpot/seccomp-hackerpot.json, by hand or with the Security
+# Profiles Operator) and set:
+#   seccompProfile:
+#     type: Localhost
+#     localhostProfile: hackerpot/seccomp-hackerpot.json
+# A pod whose Localhost profile is missing on its node does not start (CreateContainerError).
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 1000
-  runAsGroup: 1000
-  fsGroup: 1000
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
 
+# Every capability dropped. A listener port below 1024 adds NET_BIND_SERVICE and lowers the pod's
+# net.ipv4.ip_unprivileged_port_start sysctl to that port, and nothing else (the chart works it out
+# from the port values; keep container ports above 1024 and map the low port on the Service
+# instead, as the defaults do).
 securityContext:
+  runAsNonRoot: true
   allowPrivilegeEscalation: false
+  privileged: false
   readOnlyRootFilesystem: true
   capabilities:
     drop: [ALL]

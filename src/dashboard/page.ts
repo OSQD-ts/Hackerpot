@@ -707,6 +707,17 @@ code.fp { color: var(--violet-text); background: var(--violet-tint); border: 1px
 .tri-thread .tri-meta { font-size: 12px; color: var(--ink-3, inherit); }
 .tri-thread p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tri-form { display: grid; gap: 6px; max-width: 640px; }
+.case-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.case-layout > .list-panel:only-child, .case-layout > .list-panel:has(+ .case-detail[hidden]) { grid-column: 1 / -1; }
+@media (max-width: 1000px) { .case-layout { grid-template-columns: minmax(0, 1fr); } }
+.case-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--border); }
+.case-row.is-open { background: var(--surface-2, rgba(127,127,127,.08)); }
+.case-countdown { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.case-breach { color: var(--danger, #c0392b); font-weight: 600; margin: 4px 0; }
+.case-member-list { list-style: none; margin: 4px 0 8px; padding: 0; max-height: 220px; overflow: auto; }
+.case-member-list li { padding: 2px 0; overflow-wrap: anywhere; }
+.case-detail h3 { margin: 12px 0 4px; font-size: 14px; }
+.case-detail textarea { width: 100%; }
 .tri-form label { display: grid; gap: 2px; font-size: 13px; }
 .sup-list td { overflow-wrap: anywhere; }
 
@@ -741,6 +752,7 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
   <div class="tabs oq-tabs" role="tablist" aria-label="Dashboard screens">
     <button class="oq-tab" type="button" role="tab" id="tab-overview" aria-controls="pane-overview" aria-selected="true">Overview</button>
     <button class="oq-tab" type="button" role="tab" id="tab-incidents" aria-controls="pane-incidents" aria-selected="false" tabindex="-1">Incidents<span class="tab-badge oq-badge oq-neutral" id="tc-incidents">0</span></button>
+    <button class="oq-tab" type="button" role="tab" id="tab-cases" aria-controls="pane-cases" aria-selected="false" tabindex="-1">Cases<span class="tab-badge oq-badge oq-neutral" id="tc-cases">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-statistics" aria-controls="pane-statistics" aria-selected="false" tabindex="-1">Statistics</button>
     <button class="oq-tab" type="button" role="tab" id="tab-sessions" aria-controls="pane-sessions" aria-selected="false" tabindex="-1">Sessions<span class="tab-badge oq-badge oq-neutral" id="tc-sessions">0</span></button>
     <button class="oq-tab" type="button" role="tab" id="tab-actors" aria-controls="pane-actors" aria-selected="false" tabindex="-1">Actors<span class="tab-badge oq-badge oq-neutral" id="tc-actors">0</span></button>
@@ -1092,6 +1104,38 @@ export const DASHBOARD_MARKUP = String.raw`<div id="hp-app" class="hp-app">
       </section>
       <article class="feed-panel ref-article oq-card" id="ref-article"></article>
     </div>
+  </section>
+
+  <section role="tabpanel" id="pane-cases" aria-labelledby="tab-cases" hidden>
+    <div class="case-layout">
+      <section class="feed-panel list-panel oq-card" aria-labelledby="cases-title">
+        <h2 class="feed-head"><span id="cases-title">Cases</span><span class="hint" id="cases-count"></span></h2>
+        <p class="sub">A case groups incidents and whole addresses or actors into one piece of work, with a severity, an owner and a response-time target. The countdown is the time left to the nearer target: to acknowledge while the case is new, then to resolve.</p>
+        <div class="tri-row" id="cases-bulk" hidden>
+          <span id="cases-bulk-count"></span>
+          <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="cases-bulk-ack" type="button">Acknowledge</button>
+          <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="cases-bulk-resolve" type="button">Resolve</button>
+          <input class="oq-input oq-sm" id="cases-bulk-owner" type="text" autocomplete="off" spellcheck="false" placeholder="owner" aria-label="Owner for the selected cases">
+          <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="cases-bulk-assign" type="button">Assign</button>
+          <button class="oq-btn oq-btn--outline oq-neutral oq-sm" id="cases-bulk-merge" type="button" title="Keep the most urgent selected case and merge the others into it">Merge selected</button>
+        </div>
+        <div id="cases-list" class="list-body"><div class="empty">Loading cases.</div></div>
+      </section>
+      <section class="panel oq-card case-detail" id="case-detail" aria-live="polite" hidden></section>
+    </div>
+    <section class="panel oq-card gap-top" id="case-create" aria-labelledby="case-create-title" hidden>
+      <h3 id="case-create-title">Open a case</h3>
+      <div class="tri-form">
+        <label>Title <input class="oq-input oq-sm" id="case-create-title-input" type="text" autocomplete="off" maxlength="200" required placeholder="Credential stuffing from one hosting range"></label>
+        <label>Severity
+          <select class="oq-select oq-sm" id="case-create-severity"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option><option value="critical">critical</option></select>
+        </label>
+        <label>Members, optional: incident ids, <code>ip:&lt;address&gt;</code>, <code>actor:&lt;fingerprint&gt;</code>
+          <textarea class="oq-input oq-sm" id="case-create-members" rows="2" spellcheck="false"></textarea>
+        </label>
+        <div><button id="case-create-submit" type="button" class="primary oq-btn oq-sm">Open case</button></div>
+      </div>
+    </section>
   </section>
 
   <section role="tabpanel" id="pane-suppressions" aria-labelledby="tab-suppressions" hidden>

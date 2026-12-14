@@ -1,10 +1,16 @@
-import { queryHits } from "../stores/query.js";
-import type { HitQuery, HitStore } from "../types.js";
+import { queryHits, takeLatest } from "../stores/query.js";
+import type { HitQuery, HitStore, HoneypotHit } from "../types.js";
 import type { Incident } from "./types.js";
 
 export interface IncidentQuery {
   /** Only incidents at or after this ISO timestamp. */
   since?: string;
+  /**
+   * Only incidents at or before this ISO timestamp: the cursor for paging backwards, the
+   * oldest timestamp of the previous page. Inclusive, so incidents sharing that millisecond are
+   * not skipped; a client drops the ids it has already seen.
+   */
+  until?: string;
   /** Filter by source IP. */
   ip?: string;
   /** Filter to incidents where this detector fired. */
@@ -31,6 +37,8 @@ function parseQuery(search: URLSearchParams): IncidentQuery {
   const query: IncidentQuery = {};
   const since = search.get("since");
   if (since) query.since = since;
+  const until = search.get("until");
+  if (until) query.until = until;
   const ip = search.get("ip");
   if (ip) query.ip = ip;
   const detector = search.get("detector");
@@ -71,7 +79,24 @@ export async function listIncidents(store: HitStore, search: URLSearchParams): P
   if (query.site !== undefined) hitQuery.site = query.site;
   if (sinceMs !== undefined && !Number.isNaN(sinceMs)) hitQuery.sinceMs = sinceMs;
 
-  const matched = await queryHits(store, hitQuery);
+  const untilMs = query.until ? Date.parse(query.until) : Number.NaN;
+  let matched: HoneypotHit[];
+  if (Number.isNaN(untilMs)) {
+    matched = await queryHits(store, hitQuery);
+  } else {
+    // `until` has no place in `HitQuery`, whose stores push their filters down natively: an
+    // unknown field would be ignored there and answer the newest page again. So the rest of the
+    // query goes down without its limit, and the bound and the limit apply here. Costlier than
+    // a first page, which is why only a request asking for an older page pays it.
+    const { limit: _limit, ...unlimited } = hitQuery;
+    matched = takeLatest(
+      (await queryHits(store, unlimited)).filter((hit) => {
+        const at = Date.parse(hit.timestamp);
+        return !Number.isNaN(at) && at <= untilMs;
+      }),
+      limit,
+    );
+  }
   // Stores return oldest-first; this endpoint has always answered most-recent-first.
   return [...matched].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 }

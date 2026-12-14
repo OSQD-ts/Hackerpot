@@ -9,6 +9,7 @@
  * zone the operator says they own.
  */
 import { randomInt } from "node:crypto";
+import { tenantNameProblem } from "../tenancy.js";
 import { buildDocx, buildHtmlDocument } from "./document.js";
 import { MIN_SUBSTRING_TOKEN_CHARS, sha256Hex, tokenFingerprint } from "./matcher.js";
 import { MAX_HONEYTOKEN_FIELD_CHARS } from "./registry.js";
@@ -32,6 +33,11 @@ export interface GenerateHoneytokenOptions {
   location: string;
   owner?: string;
   system?: string;
+  /**
+   * The tenant the token is planted for: only readers bound to it (and unbound ones) see it.
+   * @experimental
+   */
+  tenant?: string;
   tags?: string[];
   /** ISO-8601 instant after which the token is no longer watched. */
   expiresAt?: string;
@@ -133,6 +139,11 @@ export function generateHoneytoken(options: GenerateHoneytokenOptions): Generate
   if (owner !== undefined) base.owner = owner;
   const system = field(options.system, "system");
   if (system !== undefined) base.system = system;
+  if (options.tenant !== undefined) {
+    const problem = tenantNameProblem(options.tenant);
+    if (problem !== undefined) throw new HoneytokenGenerateError(`tenant ${problem}`);
+    base.tenant = options.tenant;
+  }
   const tags = (options.tags ?? []).map((tag) => field(tag, "tag")).filter((tag): tag is string => tag !== undefined);
   if (tags.length > 0) base.tags = tags;
   if (options.expiresAt !== undefined) {

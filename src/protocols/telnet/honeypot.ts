@@ -3,7 +3,7 @@ import { traceSession } from "../session-trace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
-import { FAKE_MOTD, fakeShellOutput } from "../shell.js";
+import { FAKE_MOTD, fakeShellOutput, shellUser } from "../shell.js";
 import { TelnetCodec } from "./codec.js";
 import type { TelnetFinding, TelnetHoneypotOptions, TelnetIncident } from "./types.js";
 
@@ -176,7 +176,7 @@ export class TelnetHoneypot {
     let afterCarriageReturn = false;
 
     const write = (text: string): void => void socket.write(text);
-    const prompt = (): string => `${session.username || "root"}@${this.hostname}:~# `;
+    const prompt = (): string => `${shellUser(session.username)}@${this.hostname}:~# `;
 
     socket.setTimeout(IDLE_MS, () => socket.destroy());
 
@@ -239,7 +239,7 @@ export class TelnetHoneypot {
         return;
       }
       this.capture(command, session, ip);
-      write(fakeShellOutput(command, { hostname: this.hostname, user: session.username || "root" }) + prompt());
+      write(fakeShellOutput(command, { hostname: this.hostname, user: shellUser(session.username) }) + prompt());
       if (session.commands.length >= this.maxCommands) {
         this.emitSession(session, ip);
         socket.end();

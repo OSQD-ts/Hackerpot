@@ -1,0 +1,8 @@
+{
+  "target": "intel",
+  "kind": "throw",
+  "message": "RangeError: Invalid time value from valid_until past the last Date; fixed: clamped",
+  "seed": 1,
+  "iteration": 3,
+  "input": "10.0.0.1|+275760-09-13T00:00:00.000Z|1e308|a|2\u000210.0.0.1|-271821-04-20T00:00:00.000Z|1e308|b|\u0002fe80::1%eth0|2026-01-01|NaN||"
+}

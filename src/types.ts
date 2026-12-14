@@ -161,8 +161,10 @@ export interface HitStore {
   eraseSubject?(ip: string): SubjectErasure[] | Promise<SubjectErasure[]>;
   /**
    * Optional: adds fields to a hit already recorded, such as a reputation verdict that arrived
-   * after it. An append-only backend (the file store, Redis, Elasticsearch) omits it, and the
-   * annotation reaches only later hits. Off the request path; may reject.
+   * after it. Every built-in store implements it: memory and Redis rewrite the held record,
+   * Elasticsearch updates the document, and the file store appends an annotation line its
+   * readers merge (only with `annotations` on). A store that omits it keeps the hit as first
+   * written, and the annotation reaches only later hits. Off the request path; may reject.
    */
   annotate?(id: string, patch: HitAnnotation): void | Promise<void>;
 }

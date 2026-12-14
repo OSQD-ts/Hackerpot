@@ -22,7 +22,7 @@ import type { DashboardIdentity } from "./types.js";
  */
 export function dashboardActor(identity: DashboardIdentity): PolicyActor {
   const name = identity.name;
-  if (identity.via === "oidc" || identity.via === "forward-auth") return { name, distinct: name !== "" };
+  if (identity.via === "oidc" || identity.via === "saml" || identity.via === "forward-auth") return { name, distinct: name !== "" };
   if (identity.via === "authorize" && name !== "") return { name, distinct: true };
   const why =
     identity.via === "basic"

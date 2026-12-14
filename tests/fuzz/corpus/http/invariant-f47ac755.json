@@ -1,0 +1,8 @@
+{
+  "target": "http",
+  "kind": "invariant",
+  "message": "URL-token material inside a header name was kept; fixed: header names are scrubbed",
+  "seed": 1,
+  "iteration": 4336,
+  "input": "POST /upload HTTP/1.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1/.//.//.//.//.//.//.//.//./.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1.1TP/1.1\nHost: example.com\nAuthorUZZ0001\npassword=Fz4kL8nization: Bearer hp_FFFFFFFFFFFFFFFcom\nAuth/t/fuzzurltoken0001orization: Bearer hp_Fzzzzzzzzzzzzzzzz\n\naws_access_韵key_id=AKIAFUZZFUZZFUZZ0001\npassword=Fz4kL8nR3tY"
+}

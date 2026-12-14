@@ -52,6 +52,11 @@
       "types": "./dist/corpus/index.d.ts",
       "import": "./dist/corpus/index.js",
       "require": "./dist/corpus/index.cjs"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "import": "./dist/client/index.js",
+      "require": "./dist/client/index.cjs"
     }
   },
   "main": "./dist/index.cjs",
@@ -66,6 +71,7 @@
   "files": [
     "dist",
     "bin",
+    "openapi",
     "docs",
     "hackerpot.toml",
     "README.md",
@@ -92,6 +98,8 @@
     "check": "npm run typecheck && npm run lint && npm test && npm run docs:check",
     "check:package": "npm run build && tsx scripts/check-package.ts",
     "bench:guard": "tsx scripts/bench-guard.ts",
+    "fuzz": "tsx scripts/fuzz.ts",
+    "fuzz:smoke": "tsx scripts/fuzz.ts --smoke --no-save",
     "load": "tsx scripts/load.ts",
     "monitoring": "node scripts/monitoring.mjs",
     "demo": "tsx demo/server.ts",
@@ -106,6 +114,8 @@
     "release:next": "node scripts/next-version.mjs --explain",
     "api:report": "tsx scripts/api-report.ts",
     "api:check": "tsx scripts/api-report.ts --check",
+    "openapi": "tsx scripts/openapi.ts",
+    "openapi:check": "tsx scripts/openapi.ts --check",
     "prebuild": "npm run client:build",
     "pretest": "npm run client:build",
     "pretypecheck": "npm run client:build",

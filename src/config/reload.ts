@@ -69,8 +69,11 @@ const RESTART_REQUIRED: Array<{ key: string; select: (c: HackerpotConfig) => unk
   { key: "oplog", select: (c) => c.oplog, why: "the operator log is opened at startup, and its chain continues in one file" },
   { key: "security.fips", select: (c) => c.security.fips, why: "FIPS mode is checked and the TLS defaults narrowed once, before any listener binds" },
   { key: "triage", select: (c) => c.triage, why: "the triage store is opened and wrapped around the hit store at startup" },
+  { key: "cases", select: (c) => c.cases, why: "the case service, its rules and its target timer are built with the triage store at startup" },
   { key: "honeytokens", select: (c) => c.honeytokens, why: "the registry is opened at startup, and the detector and the management API share that one instance" },
   { key: "reputation", select: (c) => c.reputation, why: "the lookup service, its cache and its quotas are built at startup" },
+  { key: "cluster", select: (c) => c.cluster, why: "the leader lease and the shared paging groups are set up at startup" },
+  { key: "blockpush", select: (c) => c.blockpush, why: "the connectors, their lists' state and the approval queue are built at startup" },
   {
     key: "detectors.crawler-verification.published_ranges",
     select: (c) => [c.detectors["crawler-verification"].publishedRanges, c.detectors["crawler-verification"].rangesRefreshHours],
@@ -81,6 +84,8 @@ const RESTART_REQUIRED: Array<{ key: string; select: (c: HackerpotConfig) => unk
 /** Sections a reload applies. */
 const RELOADABLE: Array<{ key: string; select: (c: HackerpotConfig) => unknown; when?: (running: HackerpotConfig, next: HackerpotConfig) => boolean }> = [
   { key: "detectors", select: (c) => c.detectors },
+  // Packs are read and verified again by the detector rebuild; a pack that fails keeps the running detectors.
+  { key: "rules", select: (c) => c.rules },
   { key: "engine.shadow_detectors", select: (c) => c.engine.shadowDetectors },
   { key: "responses", select: (c) => c.responses },
   { key: "policy", select: (c) => c.policy },

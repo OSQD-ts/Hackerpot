@@ -133,6 +133,24 @@ other platforms put the three on `PATH`). The Calico manifest is pinned and chec
 Nothing is installed system-wide. A run takes 5 to 10 minutes, most of it the image build and
 Calico starting, and the cluster needs about 2 GB of memory.
 
+## The image, the release steps, FIPS and the browsers
+
+Each a script that needs only Docker, downloads what it needs into `.integration/` (pinned, checked
+against published SHA-256 sums or by image digest), and touches nothing outside the checkout:
+
+```bash
+bash scripts/image-it.sh          # the image run hardened: listeners, /ready, healthcheck, /data, uid, no shell, seccomp
+bash scripts/supply-chain-it.sh   # build, SBOM, provenance, syft, cosign sign/attest/verify against a local registry
+bash scripts/repro-check.sh       # package and image built twice, byte-for-byte compared
+bash scripts/fips-it.sh           # Node 22 with the OpenSSL 3.1.2 FIPS provider: tests/fips.test.ts and tests/integration/fips.test.ts
+bash scripts/browsers-it.sh       # the browser suite in chromium, firefox and webkit, in Playwright's own image
+```
+
+What they check, and what they found, is in [supply chain](../operations/supply-chain.md),
+[Kubernetes](../integration/kubernetes.md#security-context) and [FIPS mode](../operations/fips.md#verified-on).
+`tests/integration/fips.test.ts` skips itself unless `HP_IT_FIPS=1`, which only `scripts/fips-it.sh`
+sets, so the backends job's `HP_IT_REQUIRE=1` does not demand a FIPS provider.
+
 ## In CI
 
 [`.github/workflows/integration.yml`](../../.github/workflows/integration.yml) runs on every push to

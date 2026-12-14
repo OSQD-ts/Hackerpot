@@ -84,10 +84,23 @@ cleanup() {
   if [ "${HP_IT_KEEP_CLUSTER:-}" != 1 ]; then kind delete cluster --name "$cluster" >/dev/null 2>&1 || true; fi
 }
 
-# From inside the cluster: exit status 0 when `url` answers within five seconds.
+# From inside the cluster: prints the HTTP status `url` answers with (000 for none within five
+# seconds). The pod runs to completion and its log is read afterwards: `kubectl run -i --rm`
+# attaches after the container starts, and a curl that finishes first can lose its output
+# entirely, which read as "the port did not answer" on a fast cluster.
 probe_from() { # namespace name url
-  kubectl -n "$1" run "$2" --image="$CURL_IMAGE" --image-pull-policy=Never --pod-running-timeout=3m --restart=Never --quiet --rm -i --command -- \
-    curl -sS -o /dev/null -m 5 -w '%{http_code}\n' "$3"
+  local phase=""
+  kubectl -n "$1" delete pod "$2" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  kubectl -n "$1" run "$2" --image="$CURL_IMAGE" --image-pull-policy=Never --restart=Never --command -- \
+    curl -sS -o /dev/null -m 5 -w '%{http_code}\n' "$3" >/dev/null
+  for _ in $(seq 1 180); do
+    phase="$(kubectl -n "$1" get pod "$2" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    case "$phase" in Succeeded | Failed) break ;; esac
+    sleep 1
+  done
+  kubectl -n "$1" logs "$2" 2>/dev/null | grep -Eo '^[0-9]{3}$' | tail -1
+  kubectl -n "$1" delete pod "$2" --wait=false >/dev/null 2>&1 || true
+  [ "$phase" = Succeeded ]
 }
 
 fetch_tools
@@ -126,6 +139,12 @@ say "redis"
 kubectl create namespace "$namespace"
 kubectl create namespace monitoring
 kubectl create namespace outsider
+# A pod cannot be created in a namespace until its `default` service account exists, which the
+# controller manager adds a moment after the namespace: a probe run before that fails with no
+# output, and reads as a NetworkPolicy verdict.
+for ns in monitoring outsider; do
+  for _ in $(seq 1 60); do kubectl -n "$ns" get serviceaccount default >/dev/null 2>&1 && break; sleep 1; done
+done
 kubectl -n "$namespace" create deployment redis --image="$REDIS_IMAGE" --port=6379 >/dev/null
 kubectl -n "$namespace" expose deployment redis --port=6379 >/dev/null
 kubectl -n "$namespace" rollout status deployment/redis --timeout=180s

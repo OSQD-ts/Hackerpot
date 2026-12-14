@@ -1,0 +1,8 @@
+{
+  "target": "http",
+  "kind": "invariant",
+  "message": "a URL token's material later in the path was kept; fixed: scrub() removes path-token material anywhere",
+  "seed": 1,
+  "iteration": 831,
+  "input": "PROPFIND /%2e%2e/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurlt001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/t/fuzzurltoken0001/%252e%252e/admin/ HTTP/1.1\nHost: example.com\nTransfer-Encoding: chun%6b%65%64%0a%54%72%61nsfer-Encoding: identity\n\n"
+}

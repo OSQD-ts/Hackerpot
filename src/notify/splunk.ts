@@ -1,4 +1,5 @@
 import type { HoneypotHit } from "../types.js";
+import type { OperatorLogEntry } from "../oplog.js";
 import { BatchQueue, type OutgoingOptions, outgoingCopy, postBody, type SinkStats } from "./batch.js";
 import { type SiemRecordFormat, siemRecord } from "./siem.js";
 import type { NotifyEvent, NotifySink } from "./types.js";
@@ -115,6 +116,35 @@ export class SplunkHecSink implements NotifySink {
       };
       if (this.opts.index) {
         const index = splunkIndexFor(this.opts.index, hit.sensor?.tenant);
+        if (index !== "") envelope["index"] = index;
+      }
+      if (this.opts.host) envelope["host"] = this.opts.host;
+      this.queue.push(JSON.stringify(envelope));
+    } catch (error) {
+      this.opts.onError?.(error as Error);
+    }
+  }
+
+  /**
+   * Queues one operator log entry (`[oplog] ship`), as its own sourcetype, `hackerpot:oplog`.
+   * The event is the entry exactly as written, `seq`, `hash` and `prev` included, plus
+   * `kind: "oplog"`, so a search can recompute each hash and check every link. A tenant index
+   * pattern routes it to the token's default index: an operator action belongs to no tenant.
+   * Never throws.
+   *
+   * @experimental
+   */
+  sendOperatorEntry(entry: OperatorLogEntry): void {
+    try {
+      const time = Date.parse(entry.ts);
+      const envelope: Record<string, unknown> = {
+        ...(Number.isFinite(time) ? { time: time / 1000 } : {}),
+        source: this.opts.source ?? "hackerpot",
+        sourcetype: "hackerpot:oplog",
+        event: { kind: "oplog", ...entry },
+      };
+      if (this.opts.index) {
+        const index = splunkIndexFor(this.opts.index, undefined);
         if (index !== "") envelope["index"] = index;
       }
       if (this.opts.host) envelope["host"] = this.opts.host;

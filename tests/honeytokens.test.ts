@@ -5,6 +5,7 @@ import { inflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { HoneypotEngine } from "../src/core.js";
 import { honeytokenDetector } from "../src/detectors/honeytoken.js";
+import { payloadInjectionDetector } from "../src/detectors/payload-injection.js";
 import {
   FileHoneytokenRegistry,
   HoneytokenGenerateError,
@@ -22,6 +23,7 @@ import {
   sanitizeHoneytoken,
   tokenFingerprint,
 } from "../src/honeytokens/index.js";
+import { scrubDeep } from "../src/honeytokens/matcher.js";
 import { ManualClock } from "../src/internal/clock.js";
 import { MemoryStore } from "../src/stores/memory.js";
 import { RecordCipher } from "../src/stores/cipher.js";
@@ -200,6 +202,41 @@ describe("the matcher", () => {
     const target = generateHoneytoken({ kind: "aws", location: "deep" });
     const matcher = new HoneytokenMatcher([target.record], "/t/");
     expect(matcher.scan(`${"x".repeat(20_000)}${target.material["aws_access_key_id"]}`)).toBeUndefined();
+  });
+
+  // Found by the fuzzer (tests/fuzz/corpus/honeytokens): scrub() reused scan(), so it stopped at
+  // the scan window and after 32 replacements, and a body could be stored with the material in it.
+  it("scrubs every copy of a token, past the scan cap and past the thirty-second", () => {
+    const aws = generateHoneytoken({ kind: "aws", location: "deep" });
+    const bearer = generateHoneytoken({ kind: "bearer", location: "deep" });
+    const matcher = new HoneytokenMatcher([aws.record, bearer.record], "/t/");
+    const key = aws.material["aws_access_key_id"]!;
+    const token = bearer.material["token"]!;
+    const deep = `${key} ${"x".repeat(20_000)} ${key} ${token}`;
+    expect(matcher.scrub(deep)).not.toContain(key);
+    expect(matcher.scrub(deep)).not.toContain(token);
+    const many = Array.from({ length: 40 }, () => key).join(",");
+    const scrubbed = matcher.scrub(many);
+    expect(scrubbed).not.toContain(key);
+    expect(scrubbed.split(`[honeytoken ${aws.record.fingerprint}]`)).toHaveLength(41);
+  });
+
+  it("scrubs a URL token's material wherever it appears, not only at the start of the path", () => {
+    const url = generateHoneytoken({ kind: "url", location: "wiki", publicUrl: "https://h.example" });
+    const matcher = new HoneytokenMatcher([url.record], "/t/");
+    const secret = url.record.value!;
+    expect(matcher.scrub(`Referer: https://h.example/t/${secret}`)).toBe(`Referer: https://h.example/t/[honeytoken ${url.record.fingerprint}]`);
+    // Detection is unchanged: mentioning a URL token is not using it.
+    expect(matcher.scan(`see /t/${secret}`)).toBeUndefined();
+  });
+
+  it("scrubs strings inside detection metadata and leaves untouched metadata as it was", () => {
+    const db = generateHoneytoken({ kind: "database", location: "app/.env", databaseHost: "db.example.com" });
+    const matcher = new HoneytokenMatcher([db.record], "/t/");
+    const password = db.material["password"]!;
+    const clean = { label: "x", nested: [{ n: 1 }] };
+    expect(scrubDeep(matcher, clean)).toBe(clean);
+    expect(JSON.stringify(scrubDeep(matcher, { sample: `password=${password}`, list: [[password]] }))).not.toContain(password);
   });
 });
 
@@ -389,6 +426,29 @@ describe("the engine with a registry", () => {
     // ...nor in what a SIEM sink would ship.
     expect(JSON.stringify(hits.map((h) => ecsDocument(h)))).not.toContain(bearer.material["token"]!);
     expect(JSON.stringify(ecsDocument(hits[1]!))).toContain(bearer.record.fingerprint);
+  });
+
+  // Found by the fuzzer (tests/fuzz/corpus/http): a detector's metadata quoted the request with
+  // the material in it, and the method (like header names) was never scrubbed.
+  it("scrubs the material from detection metadata and the method too", async () => {
+    const registry = new MemoryHoneytokenRegistry();
+    const db = generateHoneytoken({ kind: "database", location: "app/.env", databaseHost: "db.example.com" });
+    await registry.add(db.record);
+    const hits: HoneypotHit[] = [];
+    const engine = new HoneypotEngine({
+      enricher: null,
+      detectors: [honeytokenDetector({ tokens: [], registry, registryScore: 15 }), payloadInjectionDetector()],
+      honeytokens: registry,
+      onHit: (hit) => void hits.push(hit),
+    });
+    const password = db.material["password"]!;
+    // payload-injection keeps a sample of what it matched, password included.
+    await engine.evaluate(request(`/login`, { "x-api-key": password }, `user=' OR 1=1--&password=${password}`));
+    await engine.evaluate({ ...request("/", { "x-api-key": password }), method: `GET${password}` });
+    expect(hits).toHaveLength(2);
+    expect(hits.every((h) => h.honeytoken?.id === db.record.id)).toBe(true);
+    expect(JSON.stringify(hits)).not.toContain(password);
+    expect(hits[0]!.detections.some((d) => d.detector === "payload-injection" && typeof d.metadata?.["sample"] === "string")).toBe(true);
   });
 
   it("ignores a retired token", async () => {

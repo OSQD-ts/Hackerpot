@@ -208,6 +208,21 @@ export class VaultProvider {
     if (typeof value !== "string") throw new Error(`Vault (${ref.mount}/${ref.path}) has no string field "${field}"`);
     return checkSize(value, "the Vault secret");
   }
+
+  /**
+   * One authenticated POST to any Vault path, with the same login, namespace, CA and one retry
+   * on a revoked login token that `read` uses. The key-service code (`kms.ts`) calls Transit
+   * through this rather than logging in a second way.
+   * @experimental
+   */
+  async post(path: string, body: unknown): Promise<ProviderResponse> {
+    let response = await this.call(path, { method: "POST", token: await this.login(), body });
+    if (response.status === 403 && this.config.auth !== "token") {
+      this.token = undefined;
+      response = await this.call(path, { method: "POST", token: await this.login(), body });
+    }
+    return response;
+  }
 }
 
 // --- AWS Secrets Manager -------------------------------------------------------------------
@@ -234,6 +249,24 @@ export class AwsProvider {
     const region = fromArn ?? (this.config.region || this.ctx.env["AWS_REGION"]?.trim() || this.ctx.env["AWS_DEFAULT_REGION"]?.trim() || "");
     if (region === "") throw new Error("no [secrets.aws] region (or AWS_REGION) is configured");
     return region;
+  }
+
+  /**
+   * The credentials this provider would sign with, from the same chain `read` uses. For a caller
+   * other than Secrets Manager (the WAF block connector) that signs requests of its own.
+   * @experimental
+   */
+  credentialsFor(region: string): Promise<AwsCredentials> {
+    return this.resolveCredentials(region);
+  }
+
+  /**
+   * Drops cached temporary credentials, so the next call fetches them again: after a 400 or 403
+   * that may mean they expired early or were revoked.
+   * @experimental
+   */
+  forgetCredentials(): void {
+    this.credentials = undefined;
   }
 
   private async resolveCredentials(region: string): Promise<AwsCredentials> {
@@ -305,6 +338,26 @@ export class AwsProvider {
     if (!accessKeyId || !secretAccessKey) throw new Error("the AWS instance metadata service returned no credentials");
     const expiration = stringAt(json, "Expiration");
     return { accessKeyId, secretAccessKey, sessionToken: stringAt(json, "Token"), expiresAt: expiration ? Date.parse(expiration) : this.ctx.now() + 3_600_000 };
+  }
+
+  /**
+   * One SigV4-signed JSON 1.1 POST to an AWS service (KMS for the key service), on the same
+   * credential chain `read` uses. A 400/403 drops cached temporary credentials, as `read` does.
+   * @experimental
+   */
+  async signedJson(options: { service: string; target: string; region: string; endpoint: string; body: string }): Promise<ProviderResponse> {
+    const credentials = await this.resolveCredentials(options.region);
+    const url = `${trimSlash(options.endpoint)}/`;
+    const headers = signRequest(
+      { method: "POST", url, headers: { "content-type": "application/x-amz-json-1.1", "x-amz-target": options.target }, body: options.body },
+      credentials,
+      options.region,
+      options.service,
+      new Date(this.ctx.now()),
+    );
+    const response = await providerRequest(url, { method: "POST", headers, body: options.body, timeoutMs: this.ctx.timeoutMs });
+    if (response.status === 400 || response.status === 403) this.credentials = undefined;
+    return response;
   }
 
   async read(ref: Extract<SecretReference, { scheme: "aws-sm" }>): Promise<string> {
@@ -391,6 +444,23 @@ export class GcpProvider {
     });
   }
 
+  /**
+   * One authenticated JSON POST to a Google API (Cloud KMS for the key service), with the
+   * token `read` uses. A 401 drops the cached token.
+   * @experimental
+   */
+  async postJson(url: string, body: unknown): Promise<ProviderResponse> {
+    const token = await this.accessToken();
+    const response = await providerRequest(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      timeoutMs: this.ctx.timeoutMs,
+    });
+    if (response.status === 401) this.token = undefined;
+    return response;
+  }
+
   async read(ref: Extract<SecretReference, { scheme: "gcp-sm" }>): Promise<string> {
     const token = await this.accessToken();
     const response = await providerRequest(`${trimSlash(this.config.endpoint)}/v1/${ref.name}:access`, {
@@ -416,13 +486,35 @@ export class GcpProvider {
 export class AzureProvider {
   private token: CachedToken | undefined;
 
+  /**
+   * `resource` is the audience the token is asked for. Unset, it is Key Vault's; the WAF block
+   * connector passes Azure Resource Manager's (`https://management.azure.com`), reusing the same
+   * identity settings for a different API.
+   */
   constructor(
     private readonly config: AzureSecretsConfig,
     private readonly ctx: ProviderContext,
+    private readonly resourceOverride?: string,
   ) {}
 
   private get resource(): string {
-    return `https://${this.config.vaultSuffix}`;
+    return this.resourceOverride ?? `https://${this.config.vaultSuffix}`;
+  }
+
+  /**
+   * A bearer token for the configured resource, cached until shortly before it expires.
+   * @experimental
+   */
+  bearerToken(): Promise<string> {
+    return this.accessToken();
+  }
+
+  /**
+   * Drops the cached token, so the next call asks for a new one: after a 401.
+   * @experimental
+   */
+  forgetToken(): void {
+    this.token = undefined;
   }
 
   private tenant(): string {
@@ -484,9 +576,35 @@ export class AzureProvider {
     return providerRequest(url.href, { headers: { metadata: "true", accept: "application/json" }, timeoutMs: Math.min(this.ctx.timeoutMs, 2_000) });
   }
 
+  /**
+   * The base URL of a vault: `[secrets.azure] endpoint` with `{vault}` filled, else
+   * `https://<vault>.<vault_suffix>`.
+   * @experimental
+   */
+  vaultUrl(vault: string): string {
+    return this.config.endpoint !== "" ? this.config.endpoint.replace("{vault}", vault) : `https://${vault}.${this.config.vaultSuffix}`;
+  }
+
+  /**
+   * One authenticated JSON POST to a vault path (`/keys/<key>/wrapkey` for the key service),
+   * with the token `read` uses. A 401 drops the cached token.
+   * @experimental
+   */
+  async postJson(vault: string, path: string, body: unknown): Promise<ProviderResponse> {
+    const token = await this.accessToken();
+    const response = await providerRequest(`${trimSlash(this.vaultUrl(vault))}${path}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      timeoutMs: this.ctx.timeoutMs,
+    });
+    if (response.status === 401) this.token = undefined;
+    return response;
+  }
+
   async read(ref: Extract<SecretReference, { scheme: "azure-kv" }>): Promise<string> {
     const token = await this.accessToken();
-    const base = this.config.endpoint !== "" ? this.config.endpoint.replace("{vault}", ref.vault) : `https://${ref.vault}.${this.config.vaultSuffix}`;
+    const base = this.vaultUrl(ref.vault);
     const response = await providerRequest(`${trimSlash(base)}/secrets/${ref.secret}${ref.version !== undefined ? `/${ref.version}` : ""}?api-version=7.4`, {
       headers: { authorization: `Bearer ${token}`, accept: "application/json" },
       timeoutMs: this.ctx.timeoutMs,
@@ -515,6 +633,27 @@ export class SecretProviders {
     private readonly config: SecretsConfig,
     readonly ctx: ProviderContext,
   ) {}
+
+  /**
+   * The provider for one service, built on first use and shared with reference reads, so the key
+   * service reuses a login made for a secret and the other way round.
+   * @experimental
+   */
+  provider(name: "vault"): VaultProvider;
+  provider(name: "aws"): AwsProvider;
+  provider(name: "gcp"): GcpProvider;
+  provider(name: "azure"): AzureProvider;
+  provider(name: "vault" | "aws" | "gcp" | "azure"): VaultProvider | AwsProvider | GcpProvider | AzureProvider {
+    if (name === "vault") return (this.vault ??= new VaultProvider(this.config.vault, this.ctx));
+    if (name === "aws") return (this.aws ??= new AwsProvider(this.config.aws, this.ctx));
+    if (name === "gcp") return (this.gcp ??= new GcpProvider(this.config.gcp, this.ctx));
+    return (this.azure ??= new AzureProvider(this.config.azure, this.ctx));
+  }
+
+  /** The `[secrets]` section these providers were built from. */
+  get settings(): SecretsConfig {
+    return this.config;
+  }
 
   /** Reads one reference. Rejects with a message that names the provider and never the value. */
   async read(ref: SecretReference): Promise<string> {

@@ -12,8 +12,9 @@
  * them keeps running.
  */
 import { mkdir, rename, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildDashboardOptions, buildDashboardSource, buildDetectors, ConfigError, configuredDecoys, createStore, createTriageService, loadConfig } from "./config/index.js";
+import { buildDashboardOptions, buildDashboardSource, buildDetectors, ConfigError, configuredDecoys, createCaseService, createStore, createTriageService, loadConfig } from "./config/index.js";
 import { buildMispEvent, buildMispFeed, buildStixBundle, collectObservations } from "./intel/index.js";
 import { dashboardAccessLine, startDashboard } from "./dashboard/index.js";
 import { DEFAULT_TRAP_PATHS } from "./detectors/index.js";
@@ -23,13 +24,18 @@ import { readStdin, runService, SERVICE_USAGE } from "./service.js";
 import type { HoneypotHit } from "./types.js";
 import { PRIVACY_USAGE, STORE_USAGE, privacyCommand, storeCommand } from "./data-cli.js";
 import { TOKENS_USAGE, tokensCommand } from "./tokens-cli.js";
+import { BACKUP_USAGE, RESIDENCY_USAGE, backupCommand, residencyCommand } from "./backup-cli.js";
+import { OPERATOR_USAGE, operatorCommand } from "./operator/index.js";
+import { CASES_USAGE, casesCommand } from "./cases-cli.js";
 import { VERSION } from "./version.js";
 import { GENESIS_HASH, rotatedOperatorLogs, verifyOperatorLog } from "./oplog.js";
+import { anchorsPathFor, appendAnchor, requestTimestamp, verifyAnchors, type AnchorVerification } from "./oplog-anchor.js";
 import { applySecurityConfig } from "./config/security.js";
 import { fipsMode } from "./internal/fips.js";
 import { buildComplianceReport, renderComplianceHtml, renderComplianceMarkdown } from "./compliance.js";
 import { parseDuration } from "./config/reader.js";
 import { POLICY_USAGE, policyCommand } from "./policy-cli.js";
+import { RULES_USAGE, rulesCommand } from "./rules-cli.js";
 import { checkSecretReferences, loadResolvedConfig } from "./config/secrets.js";
 
 /** Commands that use credentials run on the resolved config; a provider's warnings go to stderr. */
@@ -47,15 +53,21 @@ const USAGE = `hackerpot ${VERSION} — a honeypot for TypeScript servers
   hackerpot explain [request] [--json] Which detectors fire on one request, and why
   hackerpot detectors [options]        List the detectors the config installs
   hackerpot robots [options]           A robots.txt disallowing the decoys and trap paths
-  hackerpot oplog verify [file…]       Check the operator log's hash chain (exit 1 if broken)
+  hackerpot oplog verify [file…]       Check the operator log's hash chain and anchors (exit 1 if broken)
+  hackerpot oplog anchor               Time-stamp the chain head with [oplog.anchor] tsa_url now
   hackerpot policy <command>           Diff two files' policies; list, show or roll back versions
   hackerpot healthcheck [options]      Probe a running service; exits 0 when it is ready
   hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
   hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
   hackerpot store <command>            Decrypt or re-key the file store
+  hackerpot backup <command>           Create, verify and restore a backup bundle
+  hackerpot residency check [--json]   Every endpoint data is sent to, and its region
   hackerpot report compliance [options] An evidence pack for auditors (read-only)
   hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
   hackerpot tokens <command>           Plant, list, retire and report on honeytokens
+  hackerpot operator [options]         The Kubernetes operator for HoneypotSensor, HoneypotPolicy, Honeytoken
+  hackerpot cases list|show            Read the case queue and a case's timeline (read-only)
+  hackerpot rules <command>            Export Sigma rules; test, verify and sign rule packs
   hackerpot --help | --version
 
 Every command takes -c, --config <path> (env: HACKERPOT_CONFIG).
@@ -88,6 +100,11 @@ robots options
 oplog verify options
   Files are read in the order given, oldest first. With none, the [oplog] path and
   its rotated files are read.  --json prints the result as JSON.
+  --anchors <file>  Time-stamp anchors to check. Default: <live file>.anchors, when present.
+  --tsa-ca <file>   PEM bundle the anchors' authority chains to. Default: [oplog.anchor] ca_file.
+
+oplog anchor options
+  Verifies the chain first and refuses to anchor a broken one.  --json prints the record.
 
 healthcheck options
   --url <url>       Probe this URL; ready means a 2xx answer. Default: /ready on
@@ -115,8 +132,16 @@ ${PRIVACY_USAGE}
 
 ${STORE_USAGE}
 
+${BACKUP_USAGE}
+
+${RESIDENCY_USAGE}
+
 ${POLICY_USAGE}
 ${TOKENS_USAGE}
+
+${OPERATOR_USAGE}
+${CASES_USAGE}
+${RULES_USAGE}
 
 ${SERVICE_USAGE.split("\n").slice(3).join("\n")}`;
 
@@ -177,7 +202,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     if (first === "detectors") return await detectors(rest);
     if (first === "robots") return await robots(rest);
     if (first === "secrets") return await secrets(rest);
-    if (first === "oplog") return oplog(rest);
+    if (first === "oplog") return await oplog(rest);
     if (first === "healthcheck") return await healthcheck(rest);
     if (first === "export") return await exportIntel(rest);
     if (first === "report") return await report(rest);
@@ -186,9 +211,32 @@ export async function main(argv: readonly string[]): Promise<number> {
       const configPath = configPathOf(args);
       return await policyCommand(args, () => loadConfig({ path: configPath }));
     }
+    if (first === "operator") return await operatorCommand(rest);
+    if (first === "rules") {
+      const args = [...rest];
+      const configPath = configPathOf(args);
+      return await rulesCommand(args, () => loadConfig({ path: configPath }));
+    }
     if (first === "tokens") {
       const args = [...rest];
-      return await tokensCommand(loadConfig({ path: configPathOf(args) }), args);
+      const path = configPathOf(args);
+      // A key service's data key (the registry file is sealed with it) needs the resolved config.
+      const written = loadConfig({ path });
+      return await tokensCommand(written.store.file.kms !== "" ? await loadForUse(path) : written, args);
+    }
+    if (first === "backup") {
+      const args = [...rest];
+      const config = await loadForUse(configPathOf(args));
+      applySecurityConfig(config);
+      return await backupCommand(config, args);
+    }
+    if (first === "residency") {
+      const args = [...rest];
+      return residencyCommand(loadConfig({ path: configPathOf(args), enforceResidency: false }), args);
+    }
+    if (first === "cases") {
+      const args = [...rest];
+      return await casesCommand(await loadForUse(configPathOf(args)), args);
     }
     if (first === "privacy" || first === "store") {
       const args = [...rest];
@@ -272,11 +320,22 @@ async function dashboard(argv: string[]): Promise<number> {
     await triage.service.start();
     if (config.triage.store === "memory") log({ kind: "warning", what: "triage", detail: '[triage] store = "memory" in a separate dashboard: triage made here is not seen by any sensor, and suppressions made here never apply; use "redis"' });
   }
+  // Cases over the same store. The sensor process checks response-time targets and escalates;
+  // a separate dashboard never does (isLeader false), so a breach is not escalated twice.
+  const cases = createCaseService(config, triage?.service, {
+    operatorLog: { record: (action) => log({ kind: "operator", actor: action.actor, action: action.action, target: action.target, ...(action.detail ? { detail: action.detail } : {}) }) },
+    onError: (error) => log({ kind: "cases-error", error: error.message }),
+    isLeader: () => false,
+  });
+  if (cases) await cases.start();
   let server: Awaited<ReturnType<typeof startDashboard>>;
   try {
     server = await startDashboard(source, {
       ...options,
       ...(triage ? { triage: triage.service } : {}),
+      ...(cases ? { cases } : {}),
+      // SCIM changes made here are this process's to record, one log line each, as for triage.
+      ...(options.scim ? { operatorLog: { record: (action) => log({ kind: "operator", actor: action.actor, action: action.action, target: action.target, ...(action.detail ? { detail: action.detail } : {}) }) } } : {}),
       onError: (error) => log({ kind: "dashboard-error", error: error instanceof Error ? error.message : String(error) }),
       onAccess: (event) => log(dashboardAccessLine(event)),
     });
@@ -291,6 +350,7 @@ async function dashboard(argv: string[]): Promise<number> {
     log({ kind: "shutdown", signal });
     server
       .close()
+      .then(() => cases?.close())
       .then(() => triage?.close())
       .then(
       () => process.exit(0),
@@ -333,33 +393,104 @@ async function robots(argv: string[]): Promise<number> {
   return 0;
 }
 
-/** `hackerpot oplog verify`: whether the chain is intact, and where it broke if not. */
-function oplog(argv: string[]): number {
+/** `hackerpot oplog verify | anchor`. */
+async function oplog(argv: string[]): Promise<number> {
   const args = [...argv];
   const configPath = configPathOf(args);
   const json = args.includes("--json");
+  const anchorsFlag = takeFlag(args, "anchors");
+  const caFlag = takeFlag(args, "tsa-ca");
   const rest = args.filter((arg) => arg !== "--json");
   const [verb, ...files] = rest;
-  if (verb !== "verify") throw new ConfigError(`oplog: expected "verify", got ${verb === undefined ? "nothing" : `"${verb}"`}`);
+  if (verb === "anchor") return oplogAnchor(configPath, files, json);
+  if (verb !== "verify") throw new ConfigError(`oplog: expected "verify" or "anchor", got ${verb === undefined ? "nothing" : `"${verb}"`}`);
   const unknown = files.find((file) => file.startsWith("-"));
   if (unknown !== undefined) throw new ConfigError(`oplog verify: unknown option "${unknown}"`);
   let targets = files;
+  let caFile = caFlag;
   if (targets.length === 0) {
     const config = loadConfig({ path: configPath });
     if (config.oplog.path === "") throw new ConfigError("oplog verify: name a file, or set [oplog] path in the config");
     targets = [...rotatedOperatorLogs(config.oplog.path), config.oplog.path];
+    if (caFile === undefined && config.oplog.anchor.caFile !== "") caFile = config.oplog.anchor.caFile;
   }
-  const result = verifyOperatorLog(targets);
+  const hashes = new Map<number, string>();
+  let lastSeq: number | undefined;
+  const result = verifyOperatorLog(targets, {
+    onEntry: (entry) => {
+      hashes.set(entry.seq, entry.hash);
+      lastSeq = entry.seq;
+    },
+  });
+  // Anchors are checked against an intact chain only: positions in a broken one mean nothing.
+  const anchorsPath = anchorsFlag ?? anchorsPathFor(targets[targets.length - 1]!);
+  let anchors: AnchorVerification | undefined;
+  let anchorsNote: string | undefined;
+  if (result.ok && existsSync(anchorsPath)) {
+    if (caFile === undefined) anchorsNote = `anchors in ${anchorsPath} were not checked: give --tsa-ca, or set [oplog.anchor] ca_file`;
+    else anchors = verifyAnchors(anchorsPath, { hashes, lastSeq }, readFileSync(caFile));
+  } else if (anchorsFlag !== undefined && !existsSync(anchorsFlag)) {
+    throw new ConfigError(`oplog verify: --anchors ${anchorsFlag} does not exist`);
+  }
+  const ok = result.ok && (anchors === undefined || anchors.ok);
   if (json) {
-    process.stdout.write(`${JSON.stringify({ files: targets, ...result }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ files: targets, ...result, ok, ...(anchors !== undefined ? { anchors: { file: anchorsPath, ...anchors } } : {}), ...(anchorsNote !== undefined ? { note: anchorsNote } : {}) }, null, 2)}\n`);
   } else if (result.ok) {
     const anchored = result.anchor === undefined || result.anchor === GENESIS_HASH ? "from the first entry ever written" : `from an entry whose predecessor (${result.anchor.slice(0, 16)}…) is in a file not given`;
     process.stdout.write(`intact: ${result.entries} entr${result.entries === 1 ? "y" : "ies"} in ${targets.length} file(s), ${anchored}\nhead ${result.head ?? "(empty)"}\n`);
+    if (anchors !== undefined) {
+      const latest = anchors.latest !== undefined ? `, latest at seq ${anchors.latest.seq} (${anchors.latest.genTime})` : "";
+      const outside = anchors.outside > 0 ? `, ${anchors.outside} for rotated-away entries (token checked only)` : "";
+      process.stdout.write(`anchors: ${anchors.verified} verified${outside}${latest}\n`);
+      for (const problem of anchors.problems) process.stdout.write(`BROKEN anchor: ${anchorsPath} line ${problem.line}${problem.seq !== undefined ? ` (seq ${problem.seq})` : ""}: ${problem.reason}\n`);
+    }
+    if (anchorsNote !== undefined) process.stdout.write(`note: ${anchorsNote}\n`);
   } else {
     const p = result.problem!;
     process.stdout.write(`BROKEN: ${p.file} line ${p.line}: ${p.reason}\n${result.entries} entr${result.entries === 1 ? "y" : "ies"} verified before it\n`);
   }
-  return result.ok ? 0 : 1;
+  return ok ? 0 : 1;
+}
+
+/**
+ * `hackerpot oplog anchor`: time-stamps the chain head now. The chain is verified first, and a
+ * broken one is refused: anchoring it would have an outside authority vouch for an edited log.
+ * Safe beside a running service: both only append whole lines to the anchors file.
+ */
+async function oplogAnchor(configPath: string | undefined, extra: string[], json: boolean): Promise<number> {
+  if (extra.length > 0) throw new ConfigError(`oplog anchor: unexpected argument "${extra[0]}"`);
+  const config = loadConfig({ path: configPath });
+  if (config.oplog.path === "") throw new ConfigError("oplog anchor: set [oplog] path in the config");
+  const settings = config.oplog.anchor;
+  if (!settings.enabled) throw new ConfigError("oplog anchor: set [oplog.anchor] tsa_url and ca_file in the config");
+  const targets = [...rotatedOperatorLogs(config.oplog.path), config.oplog.path];
+  let seq = 0;
+  const result = verifyOperatorLog(targets, {
+    onEntry: (entry) => {
+      seq = entry.seq;
+    },
+  });
+  if (!result.ok) {
+    const p = result.problem!;
+    process.stdout.write(`BROKEN: ${p.file} line ${p.line}: ${p.reason}\nnot anchored: an anchor would vouch for a broken chain\n`);
+    return 1;
+  }
+  if (result.head === undefined) {
+    process.stdout.write("the operator log is empty; nothing to anchor\n");
+    return 0;
+  }
+  const { token, verified } = await requestTimestamp(Buffer.from(result.head, "hex"), {
+    url: settings.tsaUrl,
+    trusted: readFileSync(settings.caFile),
+    policy: settings.policy === "" ? undefined : settings.policy,
+    timeoutMs: settings.timeoutMs,
+  });
+  const record = { seq, head: result.head, genTime: verified.genTime, tsa: settings.tsaUrl, token: token.toString("base64") };
+  const anchorsPath = anchorsPathFor(config.oplog.path);
+  appendAnchor(anchorsPath, record);
+  if (json) process.stdout.write(`${JSON.stringify({ file: anchorsPath, ...record, signer: verified.signer, serial: verified.serial }, null, 2)}\n`);
+  else process.stdout.write(`anchored seq ${seq} (${result.head.slice(0, 16)}…) at ${verified.genTime}, signed by ${verified.signer}\nwritten to ${anchorsPath}\n`);
+  return 0;
 }
 
 /**

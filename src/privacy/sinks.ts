@@ -6,6 +6,7 @@
  * clear and can still correlate one source across alerts and across the stored records.
  */
 import type { NotifySink } from "../notify/types.js";
+import type { FinishedSpan } from "../notify/trace.js";
 import type { Pseudonymizer } from "./pseudonym.js";
 
 /** Wraps a sink so every incident it is told about carries tokens instead of addresses. */
@@ -16,6 +17,19 @@ export function pseudonymizingSink(sink: NotifySink, pseudonymizer: Pseudonymize
   };
   if (sink.close) wrapped.close = () => sink.close?.();
   return wrapped;
+}
+
+/**
+ * Spans with every `client.address` attribute replaced by its token, for `[privacy] scope`
+ * with `"sinks"`: a trace collector is a sink like any other. Spans without one are passed
+ * through as they are.
+ */
+export function pseudonymizeSpans(spans: FinishedSpan[], pseudonymizer: Pseudonymizer): FinishedSpan[] {
+  return spans.map((span) => {
+    const address = span.attributes["client.address"];
+    if (typeof address !== "string" || address === "") return span;
+    return { ...span, attributes: { ...span.attributes, "client.address": pseudonymizer.pseudonym(address) } };
+  });
 }
 
 /** The structural slice of an ioredis client the key check needs. */

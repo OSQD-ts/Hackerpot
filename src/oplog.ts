@@ -158,8 +158,10 @@ export interface OperatorLogVerification {
  * Checks one chain, given as files oldest first (a rotated file before the live one).
  * Each entry must parse, hash to what it claims, link to the entry before it, and continue
  * its sequence number. The first entry of the first file is taken as the anchor.
+ * `onEntry` is handed each entry once it has verified, for a caller that also needs the
+ * hashes by position (checking time-stamp anchors, `src/oplog-anchor.ts`).
  */
-export function verifyOperatorLog(files: readonly string[]): OperatorLogVerification {
+export function verifyOperatorLog(files: readonly string[], options: { onEntry?: (entry: OperatorLogEntry) => void } = {}): OperatorLogVerification {
   let prev: string | undefined;
   let seq: number | undefined;
   let anchor: string | undefined;
@@ -190,6 +192,7 @@ export function verifyOperatorLog(files: readonly string[]): OperatorLogVerifica
       prev = entry.hash;
       seq = entry.seq;
       entries += 1;
+      options.onEntry?.(entry);
     }
   }
   return { ok: true, entries, head: prev, anchor };
@@ -268,6 +271,11 @@ export class FileOperatorLog implements OperatorLog {
   /** Hash of the newest entry: the value worth keeping a copy of somewhere else. */
   get chainHead(): string {
     return this.head;
+  }
+
+  /** `seq` of the newest entry; 0 before the first. With `chainHead`, what an anchor records. */
+  get chainSeq(): number {
+    return this.seq;
   }
 
   /**
@@ -462,6 +470,8 @@ export function formatOperatorEntry(entry: OperatorLogEntry, format: string, ver
     if (entry.target !== undefined) fields["target"] = entry.target;
     if (entry.detail !== undefined) fields["detail"] = JSON.stringify(entry.detail);
     fields["hash"] = entry.hash;
+    // The link as well as the hash, so a collector can check continuity without the file.
+    fields["prev"] = entry.prev;
     return Object.entries(fields)
       .map(([k, v]) => `${k}=${/[\s"=]/.test(v) ? JSON.stringify(control(v)) : control(v)}`)
       .join(" ");
@@ -469,7 +479,7 @@ export function formatOperatorEntry(entry: OperatorLogEntry, format: string, ver
   const header = (value: string): string => control(value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|"));
   const ext = (value: string): string => control(value.replace(/\\/g, "\\\\").replace(/=/g, "\\="));
   const severity = entry.outcome === "ok" ? 3 : 5;
-  const fields: Record<string, string> = { rt: String(Date.parse(entry.ts)), suser: entry.actor, act: entry.action, outcome: entry.outcome, cn1Label: "seq", cn1: String(entry.seq), cs1Label: "hash", cs1: entry.hash };
+  const fields: Record<string, string> = { rt: String(Date.parse(entry.ts)), suser: entry.actor, act: entry.action, outcome: entry.outcome, cn1Label: "seq", cn1: String(entry.seq), cs1Label: "hash", cs1: entry.hash, cs3Label: "prev", cs3: entry.prev };
   if (entry.target !== undefined) fields["cs2Label"] = "target";
   if (entry.target !== undefined) fields["cs2"] = entry.target;
   if (entry.detail !== undefined) fields["msg"] = JSON.stringify(entry.detail);

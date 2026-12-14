@@ -277,6 +277,13 @@ function dashboardAuthentication(config: HackerpotConfig): { authentication: str
       mfa: "delegated to the identity provider",
     };
   }
+  if (kind === "saml") {
+    return {
+      authentication: `SAML 2.0 (${dashboard.saml.idpMetadataUrl !== "" ? origin(dashboard.saml.idpMetadataUrl) : dashboard.saml.idpEntityId || "metadata file"})${dashboard.scim.enabled ? ", SCIM-provisioned" : ""}`,
+      roles: `from the ${dashboard.saml.groupsAttribute} attribute; default ${dashboard.saml.defaultRole}`,
+      mfa: "delegated to the identity provider",
+    };
+  }
   if (kind === "forward_auth") {
     return { authentication: `forward auth (${dashboard.forwardAuth.trustedProxies.length} trusted prox${dashboard.forwardAuth.trustedProxies.length === 1 ? "y" : "ies"})`, roles: "from the groups header", mfa: "delegated to the authenticating proxy" };
   }
@@ -310,6 +317,7 @@ function inTransit(config: HackerpotConfig): ChannelEvidence[] {
   hooks.forEach((hook, index) => url(`webhook ${index + 1}`, true, hook.url));
   config.intel.feeds.forEach((feed, index) => url(`intel feed ${index + 1}`, config.intel.enabled, feed));
   if (config.dashboard.auth.kind === "oidc") url("identity provider", true, config.dashboard.oidc.issuer);
+  if (config.dashboard.auth.kind === "saml" && config.dashboard.saml.idpMetadataUrl !== "") url("identity provider metadata", true, config.dashboard.saml.idpMetadataUrl);
   if (config.dashboard.managementUrl !== "") url("dashboard to management API", true, config.dashboard.managementUrl);
   return channels;
 }
@@ -323,7 +331,7 @@ function atRest(config: HackerpotConfig): AtRestEvidence[] {
     try {
       const options = fileEncryption(config);
       const key = options?.key === undefined ? undefined : typeof options.key === "string" ? parseFileKey(options.key) : options.key;
-      fileDetail = `AES-256-GCM per line${key !== undefined ? `, key id ${fileKeyId(key)}` : ""}${file.oldKeys.length > 0 ? `, ${file.oldKeys.length} retired key(s) kept for reading` : ""}`;
+      fileDetail = `AES-256-GCM per line${key !== undefined ? `, key id ${fileKeyId(key)}` : ""}${file.oldKeys.length > 0 ? `, ${file.oldKeys.length} retired key(s) kept for reading` : ""}${file.kms !== "" ? `, data key wrapped by a key service (${file.kms.slice(0, file.kms.indexOf(":"))})` : ""}`;
     } catch (err) {
       fileDetail = `AES-256-GCM per line; the key could not be read here: ${(err as Error).message}`;
     }

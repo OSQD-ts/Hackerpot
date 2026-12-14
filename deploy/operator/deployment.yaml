@@ -1,0 +1,53 @@
+# The operator itself: one replica, Recreate. There is no leader election, and two operators
+# would each plant a token for the same Honeytoken resource, so two must never run at once.
+#
+#   kubectl apply -f deploy/operator/crds/ -f deploy/operator/rbac.yaml -f deploy/operator/deployment.yaml
+#
+# It talks to the Kubernetes API with its service account and to each sensor's management API
+# over the cluster network: a NetworkPolicy on the sensors' namespace must admit it to the
+# management port.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hackerpot-operator
+  namespace: hackerpot-system
+  labels:
+    app.kubernetes.io/name: hackerpot-operator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hackerpot-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hackerpot-operator
+    spec:
+      serviceAccountName: hackerpot-operator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: ghcr.io/osqd-ts/hackerpot:0.4.1
+          command: ["node", "dist/standalone.js", "operator"]
+          env:
+            # Empty: every namespace. Set one to confine the operator (and use a Role there).
+            - name: WATCH_NAMESPACE
+              value: ""
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

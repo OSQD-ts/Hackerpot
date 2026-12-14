@@ -12,6 +12,7 @@
 import { honeytokenHitInfo } from "../detectors/honeytoken.js";
 import type { Detection } from "../detectors/types.js";
 import type { HitStore, HoneypotHit } from "../types.js";
+import { scrubDeep } from "./matcher.js";
 import type { HoneytokenRegistry } from "./registry.js";
 
 /**
@@ -41,14 +42,14 @@ export function applyRegisteredToken(hit: HoneypotHit, registry: HoneytokenRegis
     };
     registry.recordUse(info.id, new Date(Date.parse(hit.timestamp) || Date.now()));
     hit.honeytoken = info;
-    hit.detections = [detection, ...hit.detections.map((d) => ({ ...d, summary: matcher.scrub(d.summary) }))];
+    hit.detections = [detection, ...hit.detections.map((d) => ({ ...d, summary: matcher.scrub(d.summary), ...(d.metadata !== undefined ? { metadata: scrubDeep(matcher, d.metadata) as Record<string, unknown> } : {}) }))];
     hit.score += score;
     hit.totalScore += score;
     hit.confidence = 1;
     if (hit.body !== undefined) hit.body = matcher.scrub(hit.body);
     hit.path = matcher.scrub(hit.path);
     const headers: HoneypotHit["headers"] = {};
-    for (const [name, value] of Object.entries(hit.headers)) headers[name] = typeof value === "string" ? matcher.scrub(value) : Array.isArray(value) ? value.map((one) => matcher.scrub(one)) : value;
+    for (const [name, value] of Object.entries(hit.headers)) headers[matcher.scrub(name)] = typeof value === "string" ? matcher.scrub(value) : Array.isArray(value) ? value.map((one) => matcher.scrub(one)) : value;
     hit.headers = headers;
     return true;
   }

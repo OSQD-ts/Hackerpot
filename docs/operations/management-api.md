@@ -29,7 +29,9 @@ able to read it.
 
 ## Authentication
 
-Send a key as `Authorization: Bearer <key>` or `X-API-Key: <key>`. Every key is held as a
+Send a key as `Authorization: Bearer <key>` or `X-API-Key: <key>`, or as the password of
+`Authorization: Basic` (any username) for a client that only speaks Basic auth, such as a firewall
+polling the [block push feed](../responses/block-push.md#edl-feed). Every key is held as a
 SHA-256 digest and the presented key is compared against all of them, in constant time, so
 neither a key's content, its length, nor which entry matched shows in how long a refusal takes.
 Repeated failed authentications from one peer are refused with `429` for a while, on both HTTP
@@ -39,7 +41,8 @@ and the WebSocket upgrade.
 | --- | --- |
 | `401` | no key, a wrong key, or a key past its `expires` (`{"error":"this key has expired"}`). Counts toward the `429` backoff |
 | `403` | the key is valid but lacks the route's scope (`{"error":"this key does not have the stats:read scope"}`). Does not count toward the backoff |
-| `429` | too many failed authentications from this peer; `Retry-After: 60` |
+| `429` | too many failed authentications from this peer (`Retry-After: 60`), or a spent [request budget](#request-budgets) (`Retry-After` says when the next request fits) |
+| `503` | a [bearer token](#bearer-tokens-from-your-identity-provider) could not be checked because the identity provider's keys could not be fetched; `Retry-After: 10`. Does not count toward the backoff |
 
 A client told `403` knows its key works and needs another scope, rather than rotating a
 credential that was never the problem.
@@ -68,10 +71,13 @@ expires = "2027-06-30"
 | `stats:read` | `/stats` |
 | `ioc:read` | `/ioc`, `/ioc.txt` |
 | `metrics:read` | `/metrics` |
-| `triage:write` | changing [triage](triage.md): `PATCH /incidents/:id/triage`, `PATCH /cases/:case/triage`, `POST …/comments`, `POST /triage/bulk`. Reading triage needs `incidents:read` |
+| `triage:write` | changing [triage](triage.md): `PATCH /incidents/:id/triage`, `PATCH /cases/:case/triage`, `POST …/comments`, `POST /triage/bulk`; and changing [cases](cases.md): `POST /cases`, `PATCH /cases/:id`, `POST /cases/:id/merge`, `…/split`, `…/links`, `POST /cases/bulk`. Reading either needs `incidents:read` |
 | `policy:read` | `GET /policy/versions`, `/policy/versions/:id`, `/policy/diff`, `/policy/proposals`, `/policy/proposals/:id` |
 | `policy:write` | `POST /policy/proposals`, `/policy/proposals/:id/approve`, `/policy/proposals/:id/reject`, `/policy/rollback/:id` |
 | `honeytokens:read` | `GET /honeytokens`, `GET /honeytokens/:id` |
+| `blocks:read` | `GET /blockpush`, `/blockpush/entries`, `/blockpush/pending` |
+| `blocks:write` | `POST /blockpush/pending`, `/blockpush/pending/:id/approve`, `/blockpush/pending/:id/reject`, `DELETE /blockpush/entries/:address` |
+| `edl:read` | `GET /blockpush/edl.txt` and nothing else: the key a firewall holds |
 | `admin` | everything above, `/oplog`, creating and removing suppressions, planting and retiring honeytokens, and any route not mapped to a scope |
 | (none) | `/health` |
 
@@ -105,6 +111,113 @@ Refusals are counted on `/metrics` as `hackerpot_management_refused_total{reason
 `reason` one of `unauthenticated`, `expired`, `forbidden`, `throttled`; every reason is present
 from the first scrape. With the [operator log](operator-log.md) on, refusals are recorded there
 too, the first ten a minute in full and the rest as one summary entry.
+
+## Bearer tokens from your identity provider
+
+Experimental. A key is a long-lived shared secret: rotated by hand, and a leaked copy works until
+somebody notices. With `[management.jwt]` the API also accepts JWT access tokens from your
+identity provider (authentik, Keycloak, Entra ID, Okta, Auth0, anything that publishes a JWKS):
+short-lived, issued to a named person or workload, and gone the moment that identity is disabled.
+Keys keep working beside them.
+
+```toml
+[management.jwt]
+issuer = "https://auth.example.com/application/o/hackerpot/"
+audience = "hackerpot-management"
+jwks_url = "https://auth.example.com/application/o/hackerpot/jwks/"
+scope_claims = ["scope", "groups"]     # where claim values are read from
+tenant_claims = ["groups"]             # optional
+
+[management.jwt.scopes]                # claim value = what it grants
+"hackerpot:read" = ["incidents:read", "stats:read"]
+"hackerpot-admins" = ["admin"]
+
+[management.jwt.tenants]               # claim value = the tenants it binds to
+"acme-soc" = ["acme"]
+"provider-soc" = ["*"]                 # every tenant
+```
+
+```bash
+TOKEN=$(get-a-token-from-your-idp)     # e.g. the client-credentials grant for a workload
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9500/incidents
+```
+
+A credential shaped like a JWS (three base64url parts whose header names an `alg`) is checked as a
+token; anything else as a key. The WebSocket upgrade accepts a token the same way, as
+`Authorization: Bearer` or `?api_key=`.
+
+What is checked, and why:
+
+- **The algorithm.** Only asymmetric ones (`RS*`, `PS*`, `ES*`, `EdDSA`), and only those in
+  `algorithms` (default `RS256`, `ES256`, `EdDSA`). `alg: none` is an unsigned token and `HS*`
+  against a provider's public key makes that key the shared secret, so neither is ever accepted.
+  The key's type must fit (an RSA key never checks an EC signature). In [FIPS mode](fips.md)
+  `EdDSA` is refused.
+- **The key comes from `jwks_url`, never from the token**: `jku`, `x5u`, `jwk` and `x5c` headers
+  are ignored and `crit` is refused. The key set is fetched with a deadline and a size cap, kept
+  for `jwks_refresh_seconds`, and fetched again early when a token names a `kid` it does not
+  hold (a rotation), at most once a minute. A refresh that fails keeps the keys already held.
+- **`iss` equals `issuer` exactly, `aud` names one of `audience`, `exp` is required**, `nbf` and
+  `iat` are honoured, each within `clock_skew_seconds`. A token living longer than
+  `max_lifetime_seconds` (default a day) is refused, so a provider misconfigured to issue
+  week-long tokens does not quietly make them as durable as keys.
+- **What a token may read comes from mapped claim values only.** Each value of the
+  `scope_claims` (a space-separated `scope` string or an array such as `scp`, `groups`, `roles`;
+  dotted paths reach nested claims like `realm_access.roles`) is looked up in
+  `[management.jwt.scopes]`; values not in the table grant nothing, so a scope the provider adds
+  later never widens access here. A token granted nothing is `403`.
+- **Tenants.** With `tenant_claims` set, each value is looked up in `[management.jwt.tenants]`,
+  and a token must map to at least one tenant (`"*"` meaning every tenant) or it is `403`: a
+  person missing from every tenant group is refused rather than reading all of them. A bound
+  token then behaves exactly like a [tenant-bound key](#tenants).
+
+The subject (`subject_claim`, default `sub`) is the identity everywhere a key's name would be: the
+[operator log](operator-log.md) records it as `jwt:<subject>`, policy [four-eyes
+approval](../responses/policy-changes.md) compares it, and its [request budget](#request-budgets)
+is its own. The prefix keeps a subject from ever being mistaken for a key of the same name.
+
+| Answer | Means |
+| --- | --- |
+| `401` | the token does not verify, or has expired (`{"error":"this token has expired"}`); counts toward the failure backoff |
+| `403` | the token verifies but maps to no scope or no tenant, or lacks the route's scope |
+| `503` | the key set has never been fetched and the provider does not answer; refused without waiting again for 10 seconds |
+
+Refused tokens are recorded in the operator log as `auth.refused` with `reason` `jwt`,
+`jwt-expired` or `jwt-unavailable`, and why.
+
+## Request budgets
+
+Experimental. The failure backoff stops somebody guessing keys; a budget stops somebody holding one
+from using it without limit: a reporting job in a loop, a dashboard open on forty screens, a
+leaked key being drained.
+
+```toml
+[management]
+rate_limit = 600            # requests per minute per identity; 0 (default) is unlimited
+tenant_rate_limit = 1200    # per tenant, across every key and token bound to it
+
+[[management.keys]]
+name = "nightly-export"
+scopes = ["incidents:read"]
+rate_limit = 6000           # its own limit; 0 is unlimited for this key
+
+[management.jwt]
+rate_limit = 120            # per token subject
+```
+
+Each admitted identity (a key's name, a token's `jwt:<subject>`, the client certificate) has a
+token bucket holding one minute's allowance that refills evenly, so a burst up to the limit
+passes at once and then requests are spaced. A tenant's bucket is shared by every key and token
+bound to it, so one customer's staff cannot between them take the API away from the others;
+`?tenant=` narrows what is read, not whose budget pays. Only requests that would otherwise be
+answered spend a budget. Past it the answer is `429` with `Retry-After` in seconds and
+`{"error":"this identity's request budget is spent"}` (or `this tenant's`), counted as
+`hackerpot_management_refused_total{reason="throttled"}` (the same reason as the failure
+backoff) and recorded in the operator log as `auth.throttled`, bounded like every refusal.
+
+At most 10,000 buckets are held, least recently used first; a bucket dropped and recreated starts
+full. A key's own `rate_limit` reloads on `SIGHUP` with the keys and takes effect at once; the
+rest needs a restart.
 
 ## TLS and client certificates
 
@@ -161,13 +274,57 @@ curl --cacert ca.pem --cert client.pem --key client.key \
      -H "Authorization: Bearer $KEY" https://10.0.0.5:9500/stats
 ```
 
+## Versions: `/v1`
+
+Every route below answers under `/v1` as well: `GET /v1/incidents` is `GET /incidents`, with the
+same handler, the same scope and the same tenant filtering. The prefix comes off in one place
+(`unversionedPath`, before the route table is consulted), on the HTTP and the WebSocket path alike,
+so a `/v1` path cannot be scoped or filtered differently from its alias. New integrations should
+use `/v1`; the [typed client](../integration/client.md) and the [OpenAPI document](#the-openapi-document)
+do. The unprefixed paths are the unversioned alias and keep working; whether and when they are
+deprecated is a later decision, which would go through the
+[deprecation process](../start/stability.md#deprecation) with a release of notice.
+
+Only the first `/v1` comes off: `/v1/v1/incidents` matches no route, so it needs `admin` like any
+unmapped path and then answers `404`. The route table (`DEFAULT_ROUTE_SCOPES`, and anything an
+application registers in `server.routes`) lists unversioned paths.
+
+## The OpenAPI document
+
+`GET /v1/openapi.json` (and `/openapi.json`) answers an [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0)
+document describing every route: parameters, request bodies, the schema of each answer, and, in
+`x-hackerpot-scope` and `x-hackerpot-tenancy`, the scope it needs and whether a tenant-bound key is
+filtered or refused. It needs no key: it describes routes and never data, and it is the same bytes
+for every installation of a release (no version string, no host name, nothing from the config), so
+it tells an unauthenticated caller nothing the published package does not. Scope and tenancy are
+not written into it by hand; they are looked up in the route table, so the document cannot
+disagree with what the server enforces. It describes the built-in routes; a route an application
+registers on its own server (`server.routes.register(...)`) is not in it.
+
+The same document is checked in at
+[`openapi/hackerpot.openapi.json`](../../openapi/hackerpot.openapi.json) and shipped in the package.
+`npm run openapi` rewrites it from `src/management/openapi.ts`, and the test suite fails when the
+checked-in copy is stale, and when any answer of a real server holding fixture data does not match
+its schema. The schemas name the fields a client may rely on and leave objects open, so a minor
+release may add a field without breaking a generated client.
+
+```bash
+curl -s http://127.0.0.1:9500/v1/openapi.json | jq '.paths | keys'
+npx @openapitools/openapi-generator-cli generate -i openapi/hackerpot.openapi.json -g python -o client-py
+```
+
+`servers` is `/v1`, relative, so a generator or a gateway resolves it against wherever it fetched
+the document. A TypeScript program does not need a generated client: use
+[`@osqd/hackerpot/client`](../integration/client.md).
+
 ## REST
 
 | Method and path | Returns |
 | --- | --- |
 | `GET /health` | `{ "status": "ok" }`; unauthenticated liveness probe |
+| `GET /openapi.json` | the [OpenAPI 3.1 document](#the-openapi-document); unauthenticated |
 | `GET /ready` | `{ status: "ready" \| "unready", checks: [{ name, ok }] }`, `200` or `503`; unauthenticated readiness probe. See [Readiness](#readiness) |
-| `GET /incidents` | `{ incidents: [...] }`, most recent first. Filters: `?ip=`, `?detector=`, `?sensor=`, `?site=`, `?since=<ISO 8601>`, `?limit=` (default 100, max 1000) |
+| `GET /incidents` | `{ incidents: [...] }`, most recent first. Filters: `?ip=`, `?detector=`, `?sensor=`, `?site=`, `?since=<ISO 8601>`, `?until=<ISO 8601>` (inclusive: the cursor for the next, older page), `?limit=` (default 100, max 1000) |
 | `GET /incidents/:id` | `{ incident }`, or `404` |
 | `GET /stats` | totals, unique IPs, counts by detector and by response, top offenders by score, first and last seen |
 | `GET /sensor` | `{ sensor }`: this sensor's id, site and tags, package and Node versions, start time and uptime, [config hash](fleet.md#the-config-hash), listeners and protocols, store kinds, hit, drop and downgrade counters, and the last reload. Nothing captured from attackers. Scope `stats:read` |
@@ -185,6 +342,7 @@ curl --cacert ca.pem --cert client.pem --key client.key \
 | `DELETE /privacy/subjects/:ip` | erases one address from every store and from memory; `200` with a report, `207` when part of it failed. `?by=` names who asked. Admin |
 | `GET /triage`, `GET`/`PATCH /incidents/:id/triage`, `/cases/:case/triage`, `POST …/comments`, `POST /triage/bulk` | [incident triage](triage.md#management-api): status, owner and comments. `404` when `[triage]` is off |
 | `GET /suppressions`, `POST /suppressions`, `DELETE /suppressions/:id` | [suppressions](triage.md#suppressions); writes are admin |
+| `GET`/`POST /cases`, `GET /cases/breaches`, `GET`/`PATCH /cases/:id`, `POST /cases/:id/comments`, `…/merge`, `…/split`, `…/links`, `POST /cases/bulk` | [case management](cases.md#management-api): explicit cases (`:id` is `c_…`). `404` when `[cases]` is off; refused to tenant-bound keys |
 | `GET /policy/versions` | `{ versions, live, backend }`: the [policy's versions](#policy-changes), newest first, without their rules. `?limit=` (default 100, max 500). `policy:read` |
 | `GET /policy/versions/:id` | `{ version }` with its rules (`spec`), or `404`. `policy:read` |
 | `GET /policy/diff?from=&to=` | `{ diff }`: rule-level, `to` defaulting to the live version. `policy:read` |
@@ -216,6 +374,10 @@ into a bounded window instead of parsing the whole log. On a 72 MB hit log a sin
 `/incidents?ip=…&limit=100` went from 96 MB retained to 25 MB. The aggregate endpoints
 (`/stats`, `/ioc`, `/sessions`, `/actors`) read the store's retained window by design: they
 summarise it, so there is nothing to push down. See [stores](stores.md#reading-a-store).
+
+`?until=` is the exception on purpose: no store's native query knows an upper bound, so a request
+for an older page reads the filtered set without its limit and applies the bound and the limit
+itself. The first page, which is what dashboards and most scripts ask for, never pays that.
 
 ### The IOC feed publishes first-hand observations only
 
@@ -282,8 +444,12 @@ tenants = ["acme"]
   must name only the key's own tenants, or the request is refused with `403`. A malformed list is
   a `400`.
 - **The route table decides.** Each entry in `DEFAULT_ROUTE_SCOPES` says `tenants: "filtered"` when
-  its handler reads through the tenant filter. Every other route, including `/oplog` and any route
-  registered without it, refuses a bound key with `403`, and answers `?tenant=` with `400`. The
+  its handler reads through the tenant filter. Every other route, including `/oplog`, `/policy/…`
+  and any route registered without it, refuses a bound key with `403`, and answers `?tenant=` with
+  `400`.
+- **Triage, suppressions and honeytokens** are served to a bound key for its own tenants only,
+  writes included: see [triage](triage.md#tenants) and
+  [the honeytoken registry](../detection/honeytoken-registry.md#tokens-per-tenant). The
   check runs in the same place as the scope check, for REST and the WebSocket upgrade alike.
 - **`/metrics`** gives a bound key only its tenants' incident counters (with a `tenant` label when
   there are several), none of the process-wide series. **`/sensor`** answers `404` unless the
@@ -318,6 +484,14 @@ curl -s -H "Authorization: Bearer $READ_KEY" "http://127.0.0.1:9500/policy/diff?
 
 A posted rule uses the dashboard editor's keys (`respondWith`, `match.path` or `match.pathPrefix`,
 `match.pathPattern`, `minScore`…); an unknown key is refused by name rather than dropped.
+
+### Block push
+
+The `/blockpush/…` routes list, approve and remove what [block push](../responses/block-push.md)
+puts on your edge's blocklists. As with policy changes, the admitted key's name is the identity
+four-eyes approval compares, so each approver needs their own key with `blocks:write`. The routes
+apply to the whole process, and a tenant-bound key is refused. With block push off they answer
+`404`.
 
 ## WebSocket: the live feed
 
@@ -407,4 +581,5 @@ without re-binding, and `secure` says whether the listener serves TLS. The serve
 - [Privacy and data governance](privacy.md) — the subject routes, and pseudonymised reads
 - [Multiple customers on one installation](multi-tenancy.md) — keys bound to tenants
 - [Incident triage](triage.md) — the triage and suppression routes, and `triage:write`
+- [Case management](cases.md) — the case routes
 - [Controlled policy changes](../responses/policy-changes.md) — the `/policy/…` routes

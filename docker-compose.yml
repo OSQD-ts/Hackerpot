@@ -70,12 +70,15 @@ services:
     # per-IP map in the engine is capped for the same reason). If something here is
     # ever wrong, this is what decides whether it stays a container problem.
     #
-    # The process binds only ports above 1024 and runs as uid 1000, so it needs no
+    # The process binds only ports above 1024 and runs as uid 65532, so it needs no
     # capabilities at all, and writes nothing outside /data — verified by running the
-    # image with exactly these settings.
+    # image with exactly these settings (scripts/image-it.sh). The seccomp profile is the
+    # runtime default narrowed to what Node uses (scripts/seccomp-profile.mjs); the path is
+    # relative to this file.
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+      - seccomp=./deploy/security/seccomp-hackerpot.json
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
@@ -121,6 +124,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+      - seccomp=./deploy/security/seccomp-hackerpot.json
     read_only: true
     mem_limit: 256m
     pids_limit: 128
@@ -145,6 +149,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+      - seccomp=./deploy/security/seccomp-hackerpot.json
     read_only: true
     mem_limit: 256m
     pids_limit: 128

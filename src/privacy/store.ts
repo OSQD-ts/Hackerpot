@@ -25,7 +25,7 @@
  * to be closed by `hackerpot privacy rekey` or by retention, and the keys then removed.
  */
 import { queryHits } from "../stores/query.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { isPseudonym, type Pseudonymizer } from "./pseudonym.js";
 
 /**
@@ -113,6 +113,15 @@ export class PseudonymizingStore implements HitStore {
       if (errors.length > 0) merged.errors = errors;
       return merged;
     });
+  }
+
+  /**
+   * Forwards a late field (a reputation verdict) to the wrapped store. The hit is named by its
+   * id, which is not personal data, and a verdict names no address, so nothing here needs a
+   * pseudonym. A wrapped store that cannot annotate is skipped, as `CompositeStore` does.
+   */
+  annotate(id: string, patch: HitAnnotation): void | Promise<void> {
+    return this.inner.annotate?.(id, patch);
   }
 
   /** Closes the wrapped store, when it has anything to close. */

@@ -82,6 +82,21 @@ describe("the reference grammar", () => {
     expect(() => parseSecretReference("vault:secret/../x")).toThrow(SecretReferenceError);
     expect(() => parseSecretReference("gcp-sm:secrets/s")).toThrow(SecretReferenceError);
   });
+
+  // Found by the fuzzer (tests/fuzz/corpus/secret-refs): the segment check quoted the segment, so
+  // a secret pasted after `vault:` reached the log in the message meant to keep it out.
+  it("never repeats the value in a refusal, whichever check refuses it", () => {
+    for (const value of ["vault:hunter2 is my password/x", "gcp-sm:projects/p/secrets/s3cr3t value!", "vault:secret/../../sys"]) {
+      let message = "";
+      try {
+        parseSecretReference(value);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message, value).not.toBe("");
+      for (const part of value.slice(value.indexOf(":") + 1).split("/")) if (part.length > 3) expect(message, value).not.toContain(part);
+    }
+  });
 });
 
 describe("finding references in a config", () => {

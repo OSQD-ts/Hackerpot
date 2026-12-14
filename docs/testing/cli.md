@@ -15,7 +15,8 @@ hackerpot replay <log> [--json]      What the configured detectors would make of
 hackerpot explain [request] [--json] Which detectors fire on one request, and why
 hackerpot detectors [options]        List the detectors the config installs
 hackerpot robots [options]           A robots.txt disallowing the decoys and trap paths
-hackerpot oplog verify [file…]       Check the operator log's hash chain (exit 1 if broken)
+hackerpot oplog verify [file…]       Check the operator log's hash chain and anchors (exit 1 if broken)
+hackerpot oplog anchor               Time-stamp the chain head with [oplog.anchor] tsa_url now
 hackerpot policy <command>           Diff two policy files; list, show or roll back policy versions
 hackerpot healthcheck [options]      Probe a running service; exits 0 when it is ready
 hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
@@ -24,6 +25,9 @@ hackerpot store <command>            Decrypt or re-key the file store
 hackerpot report compliance [options] An evidence pack for auditors (read-only)
 hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
 hackerpot tokens <command>           Plant, list, retire and report on honeytokens
+hackerpot operator [options]         The Kubernetes operator for HoneypotSensor, HoneypotPolicy, Honeytoken
+hackerpot cases list|show            Read the case queue and a case's timeline (read-only)
+hackerpot rules <command>            Export Sigma rules; test, verify and sign rule packs
 hackerpot --help | --version
 ```
 
@@ -41,7 +45,7 @@ is missing is an error.
 | Code | Means |
 | --- | --- |
 | `0` | success |
-| `1` | `check` found a failing action; `oplog verify` found a broken chain; `policy diff` found the policies differ; a `policy` call the management API refused; `healthcheck` found the service not ready or unreachable; an unknown command; a runtime failure |
+| `1` | `check` found a failing action; `oplog verify` found a broken chain or anchor; `oplog anchor` refused a broken chain; `policy diff` found the policies differ; a `policy` call the management API refused; `healthcheck` found the service not ready or unreachable; an unknown command; a runtime failure |
 | `2` | an invalid config or bad arguments, printed as `hackerpot: <path>: <message>` on stderr |
 
 A bad config is an operator mistake, not a crash, so it gets its own code.
@@ -266,11 +270,29 @@ hackerpot oplog verify oplog.jsonl.2026* oplog.jsonl --json
 
 Checks the [operator log](../operations/operator-log.md)'s hash chain across the files given,
 oldest first, and exits `0` if it is intact or `1` if not, naming the file, the line and what is
-wrong. With no file it reads the configured `[oplog] path` and its rotated files.
+wrong. With no file it reads the configured `[oplog] path` and its rotated files. When an anchors
+file sits beside the live file (`<path>.anchors`), every [time-stamp
+anchor](../operations/operator-log.md#anchoring-with-a-time-stamping-authority) in it is checked
+too: its token, and the chain against it (a rewritten chain or a cut-off tail exits `1`).
 
 | Flag | |
 | --- | --- |
-| `--json` | the result as JSON: `ok`, `entries`, `head`, `anchor`, `problem` |
+| `--json` | the result as JSON: `ok`, `entries`, `head`, `anchor`, `problem`, and `anchors` when checked |
+| `--anchors <file>` | the anchors file to check; default `<live file>.anchors` when present |
+| `--tsa-ca <file>` | the PEM bundle the anchors' authority chains to; default `[oplog.anchor] ca_file`. Without one, anchors are noted as unchecked |
+
+## `oplog anchor`
+
+Experimental.
+
+```bash
+hackerpot oplog anchor -c hackerpot.toml
+# anchored seq 412 (a07d…) at 2026-12-13T10:00:01.000Z, signed by CN=Example TSA
+```
+
+Verifies the chain, then sends its head hash to `[oplog.anchor] tsa_url`, checks the token against
+`ca_file` and appends it to `<path>.anchors`. A broken chain is refused (exit `1`): an anchor would
+have the authority vouch for it. Safe beside a running service. `--json` prints the record.
 
 ## `policy`
 
@@ -395,8 +417,48 @@ hackerpot store rekey --plain
 opening each line with `[store.file] key`, `key_file` or `old_keys` (or `HIT_LOG_KEY`,
 `HIT_LOG_OLD_KEYS`). `rekey` rewrites the live file and every archive so each line is sealed under
 the current key, or with `--plain` decrypted; run it with the service stopped. Both exit `1` when a
-line could not be opened, and say how many. See
+line could not be opened, and say how many. `rekey` also re-seals the triage file and the
+honeytoken registry file when they are configured; with `[store.file] kms` it first makes a new
+data key and, once every line is re-sealed, drops the retired one (see
+[keys in a key service](../operations/privacy.md#keys-in-a-key-service)). See
 [encryption at rest](../operations/privacy.md#encryption-at-rest).
+
+## `backup`
+
+Experimental.
+
+```bash
+hackerpot backup create --out /backups/hp-2026-12-13.jsonl.gz [--hits] [--plain]
+hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz          # verify, report, write nothing
+hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz --yes    # restore
+```
+
+`create` writes one bundle (gzip when the name ends in `.gz`, never over an existing file): the
+honeytoken registry, triage records and suppressions, the policy history, the operator log with
+its rotated files, and the Redis keys under `[store.redis] key_prefix`; `--hits` adds the file
+store's segments and the hit and score keys. It is sealed with a data key of its own whenever the
+store has a key, wrapped by the key service with `kms`; `--plain` writes it unencrypted. stdout is a
+JSON summary (parts, records, SHA-256 per part, the operator log's chain).
+
+`restore` verifies every record, hash and count against the manifest and the operator log's chain,
+and without `--yes` stops there: it prints what it would restore and which targets hold data now,
+and exits `1`. With `--yes` it writes each part, re-sealed under the key in force, and moves what
+was there aside as `<file>.pre-restore-<time>`. Run it with the service stopped. See
+[backup and restore](../operations/backup.md).
+
+## `residency check`
+
+Experimental.
+
+```bash
+hackerpot residency check
+hackerpot residency check --json
+```
+
+Every endpoint the config sends data to, the region each is in and why (declared, `allowed_hosts`,
+the host name, a private address), against `[residency] region`. Exits `1` when one is outside the
+region, which is exactly what makes `serve` refuse to start. See
+[data residency](../operations/residency.md).
 
 ## `report compliance`
 
@@ -425,6 +487,22 @@ Reads every [secret reference](../operations/secrets.md) in the config once and 
 with the reference and whether it could be read (and why not), never the value. Exits `1` when any
 fails, so it can gate a deploy; a malformed reference is a config error, exit `2`. Warnings, such as a
 secret file other users can read, go to stderr.
+
+## `rules`
+
+```bash
+hackerpot rules export --format sigma --out sigma/ [--pack <dir|tar>…] [--packs-only]
+hackerpot rules test packs/acme-web [--json] [--strict]
+hackerpot rules verify packs/acme-web-1.2.0.tgz [--signer signer.pub.pem…]
+hackerpot rules sign packs/acme-web --key signer.pem
+```
+
+Experimental. `export` writes the built-in signatures (and each `--pack`'s rules) as Sigma rules with
+two field-mapping pipelines. `test` runs a pack's tests and exits `1` when one fails or the pack has
+none. With `--strict` it also exits `1` when a rule has no `fire` test. `verify` checks the manifest
+and signature against `--signer`, or the config's `[rules] signers` and FIPS mode, and exits `1` on a
+refusal. `sign` writes `manifest.json` and `manifest.sig` into a pack directory. See
+[rules as code](../detection/rules-as-code.md).
 
 ## `tokens`
 
@@ -456,6 +534,37 @@ matching `[honeytokens]` key. `--json` prints the record, material and snippet (
 records (`list`, `report`) as JSON. Material is never printed by `list` or `report`, and nothing
 goes to stderr but notes. With `[honeytokens] enabled = false` the command still works and says
 that no service is watching yet.
+
+## `operator`
+
+```bash
+hackerpot operator                                   # in a cluster, every namespace
+hackerpot operator --namespace honeypots --api-server http://127.0.0.1:8001 --once
+```
+
+Runs the [Kubernetes operator](../integration/operator.md): watches `HoneypotSensor`,
+`HoneypotPolicy` and `Honeytoken` resources and reconciles them through each sensor's management
+API until `SIGTERM`, or once with `--once`. It reads no `hackerpot.toml`. Flags: `--namespace`,
+`--kubeconfig` (JSON), `--api-server`, `--resync <duration>`, `--sensor-url <name>=<url>`; see
+[running it](../integration/operator.md#running-it). Exit `2` for a bad flag or a kubeconfig it cannot
+use.
+## `cases`
+
+```bash
+hackerpot cases list --open --severity critical
+hackerpot cases list --owner alice --json
+hackerpot cases show c_0123456789abcdef
+```
+
+Reads [explicit cases](../operations/cases.md) from the triage store `[triage]` describes (the
+file, or Redis) directly, so no running service or management key is needed. Read-only: changes go
+through the management API or the dashboard, which attribute them to a key or a person. Needs
+`[triage]` and `[cases]` enabled, otherwise exit `2`.
+
+| Command | |
+| --- | --- |
+| `list` | the queue, open and severe first: id, severity, status, owner or group, time left to the nearer target, member count, title. `--open`, `--severity`, `--status`, `--owner`, `--group`, `--json` |
+| `show <id>` | one case: fields, members, targets and breaches, timeline and comments; `--json` for the case with its target state. Exit `1` for an unknown id |
 
 ## In code
 

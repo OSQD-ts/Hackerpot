@@ -2,10 +2,13 @@ import { ConfigError } from "./reader.js";
 import { tenantSettingsProblem, type HackerpotConfig } from "./schema.js";
 import { parseOtlpHeaders } from "../notify/otel.js";
 import { parseFileKey } from "../stores/cipher.js";
+import { parseKmsReference } from "../secrets/kms.js";
 import { MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
 import { MAX_SENSOR_ID_CHARS, sensorNameProblem, sensorTagsProblem } from "../sensor.js";
 import { tenantNameProblem } from "../tenancy.js";
 import { isIndirectSecret } from "../secrets/refs.js";
+import { replicaIdProblem } from "../cluster/coordinator.js";
+import { applyBlockPushEnv } from "./blockpush.js";
 
 /**
  * Environment-variable overrides, applied on top of a loaded config file.
@@ -129,8 +132,23 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
       throw new ConfigError(`${name}: ${(err as Error).message}`);
     }
   }
-  if (config.store.file.encrypt && config.store.file.key === "" && config.store.file.keyFile === "") {
-    throw new ConfigError("[store.file] encrypt is on but no key is set: set HIT_LOG_KEY, key or key_file");
+  // A key service in place of a static key (stores/data-keys.ts). Set from the environment, it
+  // replaces the file's key, as HIT_LOG_KEY replaces key_file.
+  const hitLogKms = read(env, "HIT_LOG_KMS");
+  if (hitLogKms !== undefined) {
+    try {
+      parseKmsReference(hitLogKms);
+    } catch (err) {
+      throw new ConfigError(`HIT_LOG_KMS: ${(err as Error).message}`);
+    }
+    if (hitLogKey !== undefined) throw new ConfigError("HIT_LOG_KMS and HIT_LOG_KEY are both set; set one of them");
+    config.store.file.kms = hitLogKms;
+    config.store.file.key = "";
+    config.store.file.keyFile = "";
+  }
+  if (config.store.file.kms !== "" && hitLogKey !== undefined) throw new ConfigError("HIT_LOG_KEY is set but [store.file] kms names a key service; set one of them");
+  if (config.store.file.encrypt && config.store.file.key === "" && config.store.file.keyFile === "" && config.store.file.kms === "") {
+    throw new ConfigError("[store.file] encrypt is on but no key is set: set HIT_LOG_KEY, key, key_file or kms");
   }
 
   const privacyKey = read(env, "PRIVACY_KEY");
@@ -215,7 +233,7 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
     }
   }
 
-  if (config.management.enabled && config.management.apiKeys.length === 0 && config.management.keys.length === 0 && !config.management.clientCertAuthOnly) {
+  if (config.management.enabled && config.management.apiKeys.length === 0 && config.management.keys.length === 0 && !config.management.clientCertAuthOnly && !config.management.jwt.enabled) {
     throw new ConfigError("MANAGEMENT_API_KEYS: is required when the management API is enabled");
   }
 
@@ -249,6 +267,16 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   if (config.dashboard.auth.kind === "oidc" && oidc.clientSecret === "" && (oidc.tokenEndpointAuth === "client_secret_basic" || oidc.tokenEndpointAuth === "client_secret_post")) {
     throw new ConfigError(`DASHBOARD_OIDC_CLIENT_SECRET: [dashboard.oidc] token_endpoint_auth is ${oidc.tokenEndpointAuth}, which needs a client secret; set it here or as client_secret`);
   }
+
+  // The SCIM bearer token, likewise; a configuration that enables SCIM must end up with one.
+  const dashboardScimToken = read(env, "DASHBOARD_SCIM_TOKEN");
+  if (dashboardScimToken !== undefined) {
+    if (!isIndirectSecret(dashboardScimToken) && dashboardScimToken.length < 32) throw new ConfigError("DASHBOARD_SCIM_TOKEN: must be at least 32 characters from a random source");
+    config.dashboard.scim.token = dashboardScimToken;
+    config.dashboard.scim.tokenSha256 = "";
+  }
+  const scim = config.dashboard.scim;
+  if (scim.enabled && scim.token === "" && scim.tokenSha256 === "") throw new ConfigError("DASHBOARD_SCIM_TOKEN: [dashboard.scim] is enabled with no token; set it here, or token or token_sha256 in the file");
 
   // Behind a reverse proxy the dashboard is reached by a public name, which must be listed
   // or the rebinding check refuses it; a container is where that name is known.
@@ -309,6 +337,13 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
     if (problem !== undefined) throw new ConfigError(`SENSOR_TENANT: ${problem}`);
     config.sensor.tenant = sensorTenant;
   }
+  // Which replica this is, for the cluster lease: a pod name from the downward API fits.
+  const replicaId = read(env, "HACKERPOT_REPLICA_ID");
+  if (replicaId !== undefined) {
+    const problem = replicaIdProblem(replicaId);
+    if (problem !== undefined) throw new ConfigError(`HACKERPOT_REPLICA_ID: ${problem}`);
+    config.cluster.replicaId = replicaId;
+  }
   // Checked once the tenant can no longer change, so a prefix or path meant for one tenant is
   // refused here rather than written to as everybody's.
   const tenantProblem = tenantSettingsProblem(config);
@@ -329,6 +364,7 @@ export function applyEnvOverrides(config: HackerpotConfig, env: NodeJS.ProcessEn
   applyPagingEnv(config, env);
   applySecretsEnv(config, env);
   applyHoneytokenReputationEnv(config, env);
+  applyBlockPushEnv(config, env);
 
   return config;
 }

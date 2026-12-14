@@ -46,6 +46,7 @@ export type {
   TriageConfig,
   Toggle,
 } from "./schema.js";
+export type { CaseRuleConfig, CasesConfig, CaseSlaConfig } from "./cases.js";
 export {
   buildActorLabels,
   buildMarkerCookie,
@@ -53,6 +54,7 @@ export {
   buildDashboardOptions,
   buildDashboardSource,
   createTriageService,
+  createCaseService,
   buildSensorStamp,
   buildDetectors,
   buildHoneypotConfig,
@@ -105,6 +107,10 @@ export { buildPseudonymizer, fileEncryption } from "./build.js";
 export type { StoreHooks } from "./build.js";
 // The honeytoken registry and the reputation service as the configuration builds them.
 export { buildReputationService, createHoneytokenRegistry, honeytokenDefaults } from "./build.js";
+// Block push and rule packs, both experimental. See docs/responses/block-push.md and docs/detection/rules-as-code.md.
+export { configuredRulePacks } from "./build.js";
+export { createBlockPush } from "./blockpush.js";
+export type { AwsBlockPushConfig, AzureBlockPushConfig, BlockPushConfig, BlockPushDependencies, BlockPushPolicyConfig, CloudflareBlockPushConfig, EdlBlockPushConfig } from "./blockpush.js";
 export type { AbuseIpdbConfig, GreyNoiseConfig, HoneytokenRegistryConfig, ReputationConfig } from "./schema.js";
 export { parseDuration } from "./reader.js";
 // Deprecated config keys, and FIPS mode. See docs/start/stability.md and docs/operations/fips.md.
@@ -115,3 +121,6 @@ export type { SecurityConfig } from "./schema.js";
 export { MAX_SECRET_REFERENCES } from "./secret-sites.js";
 export { SecretResolver, checkSecretReferences, loadResolvedConfig, resolveConfigSecrets } from "./secrets.js";
 export type { ResolveSecretsOptions, SecretCheck, SecretResolution } from "./secrets.js";
+// `[cluster]`: the leader lease and shared paging groups for several replicas.
+export { createClusterCoordinator } from "./cluster.js";
+export type { ClusterConfig } from "./cluster.js";

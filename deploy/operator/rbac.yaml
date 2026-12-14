@@ -1,0 +1,54 @@
+# What the operator may do, cluster-wide (it watches every namespace unless WATCH_NAMESPACE is set
+# in deployment.yaml; for one namespace, turn the ClusterRole into a Role there).
+#
+# Secrets: it creates the generated management key and each token's material Secret, and reads
+# the key Secrets HoneypotSensors name. It never lists Secrets. Deployments, Services and
+# ConfigMaps: the workload a managed HoneypotSensor renders to.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hackerpot-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hackerpot-operator
+  namespace: hackerpot-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hackerpot-operator
+rules:
+  - apiGroups: [hackerpot.osqd.dev]
+    resources: [honeypotsensors, honeypotpolicies, honeytokens]
+    verbs: [get, list, watch, patch, update]
+  - apiGroups: [hackerpot.osqd.dev]
+    resources: [honeypotsensors/status, honeypotpolicies/status, honeytokens/status]
+    verbs: [get, patch, update]
+  # blockOwnerDeletion on the objects it owns needs update on the owner's finalizers.
+  - apiGroups: [hackerpot.osqd.dev]
+    resources: [honeypotsensors/finalizers, honeytokens/finalizers]
+    verbs: [update]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, create, update]
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [get, create, update]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hackerpot-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hackerpot-operator
+subjects:
+  - kind: ServiceAccount
+    name: hackerpot-operator
+    namespace: hackerpot-system

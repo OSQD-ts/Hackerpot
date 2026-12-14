@@ -309,6 +309,161 @@ All notable changes to this project are documented here. The format follows
   verification, the key inventory, access and encryption per channel, the config hash, the version and the SBOM,
   with a control mapping. With `--management-url` it checks that the running service matches the file.
 - **Retention sweeps are recorded in the operator log (`retention.sweep`).**
+- **Running several replicas:** `[cluster]` (`enabled`, `lease_ms`, `renew_ms`, `replica_id`,
+  `HACKERPOT_REPLICA_ID`) elects one leader through a lease on the `[store.redis]` connection (`SET NX PX`,
+  renewed by a compare-and-extend script, fenced). Only the leader runs the Redis and Elasticsearch retention
+  sweeps, the triage expiry sweep and the paging sinks' resolve, forget and hourly-summary sweep. A replica
+  that cannot reach Redis gives up its jobs before its lease can expire, and a clean shutdown hands over at
+  once. See docs/operations/high-availability.md.
+- **Shared paging groups:** with `[cluster]` on, PagerDuty, Opsgenie, ServiceNow and Jira groups live in
+  Redis, so an attack opens one alert across every replica, follow-ups and `max_per_hour` are shared, and a
+  ServiceNow or Jira record is updated from any replica. Redis errors fall back to the replica's own groups
+  and are counted.
+- Metrics `hackerpot_cluster_leader`, `hackerpot_cluster_lease_acquired_total`,
+  `hackerpot_cluster_lease_lost_total`, `hackerpot_cluster_jobs_skipped_total`,
+  `hackerpot_cluster_redis_errors_total` and `hackerpot_paging_shared_fallbacks_total`; leadership never
+  affects `/ready`.
+- `RedisLeaseCoordinator`, `SingleReplicaCoordinator`, `createClusterCoordinator` and an `exclusive` option on
+  `RedisStore`, `ElasticStore` and `TriageService` for gating their sweeps in embedded deployments.
+- **The Helm chart passes each pod's name as `HACKERPOT_REPLICA_ID` and documents `[cluster]` for
+  `replicaCount` above 1.**
+- **Triage records, suppressions and planted honeytokens carry a tenant.** Tenant-bound management keys and
+  dashboard viewers now read and work their own tenants' triage records, cases (`case@<tenant>:…`),
+  suppressions and tokens instead of being refused, and cannot read or change another tenant's records, nor
+  create an unscoped suppression or an untenanted token. A suppression with a `tenant` matches only that
+  tenant's incidents. New: `hackerpot tokens new --tenant`, `caseTenant`, `TriageScope`, `honeytokenInScope`,
+  `HoneytokenScopeError`.
+- **`[store.file] annotations` (off by default):** a reputation verdict arriving after its incident is
+  appended as an annotation line, sealed with the file's key, which every read merges into the incident and an
+  erasure removes with it.
+- **`RedisStore` and `ElasticStore` (native and ECS) write a late reputation verdict into the stored incident
+  (`HitStore.annotate`).**
+- **File-store encryption can keep its key in a key service:** `[store.file] kms` takes `aws-kms:`,
+  `gcp-kms:`, `azure-kv-key:` or `vault-transit:` (or `HIT_LOG_KMS`). A data key is made or wrapped by the
+  service on first start, kept wrapped in `kms_key_file`, unwrapped once per process under a deadline and held
+  only in memory. It seals the hit log, the triage file and the honeytoken registry. `kms_per_tenant` keeps
+  one data key per `[sensor] tenant`, bound as encryption context where the service supports it. New
+  `[secrets.aws] kms_endpoint` and `[secrets.gcp] kms_endpoint`. Experimental.
+- **`hackerpot backup create` and `hackerpot backup restore`:** a JSONL bundle of the honeytoken registry,
+  triage, policy history, operator log and Redis keys (`--hits` adds the hit store), with a manifest of counts
+  and SHA-256 per part. It is sealed with its own data key whenever the store has one. Restore verifies every
+  record, hash and the operator log chain, is a dry run without `--yes`, and moves replaced files aside. See
+  docs/operations/backup.md for the restore drill. Experimental.
+- **`[residency]`:** with `region` set, startup refuses a configuration that sends data (stores, sinks,
+  webhooks, paging, reputation lookups, the key service, secret providers) to an endpoint not declared in the
+  region. `hosts`, `allowed_hosts`, `exceptions` and `tenant_regions` configure it, and `hackerpot residency
+  check` prints the table. It checks configuration only (docs/operations/residency.md). Experimental.
+- The management API answers every route under `/v1` as well (`/v1/incidents` is `/incidents`), with the same
+  handler, scope and tenant filtering, applied in one place. The unprefixed paths stay as the unversioned
+  alias. Experimental.
+- **`GET /v1/openapi.json`:** an OpenAPI 3.1 document for the management API, built from one TypeScript
+  description of every operation, with each scope and tenancy taken from the route table. It is public: it
+  describes routes, never data. It is checked in at `openapi/hackerpot.openapi.json` (`npm run openapi`); the
+  test suite fails when that copy is stale, and validates every answer of a real server against its schema.
+  `buildOpenApiDocument`, `MANAGEMENT_OPERATIONS`, `MANAGEMENT_SCHEMAS`. Experimental.
+- **`@osqd/hackerpot/client`:** `createManagementClient()`, a typed client for every management route. API key
+  or bearer token, CA and client certificate, a tenant, per-call deadlines and abort signals, retries for
+  idempotent reads only, `ManagementApiError` with status and code, `incidents.pages()` paging, and the live
+  feed as an async iterator. Experimental.
+- **`GET /incidents?until=<ISO 8601>`:** an inclusive upper bound, the cursor for paging backwards.
+- **`hackerpot operator`:** a Kubernetes operator for `HoneypotSensor` (a hardened Deployment, Services,
+  config and a generated management key, or an external sensor), `HoneypotPolicy` (applied through
+  `/v1/policy/proposals`, respecting four-eyes approval, never approving and never re-proposing a rejection)
+  and `Honeytoken` (planted through `/v1/honeytokens`, material in a Secret, retired through a finalizer). It
+  uses no Kubernetes client library. CRDs, RBAC and the Deployment are in `deploy/operator/`. Experimental.
+- **Management API:** JWT bearer tokens from your identity provider (`[management.jwt]`), accepted beside keys
+  on REST and the live feed. Verified against the provider's JWKS with `node:crypto`: asymmetric algorithms
+  only, never `none` or `HS*`; EdDSA refused in FIPS mode. `iss`, `aud`, `exp`, `nbf` and `iat` are checked,
+  and a maximum token lifetime is enforced. Claim values map to scopes and tenants by table; the subject is
+  recorded as `jwt:<subject>`. Experimental.
+- **Management API:** per-identity and per-tenant request budgets (`[management] rate_limit`,
+  `tenant_rate_limit`, and `rate_limit` on keys and `[management.jwt]`). Past a budget the answer is 429 with
+  `Retry-After`, counted as `hackerpot_management_refused_total{reason="throttled"}` and recorded as
+  `auth.throttled`. Experimental.
+- **Operator log anchoring with an RFC 3161 time-stamping authority (`[oplog.anchor]`, `hackerpot oplog
+  anchor`).** Tokens are verified and kept in `<path>.anchors`; `hackerpot oplog verify` checks them and
+  reports a rewritten chain or a cut-off tail (`--anchors`, `--tsa-ca`). New metrics
+  `hackerpot_oplog_anchors_total` and `hackerpot_oplog_anchor_last_success_timestamp_seconds`, and the
+  `HackerpotOperatorLogAnchorFailing` alert. Experimental.
+- **`[oplog] ship`:** operator log entries also go to the Splunk (sourcetype `hackerpot:oplog`) and Kafka (key
+  `hackerpot-oplog`) sinks with `seq`, `hash` and `prev`, so a SIEM can check the chain's continuity.
+  Experimental.
+- **Case management on top of triage (experimental, off by default).** `[cases]` keeps explicit cases in the
+  triage store (memory, file or Redis). Analysts can open a case, merge incidents, implicit cases and other
+  cases into it, split members into a new linked case, link related cases, and work it with a severity, owner,
+  assignee group, tags, a timeline and a comment thread. A case belongs to one tenant.
+- **Response-time targets per severity (`[cases.sla.<severity>] acknowledge`, `resolve`).** Breaches are
+  recorded once on the case, counted in `hackerpot_case_sla_breaches_total{severity,kind}`, and escalated once
+  to a signed webhook and/or named paging sinks (`[cases.escalation]`), under an hourly cap. Adds
+  `hackerpot_cases_open{severity}` and the escalation and rule counters.
+- **Assignment rules (`[[cases.rules]]`) match detector, site, sensor tag, tenant and minimum score to open or
+  join a case.** They run from a bounded queue after the hit is stored, never on the request path, and skip
+  suppressed incidents.
+- `/cases` management routes (reads `incidents:read`, writes `triage:write`, refused to tenant-bound keys); a
+  dashboard Cases screen with live countdowns, detail and timeline, merge, split and bulk changes; and
+  `hackerpot cases list|show`.
+- **`CaseService`, `withCaseRules`, `WebhookEscalation`, `pagingEscalation`, `createCaseService` and
+  `PagingSink.escalate` for wiring cases in code.** `TriageStore` gains optional `getCase`, `putCase`,
+  `listCases` and `removeCases`.
+- **SAML 2.0 sign-in for the dashboard (`auth = "saml"`, `[dashboard.saml]`, experimental):** SP-initiated,
+  with the response's XML signature verified using `node:crypto` and no new dependency. Only Exclusive C14N
+  with RSA-SHA256 or ECDSA-SHA256 is accepted; SHA-1 is refused. Signature-wrapping defences (unique IDs, a
+  single Assertion, the reference must name the signed element); Destination, Recipient, Audience and
+  InResponseTo checks, with request ids single-use and IdP-initiated sign-in refused; no DTDs or entities;
+  encrypted assertions refused. Roles and tenants map from a groups attribute; sessions are capped by
+  `SessionNotOnOrAfter`. The dashboard's metadata is served at `/auth/saml/metadata`.
+- **SCIM 2.0 provisioning on the dashboard (`[dashboard.scim]`, `<base>/scim/v2`, experimental):** Users and
+  Groups (create, get, list with `userName eq`, PATCH, PUT, delete), with a bearer token compared by hash
+  (`token`, `token_sha256`, `DASHBOARD_SCIM_TOKEN`). With it on, single sign-on needs a provisioned, active
+  user, and deactivating or deleting somebody ends their dashboard sessions at once. The directory can be kept
+  in memory, a file or Redis (`MemoryScimStore`, `FileScimStore`, `RedisScimStore`).
+- `hackerpot_dashboard_refusals_total{kind,reason}`, for refused SAML sign-ins, SCIM requests and directory
+  refusals; operator log entries `scim.user.*` and `scim.group.*`.
+- **Block push (experimental):** proven attackers go onto your own edge's blocklists — a Cloudflare IP list or
+  IP Access Rules, an AWS WAF v2 IP set, an Azure Front Door or Application Gateway WAF custom rule, or a
+  signed plain-text EDL feed at `GET /blockpush/edl.txt` for firewalls that poll. Proof only by default, with
+  never-block ranges (special-use, `never_block`, the allowlist, crawler ranges), per-connector TTL with
+  automatic removal, max entries with oldest-first eviction, batched and rate-limited calls with retries, dry
+  run, optional four-eyes approval through `/blockpush/pending`, a state file, `blockpush.*` operator-log
+  entries and `hackerpot_blockpush_*` metrics. Configured in `[blockpush]`, off by default. New scopes
+  `blocks:read`, `blocks:write` and `edl:read`. See docs/responses/block-push.md.
+- **Rules as code (experimental):** `hackerpot rules export --format sigma` writes the built-in signatures as
+  Sigma rules, with JSON and ECS field-mapping pipelines. Signed rule packs hold declarative rules, tests and
+  a manifest signed with Ed25519 or ECDSA (ECDSA only in FIPS mode). `hackerpot rules test`, `rules verify`
+  and `rules sign` handle them, and `[rules] packs` loads verified packs at startup; an unsigned pack is
+  refused unless `allow_unsigned` is set. Pack regexes are limited to a subset that cannot backtrack badly.
+  See docs/detection/rules-as-code.md.
+- **The management API accepts an API key as the password of HTTP Basic auth.**
+- **`npm run fuzz` and `npm run fuzz:smoke`:** a seeded fuzzer over the request path, the protocol emulators
+  and shell, the config reader, the honeytoken matcher, the suppression glob, the dashboard query language,
+  the SIEM formats, syslog framing, STIX/MISP export, policy diffs and secret references. It checks for
+  throws, hangs, super-linear inputs and output invariants. Failing inputs are minimised into
+  `tests/fuzz/corpus/`, which `npm test` replays along with a short smoke. A nightly workflow fuzzes with a
+  date seed and uploads failing inputs. See docs/testing/fuzzing.md.
+- **The threat model covers the operator surfaces:** a data-flow diagram with trust boundaries, a STRIDE
+  table, threats, defences and residual risk per feature, and a review checklist for new features.
+- SLSA Build Level 3 provenance for release images from the slsa-github-generator container workflow,
+  verifiable with `slsa-verifier verify-image`; docs/operations/supply-chain.md lists every verification
+  command.
+- **Reproducible builds:** the package and image are built from the commit time (`SOURCE_DATE_EPOCH`,
+  `rewrite-timestamp=true`), and `scripts/repro-check.sh` builds each twice and compares digests.
+- A seccomp profile, `deploy/security/seccomp-hackerpot.json` (the runtime default narrowed to what Node
+  uses), applied in docker-compose and available to the Helm chart as a `Localhost` profile.
+- **Local checks:** `scripts/image-it.sh` (the hardened image), `scripts/supply-chain-it.sh` (SBOM, provenance
+  and cosign against a local registry), `scripts/fips-it.sh` (FIPS mode on Node 22 with the OpenSSL 3.1.2 FIPS
+  provider), `scripts/browsers-it.sh` (all three engines).
+- **Contract tests for the PagerDuty, Opsgenie, ServiceNow and Jira sinks against fakes of each vendor's
+  documented API.**
+- **Alerts for several replicas and cases, with runbooks:** `HackerpotClusterNoLeader`,
+  `HackerpotClusterSplitLeadership`, `HackerpotClusterRedisErrors` and `HackerpotCaseEscalationFailing`.
+- The OpenAPI document and `@osqd/hackerpot/client` cover the `/cases` and `/blockpush` routes
+  (`client.cases`, `client.blockPush`), and the conformance test calls each one on a real server.
+- Rule pack regular expressions are timed once when a pack loads, against inputs built from their own literals
+  at 64 to 4096 characters, and refused when slow or growing faster than quadratically. At most 2 wide
+  quantifiers (unbounded, or bounded above 16) and short repeats, `?` included, whose bounds multiply to at
+  most 256. A shape check alone let `.*admin.*\.php` through, which takes over a second on a 4 KB path.
+- **Fuzz targets for the SAML XML reader and canonicalizer, RFC 3161 answers, management credentials shaped
+  like a JWT, and the rule-pack regex checker.**
 
 ### Changed
 
@@ -334,6 +489,36 @@ All notable changes to this project are documented here. The format follows
   registry, which every tenant of a process shares; their dashboard hides those screens and controls.**
 - **A dashboard link of the form `#incidents?id=<id>`, as paging and ticketing alerts send, opens that incident
   expanded.**
+- **The policy's history stays refused to tenant-bound readers, now as a documented decision:** one policy
+  serves every tenant, and its rules can name the operator's own ranges.
+- **`hackerpot store rekey` also re-seals the triage file and the honeytoken registry file.** With
+  `[store.file] kms` it rotates the data key first and drops the retired one once every line is re-sealed.
+- **`hackerpot tokens` reads the resolved configuration when `[store.file] kms` is set, so the registry file
+  opens.**
+- **The compliance report's at-rest row says when the data key is wrapped by a key service.**
+- **Syslog operator log lines carry the previous entry's hash:** `prev=` in text, `cs3Label=prev cs3=` in CEF.
+- **`HackerpotManagementKeyBruteForce` also covers spent request budgets; its runbook explains how to tell the
+  two apart.**
+- **A management API with only `[management.jwt]` configured no longer needs `api_keys`.**
+- **Data-subject erasure also removes the address from explicit cases:** the `ip:` member is removed and the
+  address in titles and timeline lines becomes `[erased]`.
+- **Dashboard sign-ins through SAML count as distinct identities for policy-change approval, like OpenID
+  Connect and forward auth.**
+- **`[secrets.aws]` and `[secrets.azure]` credentials are reused by the AWS and Azure block push connectors.**
+- **The syslog `json` format clips the path, method, body and detector fields so that a record cut to
+  `max_bytes` stays valid JSON.** ECS and OCSF fields are clipped down to 4 characters (was 16) to fit.
+- **The Telnet and SSH shell prompt shows at most 32 characters of the login name.**
+- The image is distroless (`gcr.io/distroless/nodejs22-debian13`, pinned by digest), runs as uid 65532 and has
+  no shell; the Helm chart and manifests follow (uid/fsGroup 65532, `preStop` without a shell,
+  `NET_BIND_SERVICE` plus the unprivileged-port sysctl only for a port below 1024). Volumes created by an
+  older image need re-owning; see docs/start/upgrading.md.
+- **`.dockerignore` is an allowlist.**
+- **With `[cluster]` on, only the leader checks case response-time targets and escalates breaches.**
+- **`hackerpot backup` carries the operator log's time-stamp anchors (`<path>.anchors`), outside the chain
+  check.**
+- **`[residency]` checks the block push connectors' endpoints (`blockpush.cloudflare`, `blockpush.aws`,
+  `blockpush.azure`), which receive attacking addresses.**
+- **The Kubernetes operator's Deployment and the sensor pods it renders run as uid 65532, like the image.**
 
 ### Fixed
 
@@ -342,6 +527,29 @@ All notable changes to this project are documented here. The format follows
   nothing, a subject export failed with a 400, and an erasure answered "0 removed" while every document stayed.
   All three now use the schema's own fields, and the export decodes ECS documents.
 - **`hackerpot config` printed the dashboard's management API key unredacted.**
+- Several replicas behind a load balancer no longer each page for the same attack, resolve the same alert,
+  send the same hourly summary, or race each other's retention sweeps over a shared Redis hit log or
+  Elasticsearch index (with `[cluster] enabled = true`).
+- **A reputation verdict never reached the first incident from an address when pseudonymisation or triage was
+  on:** `PseudonymizingStore` and the suppression wrapper did not forward `annotate`.
+- **Unknown keys under `[oplog]` are now refused instead of being silently ignored.**
+- Honeytoken scrubbing missed copies past the first 16 KB or beyond 32 copies, URL-token material outside the
+  start of the path, detection summaries and metadata, shadow detections, the method and header names.
+- **The trace root span's `url.path` carried honeytoken material, and spans carried `client.address` in clear
+  with `[privacy] scope` including `"sinks"`.**
+- **The dashboard search box no longer throws out of the feed on a query nested deeper than 32 levels.**
+- **A rule id containing a newline or a Unicode line separator could forge lines in a policy diff.**
+- **A malformed secret reference's error repeated the offending path segment.**
+- **STIX export threw for timestamps near the maximum date.**
+- **The dashboard no longer requests a policy history it does not have, which logged a 404 in the browser
+  console.**
+- **Opsgenie `user:` responders are sent as `username`, as the Alert API requires.** Paging sinks no longer
+  retry a request the service refused as invalid (4xx other than 401, 408, 409, 425 and 429), and they wait
+  out a `Retry-After` (up to 30 s) before retrying.
+- **`hackerpot export --format misp-feed` on a Node with a FIPS provider explains the MD5 refusal instead of
+  failing with an OpenSSL error.**
+- **`scripts/helm-it.sh` no longer loses a probe's answer when the probe pod finishes before kubectl
+  attaches.**
 
 ## [0.4.0] - 2026-11-25
 

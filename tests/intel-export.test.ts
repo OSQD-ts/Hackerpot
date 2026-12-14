@@ -125,6 +125,15 @@ describe("the STIX 2.1 bundle", () => {
     expect(types[1]).toBe("identity");
   });
 
+  // Found by the fuzzer (tests/fuzz/corpus/intel): a record dated near the last instant a Date
+  // holds pushed valid_until past it, and toISOString threw out of the whole export.
+  it("exports a record dated at the end of time instead of throwing", () => {
+    const last = [hit({ ip: "192.0.2.10", timestamp: "+275760-09-13T00:00:00.000Z", score: 10, detections: [{ detector: "decoy-path", summary: "probe", score: 10 }] })];
+    const bundle = buildStixBundle(collectObservations(last), options);
+    const indicator = bundle.objects.find((o) => o.type === "indicator")!;
+    expect(indicator["valid_until"]).toBe("+275760-09-13T00:00:00.000Z");
+  });
+
   it("writes IPv4 and IPv6 patterns, valid_until as last seen plus the TTL", () => {
     const bundle = buildStixBundle(collectObservations(hits), { ...options, indicatorTtlSeconds: 3600 });
     const indicators = bundle.objects.filter((o) => o.type === "indicator");

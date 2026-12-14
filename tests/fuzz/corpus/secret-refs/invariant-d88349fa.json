@@ -1,0 +1,8 @@
+{
+  "target": "secret-refs",
+  "kind": "invariant",
+  "message": "a SecretReferenceError message quoted a path segment of the value; fixed: segments named by position",
+  "seed": 1,
+  "iteration": 20,
+  "input": "vault:.%2e%2f%2e%2e%2f%73%79%73%2f%72%61%77%23%78"
+}

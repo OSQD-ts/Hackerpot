@@ -332,6 +332,9 @@ function suppressFromIncident(incident: Incident): HTMLElement {
     };
     if (byPath.checked) body["path"] = incident.path;
     if (byAddress?.checked === true) body["address"] = incident.ip;
+    // A viewer bound to tenants may only suppress their own tenants' incidents, so the rule is
+    // scoped to the tenant of the incident it was made from.
+    if (BOOT.viewer?.tenants !== undefined && incident.sensor?.tenant !== undefined) body["tenant"] = incident.sensor.tenant;
     void createSuppression(body, result);
   });
   form.append(reason, days, create, result);

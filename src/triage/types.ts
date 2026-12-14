@@ -1,3 +1,5 @@
+import type { CaseFile } from "./cases.js";
+
 /**
  * The shapes incident triage is made of, and the store interface every backend implements.
  *
@@ -53,7 +55,10 @@ export interface TriageComment {
  * `target` is the key: `incident:<id>` for one incident, `case:ip:<address>` for everything
  * from one address, `case:actor:<fingerprint>` for one actor across addresses. A case is a
  * place to keep one status and one thread for a campaign, so twenty incidents from one
- * scanner are not twenty tickets.
+ * scanner are not twenty tickets. A case opened for a tenant is that tenant's alone and is
+ * keyed `case@<tenant>:ip:<address>` or `case@<tenant>:actor:<fingerprint>`, so two customers
+ * probed by one scanner keep two threads; `@` can appear in no tenant id, so no case id typed
+ * by hand can reach another tenant's key.
  * @experimental
  */
 export interface TriageRecord {
@@ -69,6 +74,13 @@ export interface TriageRecord {
   ip?: string;
   /** The incident's strongest detector, for the false-positive rate per detector. */
   detector?: string;
+  /**
+   * The tenant the record belongs to: the incident's `sensor.tenant`, or for a case the tenant
+   * it was opened for. Readers bound to tenants see only records of theirs; a record without
+   * one (written before tenants, or about an unstamped incident) only unbound readers see.
+   * @experimental
+   */
+  tenant?: string;
   /** ISO-8601. */
   createdAt: string;
   updatedAt: string;
@@ -107,6 +119,13 @@ export interface Suppression {
   address?: string;
   /** An actor fingerprint, exactly. */
   fingerprint?: string;
+  /**
+   * Only incidents stamped with this tenant. A reader bound to tenants can create only
+   * suppressions scoped to one of theirs, and sees only those; an unscoped suppression covers
+   * every tenant's incidents, so only an unbound administrator creates or sees one.
+   * @experimental
+   */
+  tenant?: string;
   /** Why, in a sentence. Required. */
   reason: string;
   /** Who created it. */
@@ -121,7 +140,7 @@ export interface Suppression {
  * What a suppression is created from: everything but what the service fills in.
  * @experimental
  */
-export type SuppressionInput = Pick<Suppression, "detector" | "reason" | "expiresAt"> & Partial<Pick<Suppression, "path" | "address" | "fingerprint">>;
+export type SuppressionInput = Pick<Suppression, "detector" | "reason" | "expiresAt"> & Partial<Pick<Suppression, "path" | "address" | "fingerprint" | "tenant">>;
 
 /**
  * Filters for listing records.
@@ -158,6 +177,19 @@ export interface TriageStore {
   suppressions(): Suppression[] | Promise<Suppression[]>;
   putSuppression(suppression: Suppression): void | Promise<void>;
   removeSuppression(id: string): boolean | Promise<boolean>;
+  /**
+   * Explicit cases (see `cases.ts`), kept beside the records so they share the backend and its
+   * encryption. Optional so a store written before cases keeps working; `CaseService` needs all
+   * four and refuses a store without them.
+   * @experimental
+   */
+  getCase?(id: string): CaseFile | undefined | Promise<CaseFile | undefined>;
+  /** Replaces a whole case. @experimental */
+  putCase?(record: CaseFile): void | Promise<void>;
+  /** Every case, in no particular order. Bounded by the store's own case cap. @experimental */
+  listCases?(): CaseFile[] | Promise<CaseFile[]>;
+  /** Removes cases. Answers how many existed. @experimental */
+  removeCases?(ids: readonly string[]): number | Promise<number>;
   /** Releases what the store holds open. */
   close?(): void | Promise<void>;
 }

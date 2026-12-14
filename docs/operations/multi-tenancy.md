@@ -64,6 +64,10 @@ A key with `tenants` reads only those tenants' data. What each route does with i
 | `/stream` | only its tenants' incidents |
 | `/sensor` | the summary only when the sensor's own tenant is one of the key's; else `404` |
 | `/privacy/subjects/:ip` (`admin`) | an export holds only its tenants' records; an erasure is refused (`403`) when the address also has records outside its tenants |
+| `/triage`, `/incidents/:id/triage`, `/cases/:case/triage`, `…/comments`, `/triage/bulk` | only its tenants' records, read and written; another tenant's incident, or a record written before tenants, is a `404`. A case is the key's own tenant's (see [below](#triage-suppressions-and-planted-tokens)) |
+| `/suppressions` | only suppressions scoped to its tenants; one it creates is always scoped to one of them, never unscoped |
+| `/honeytokens`, `/honeytokens/:id`, `…/retire` | only tokens planted for its tenants; one it plants is planted for one of them |
+| `/policy/…` | refused (`403`): one policy serves every tenant of the process |
 | `/oplog` | refused (`403`): operator log entries describe operators and the process, not one tenant |
 | any other route | refused (`403`) unless its route-table entry says `tenants: "filtered"` |
 
@@ -108,7 +112,32 @@ statistics, sessions, actors, indicators, metrics, the live feed and the counts 
 tenants' incidents, and the Fleet screen lists only their tenants' sensors. The page names only the
 sources they can read. The controls that act on the whole engine (trying a request, replacing the
 policy) and the engine's notices are not offered, and the shared saved-filter list is neither shown
-nor written. A dashboard whose source cannot be narrowed refuses a bound viewer outright.
+nor written. Triage, suppressions and the honeytoken registry are offered as the viewer's role
+allows, holding and changing only their tenants' records, exactly as for a bound key. The policy's
+history is refused. A dashboard whose source cannot be narrowed refuses a bound viewer outright.
+
+### Triage, suppressions and planted tokens
+
+Each carries a tenant, so a customer's analysts can work their own incidents through the shared
+installation:
+
+- **Triage records** take the tenant of the incident they are about (`sensor.tenant`). A record
+  written before tenants has none and is shown only to unbound readers; when an unbound analyst
+  next edits it, it takes its incident's tenant.
+- **Cases** are kept per tenant: a bound reader's `ip:<address>` case is stored as
+  `case@<tenant>:ip:<address>`, apart from every other tenant's thread on the same scanner and from
+  the installation-wide `case:ip:<address>` an unbound reader opens. A reader bound to several
+  tenants names one with `?tenant=`; an unbound reader can open a tenant's case the same way.
+- **Suppressions** may name a `tenant`, and then cover only incidents stamped with it. An unscoped
+  suppression covers every tenant's incidents, so only an unbound administrator creates, sees or
+  removes one. A bound key naming no tenant gets one scoped to its tenant (it must name one when
+  bound to several).
+- **Planted tokens** may name the `tenant` they were planted for (`tenant` in `POST /honeytokens`,
+  `--tenant` on `hackerpot tokens new`). Bound readers see and retire only theirs. Matching is not
+  scoped: a token is watched on every sensor, because whoever stole it chooses where to replay it.
+
+Every write is checked against the record already stored as well as the incident, and a batch with
+one record outside the reader's tenants changes nothing at all.
 
 ### Dashboard sources
 
@@ -164,8 +193,12 @@ webhooks all carry the tenant.
 - **Shared stores, unless separated.** Tenants writing one Redis without `tenant_namespacing` share
   per-address scores. The Redis blocklist has its own `[blocklist] key_prefix`; give each tenant its
   own if their blocks must not meet.
-- **The operator log, the engine's controls, saved filters.** Refused to bound readers, never
-  filtered.
+- **The operator log, the engine's controls, saved filters, the policy.** Refused to bound readers,
+  never filtered. One policy serves every tenant of a process, and its rules can name the
+  operator's own address ranges, so even its version list is not a bound reader's to read (see
+  [decisions](../design/decisions.md#the-policy-stays-process-wide)).
+- **Triage counters.** The `hackerpot_triage_*` series on `/metrics` count across tenants and are
+  not part of a bound key's exposition.
 - **Per-tenant branding.** One dashboard has one title.
 
 ## Related

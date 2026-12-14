@@ -11,6 +11,12 @@ Every command and flag, as `hackerpot --help` prints them. Exit codes: 0 success
 - `hackerpot secrets check`
 - `hackerpot privacy rekey`
 - `hackerpot tokens`
+- `hackerpot backup`
+- `hackerpot residency check`
+- `hackerpot operator`
+- `hackerpot oplog anchor`
+- `hackerpot cases`
+- `hackerpot rules`
 
 ## Help
 
@@ -25,15 +31,21 @@ hackerpot <version> — a honeypot for TypeScript servers
   hackerpot explain [request] [--json] Which detectors fire on one request, and why
   hackerpot detectors [options]        List the detectors the config installs
   hackerpot robots [options]           A robots.txt disallowing the decoys and trap paths
-  hackerpot oplog verify [file…]       Check the operator log's hash chain (exit 1 if broken)
+  hackerpot oplog verify [file…]       Check the operator log's hash chain and anchors (exit 1 if broken)
+  hackerpot oplog anchor               Time-stamp the chain head with [oplog.anchor] tsa_url now
   hackerpot policy <command>           Diff two files' policies; list, show or roll back versions
   hackerpot healthcheck [options]      Probe a running service; exits 0 when it is ready
   hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
   hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
   hackerpot store <command>            Decrypt or re-key the file store
+  hackerpot backup <command>           Create, verify and restore a backup bundle
+  hackerpot residency check [--json]   Every endpoint data is sent to, and its region
   hackerpot report compliance [options] An evidence pack for auditors (read-only)
   hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
   hackerpot tokens <command>           Plant, list, retire and report on honeytokens
+  hackerpot operator [options]         The Kubernetes operator for HoneypotSensor, HoneypotPolicy, Honeytoken
+  hackerpot cases list|show            Read the case queue and a case's timeline (read-only)
+  hackerpot rules <command>            Export Sigma rules; test, verify and sign rule packs
   hackerpot --help | --version
 
 Every command takes -c, --config <path> (env: HACKERPOT_CONFIG).
@@ -66,6 +78,11 @@ robots options
 oplog verify options
   Files are read in the order given, oldest first. With none, the [oplog] path and
   its rotated files are read.  --json prints the result as JSON.
+  --anchors <file>  Time-stamp anchors to check. Default: <live file>.anchors, when present.
+  --tsa-ca <file>   PEM bundle the anchors' authority chains to. Default: [oplog.anchor] ca_file.
+
+oplog anchor options
+  Verifies the chain first and refuses to anchor a broken one.  --json prints the record.
 
 healthcheck options
   --url <url>       Probe this URL; ready means a 2xx answer. Default: /ready on
@@ -99,8 +116,22 @@ privacy commands
 
 store commands
   hackerpot store decrypt <file>         A hit log or archive (.jsonl or .jsonl.gz) as plain JSONL
-  hackerpot store rekey [--plain]        Re-seal the file store and its archives under the
-                                         current key (--plain: write every line unencrypted)
+  hackerpot store rekey [--plain]        Re-seal the file store, its archives, the triage file and
+                                         the honeytoken registry file under the current key; with
+                                         [store.file] kms, under a new data key first
+                                         (--plain: write every line unencrypted)
+
+backup commands
+  hackerpot backup create --out <file> [--hits] [--plain]
+                                         Bundle the honeytoken registry, triage, policy history,
+                                         operator log and Redis keys (--hits: the hit store too);
+                                         encrypted whenever the store has a key
+  hackerpot backup restore <file> [--yes]
+                                         Verify a bundle and say what it would replace; --yes
+                                         restores it (see docs/operations/backup.md)
+
+residency commands
+  hackerpot residency check [--json]     Every endpoint data is sent to, and its region
 
 policy commands
   hackerpot policy diff <a.toml> <b.toml>  Rule-level diff of two files' policies (exit 1 if they differ)
@@ -121,6 +152,7 @@ tokens commands
 
 tokens new options
   --owner <name>  --system <name>  --tag <tag> (repeatable)  --expires <date>
+  --tenant <id>         the customer the token is planted for (only readers bound to it see it)
   --host <host>         database: the host the URL names (default [honeytokens] database_host)
   --engine postgres|mysql  --database <name>    database: engine and database name
   --prefix <prefix>     bearer: the part before "_" (default "api")
@@ -129,6 +161,31 @@ tokens new options
   --format html|docx  --title <title>  --out <file>
                         document: the file to write (required for document tokens)
   --json                print the token, the material and the snippet as JSON
+
+operator options (hackerpot operator)
+  --namespace <ns>        Watch one namespace (env: WATCH_NAMESPACE). Default: every namespace.
+  --kubeconfig <file>     A kubeconfig written as JSON (kubectl config view --raw --minify -o json).
+                          Default: the cluster the operator runs in, else KUBECONFIG.
+  --api-server <url>      Talk to this API server with no credentials (kubectl proxy).
+  --resync <duration>     List everything again this often. Default 5m.
+  --sensor-url <name>=<url>
+                          Reach a managed sensor's API here instead of its Service address
+                          (an operator run outside the cluster). Repeat for each.
+  --once                  Reconcile every resource once and exit.
+cases commands
+  hackerpot cases list [options]          The case queue: id, severity, status, owner, time left
+    --open                                Only new and acknowledged cases
+    --severity low|medium|high|critical   --status <status>   --owner <name>   --group <name>
+    --json                                Print the listing as JSON
+  hackerpot cases show <id> [--json]      One case: fields, members, targets, timeline, comments
+rules commands
+  hackerpot rules export --format sigma --out <dir>  The detectors' signatures as Sigma rules
+  hackerpot rules test <pack> [--json] [--strict]    Run a pack's tests (exit 1 if any fails)
+  hackerpot rules verify <pack> [--signer <pem>…]    Check a pack's manifest and signature
+  hackerpot rules sign <pack-dir> --key <pem>        Write manifest.json and manifest.sig
+  Options: --pack <dir|tar> (export; repeat; also exports those packs' rules);
+  --packs-only (export only the packs); --strict (test: also fail on rules no test fires);
+  --signer (verify: a trusted PEM public key; repeat; default: [rules] signers)
 
 
 Options:

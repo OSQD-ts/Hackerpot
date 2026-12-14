@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 /**
  * Packs the tarball, installs it into an empty project, and loads it the way a consumer
- * does: `import` and `require` of every entry in `exports` (the root, `/adapters`, `/cli`,
+ * does: `import` and `require` of every entry in `exports` (the root, `/adapters`, `/cli`, `/client`,
  * `/corpus`, `/element`), each in its own process, plus every binary with `--help`.
  *
  * `/element` is loaded under Node on purpose. A custom element class is evaluated when its

@@ -104,6 +104,8 @@ export class HoneytokenMatcher {
     readonly urlPrefix: string = "/t/",
   ) {
     let size = 0;
+    const everywhere = new Map<number, HoneytokenRecord[]>();
+    SCRUB_INDEX.set(this, { everywhere, digests: this.digests });
     for (const record of records) {
       if (record.match === "path" && record.value !== undefined) this.paths.set(record.value, record);
       else if (record.match === "substring" && record.value !== undefined && record.value.length >= MIN_SUBSTRING_TOKEN_CHARS) {
@@ -115,6 +117,12 @@ export class HoneytokenMatcher {
         else this.prefixes.set(key, [record]);
       } else if (record.match === "sha256" && record.sha256 !== undefined) this.digests.set(record.sha256, record);
       else continue;
+      if (record.value !== undefined && record.value.length >= MIN_SUBSTRING_TOKEN_CHARS) {
+        const key = hashPrefix(record.value);
+        const bucket = everywhere.get(key);
+        if (bucket) bucket.push(record);
+        else everywhere.set(key, [record]);
+      }
       size++;
     }
     this.size = size;
@@ -189,16 +197,99 @@ export class HoneytokenMatcher {
   /**
    * `text` with every watched token replaced by `[honeytoken <fingerprint>]`, so the material
    * never reaches a store, a log line or a sink through the captured request that replayed it.
+   *
+   * Unlike `scan()`, this reads the whole text and replaces every occurrence: it runs only on a
+   * hit a token already caused, so its cost is not on a clean request, and a copy past the scan
+   * window or the thirty-third copy of a token is as secret as the first. URL and document tokens
+   * are removed too wherever their material appears, not only at the start of the path.
    */
   scrub(text: string): string {
-    if (this.prefixes.size === 0 && this.digests.size === 0) return text;
-    let out = text;
-    // Bounded: each pass removes one occurrence, and a request carries few.
-    for (let pass = 0; pass < 32; pass++) {
-      const found = this.scan(out);
-      if (!found) break;
-      out = `${out.slice(0, found.start)}[honeytoken ${found.record.fingerprint}]${out.slice(found.end)}`;
+    const index = SCRUB_INDEX.get(this)!;
+    if (index.everywhere.size === 0 && index.digests.size === 0) return text;
+    const found = findAll(index, text);
+    if (found.length === 0) return text;
+    found.sort((a, b) => a.start - b.start || b.end - a.end);
+    let out = "";
+    let at = 0;
+    for (const match of found) {
+      if (match.start < at) continue;
+      out += `${text.slice(at, match.start)}[honeytoken ${match.record.fingerprint}]`;
+      at = match.end;
     }
-    return out;
+    return out + text.slice(at);
   }
+}
+
+/**
+ * What `scrub()` reads, kept beside the class rather than in it so the published declaration of
+ * `HoneytokenMatcher` stays what it was: every token with material in clear, `path` tokens
+ * included, by the hash of its first `MIN_SUBSTRING_TOKEN_CHARS` characters, and the hashed
+ * tokens. Apart from the detection index so detection is unchanged: a URL token is used by
+ * requesting its path, not by mentioning it.
+ */
+interface ScrubIndex {
+  everywhere: Map<number, HoneytokenRecord[]>;
+  digests: Map<string, HoneytokenRecord>;
+}
+
+const SCRUB_INDEX = new WeakMap<HoneytokenMatcher, ScrubIndex>();
+
+/**
+ * `value` with `matcher.scrub()` applied to every string inside it, for detection metadata.
+ * Returns the same object when nothing changed. Plain objects and arrays only, to a fixed depth.
+ * Internal: not part of the package's exports.
+ */
+export function scrubDeep(matcher: HoneytokenMatcher, value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return matcher.scrub(value);
+  if (depth >= 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const scrubbed = scrubDeep(matcher, item, depth + 1);
+      if (scrubbed !== item) changed = true;
+      return scrubbed;
+    });
+    return changed ? out : value;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const scrubbed = scrubDeep(matcher, item, depth + 1);
+    if (scrubbed !== item) changed = true;
+    out[key] = scrubbed;
+  }
+  return changed ? out : value;
+}
+
+/** Every occurrence of every token in `text`, overlapping ones included, unsorted. */
+function findAll(index: ScrubIndex, text: string): TokenMatch[] {
+  const out: TokenMatch[] = [];
+  const window = MIN_SUBSTRING_TOKEN_CHARS;
+  if (index.everywhere.size > 0 && text.length >= window) {
+    // The same rolling hash as `scanSubstrings`, over the whole text.
+    const codes = Buffer.from(text, "latin1");
+    let h = 0;
+    for (let i = 0; i < window; i++) h = (Math.imul(h, BASE) + codes[i]!) | 0;
+    for (let at = 0; ; at++) {
+      const bucket = index.everywhere.get(h);
+      if (bucket !== undefined) {
+        let best: HoneytokenRecord | undefined;
+        for (const record of bucket) if (text.startsWith(record.value!, at) && (best === undefined || record.value!.length > best.value!.length)) best = record;
+        if (best !== undefined) out.push({ record: best, start: at, end: at + best.value!.length });
+      }
+      const next = at + window;
+      if (next >= codes.length) break;
+      h = (Math.imul(h - Math.imul(codes[at]!, HIGH), BASE) + codes[next]!) | 0;
+    }
+  }
+  if (index.digests.size > 0 && text.includes("_")) {
+    BEARER_CANDIDATE.lastIndex = 0;
+    for (let m = BEARER_CANDIDATE.exec(text); m !== null; m = BEARER_CANDIDATE.exec(text)) {
+      const record = index.digests.get(sha256Hex(m[0]));
+      if (record) out.push({ record, start: m.index, end: m.index + m[0].length });
+    }
+  }
+  return out;
 }

@@ -15,7 +15,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import net from "node:net";
 import { ConfigError } from "./config/reader.js";
-import { buildPseudonymizer, createStore, fileEncryption } from "./config/build.js";
+import { buildPseudonymizer, createStore, effectiveFilePath, fileEncryption } from "./config/build.js";
+import { SecretResolver } from "./config/secrets.js";
+import { KeyService } from "./secrets/kms.js";
+import { pruneRetiredDataKeys, rotateDataKey } from "./stores/data-keys.js";
 import type { HackerpotConfig } from "./config/schema.js";
 import { SubjectError, SubjectRequests } from "./privacy/subjects.js";
 import { RecordCipher } from "./stores/cipher.js";
@@ -36,8 +39,10 @@ export const PRIVACY_USAGE = `privacy commands
 
 export const STORE_USAGE = `store commands
   hackerpot store decrypt <file>         A hit log or archive (.jsonl or .jsonl.gz) as plain JSONL
-  hackerpot store rekey [--plain]        Re-seal the file store and its archives under the
-                                         current key (--plain: write every line unencrypted)`;
+  hackerpot store rekey [--plain]        Re-seal the file store, its archives, the triage file and
+                                         the honeytoken registry file under the current key; with
+                                         [store.file] kms, under a new data key first
+                                         (--plain: write every line unencrypted)`;
 
 interface Io {
   out: (text: string) => void;
@@ -249,6 +254,21 @@ async function rekeyCommand(config: HackerpotConfig, argv: string[], io: Io): Pr
   }
 }
 
+/**
+ * Every file sealed with the file store's key: the hit log and its archives, the triage file and
+ * the honeytoken registry file, whichever are configured.
+ */
+function sealedFiles(config: HackerpotConfig): string[] {
+  const out: string[] = [];
+  if (config.store.file.enabled) {
+    const path = effectiveFilePath(config);
+    out.push(...listArchives(path).reverse(), path);
+  }
+  if (config.triage.enabled && config.triage.store === "file" && existsSync(config.triage.path)) out.push(config.triage.path);
+  if (config.honeytokens.enabled && config.honeytokens.backend === "file" && existsSync(config.honeytokens.path)) out.push(config.honeytokens.path);
+  return out;
+}
+
 /** `hackerpot store <decrypt|rekey> …`. Resolves to the exit code. */
 export async function storeCommand(config: HackerpotConfig, argv: string[], io: Io = defaultIo): Promise<number> {
   const [verb, ...rest] = argv;
@@ -275,13 +295,23 @@ export async function storeCommand(config: HackerpotConfig, argv: string[], io: 
     const plain = rest.includes("--plain");
     const extra = rest.filter((arg) => arg !== "--plain");
     if (extra.length > 0) throw new ConfigError(`store rekey: unexpected argument "${extra[0]}"`);
-    if (!config.store.file.enabled) throw new ConfigError("store rekey: no [store.file] is configured");
+    const segments = sealedFiles(config);
+    if (segments.length === 0) throw new ConfigError("store rekey: no [store.file] is configured (nor a triage or honeytoken registry file sealed with its key)");
     const encryption = fileEncryption(config);
+    const kms = config.store.file.kms !== "";
     if (!plain && encryption?.key === undefined) throw new ConfigError("store rekey: [store.file] encrypt is off or has no key; set encrypt = true with a key, or pass --plain to decrypt everything");
     if (!encryption) throw new ConfigError("store rekey --plain: no key is configured to read encrypted lines with");
-    const cipher = new RecordCipher(encryption);
-    const path = config.store.file.path;
-    const segments = [...listArchives(path).reverse(), path];
+    let cipher = new RecordCipher(encryption);
+    // With a key service a rekey is a rotation: a new data key becomes current, the old one is
+    // kept retired (decrypt-only) in the key file until every line is re-sealed, then dropped.
+    let rotated: string | undefined;
+    if (kms && !plain) {
+      const resolver = new SecretResolver(config.secrets);
+      const rotation = await rotateDataKey(config, new KeyService(resolver.providers));
+      cipher = new RecordCipher({ key: rotation.key, oldKeys: [...(encryption.oldKeys ?? []), ...(encryption.key !== undefined ? [encryption.key] : []), ...rotation.previous] });
+      rotated = rotation.id;
+      io.err(`made data key ${rotation.id} with ${config.store.file.kms}; the previous one is kept retired in ${rotation.path} until this rekey completes\n`);
+    }
     let changed = 0;
     let unreadable = 0;
     let files = 0;
@@ -299,6 +329,17 @@ export async function storeCommand(config: HackerpotConfig, argv: string[], io: 
       if (result.rewritten) files += 1;
     }
     io.err(`${changed} line(s) ${plain ? "decrypted" : `re-sealed under key ${cipher.keyId}`} across ${files} of ${segments.length} file(s)${unreadable > 0 ? `; ${unreadable} line(s) could not be opened and were left as they were` : ""}\nRun this with the service stopped: a live writer appending meanwhile would race the rewrite.\n`);
+    if (rotated !== undefined) {
+      // A Redis honeytoken registry is sealed with the same key and is not rewritten here, so
+      // the retired key stays until its entries have been re-planted or retired.
+      const redisRegistry = config.honeytokens.enabled && config.honeytokens.backend === "redis";
+      if (unreadable === 0 && !redisRegistry) {
+        const dropped = pruneRetiredDataKeys(config);
+        if (dropped > 0) io.err(`dropped ${dropped} retired data key(s) from the key file; backups made before this rekey carry their own key and still open\n`);
+      } else {
+        io.err(`kept the retired data key(s): ${redisRegistry ? "the Redis honeytoken registry is sealed with them and is not rewritten by this command" : "some lines could not be opened"}\n`);
+      }
+    }
     return unreadable > 0 ? 1 : 0;
   }
   io.err(`${verb === undefined ? "store: expects a command" : `store: unknown command "${verb}"`}\n\n${STORE_USAGE}\n`);

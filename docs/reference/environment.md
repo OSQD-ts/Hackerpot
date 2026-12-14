@@ -31,6 +31,7 @@ exactly as a bad key in the file would be.
 | `SENSOR_SITE` | `[sensor] site` | |
 | `SENSOR_TAGS` | `[sensor] tags` | comma-separated; **replaces** the list |
 | `SENSOR_TENANT` | `[sensor] tenant` | the customer this sensor belongs to |
+| `HACKERPOT_REPLICA_ID` | `[cluster] replica_id` | this replica's name in the [cluster lease](../operations/high-availability.md); the Helm chart sets the pod name |
 
 ## Stores and detection
 
@@ -57,6 +58,7 @@ Keys belong here rather than in a file baked into an image. See
 | `PRIVACY_PREVIOUS_KEYS` | `[privacy] previous_keys` | comma-separated keys used before `PRIVACY_KEY`, newest first; looked up during a [rotation](../operations/privacy.md#rotating-the-key), never written with |
 | `HIT_LOG_KEY` | `[store.file] key` | 32 bytes, 64 hex characters or base64; replaces `key_file` |
 | `HIT_LOG_OLD_KEYS` | `[store.file] old_keys` | comma-separated retired keys, used only to read |
+| `HIT_LOG_KMS` | `[store.file] kms` | experimental; a key service reference such as `vault-transit:transit/hackerpot`; replaces `key` and `key_file`, and is refused together with `HIT_LOG_KEY` |
 
 ## Reputation lookups
 
@@ -69,6 +71,19 @@ See [reputation lookups](../operations/reputation.md).
 
 The checks run after the environment is applied: `[reputation]` enabled with no provider enabled,
 AbuseIPDB without a key, or GreyNoise enterprise without one is a startup error naming the variable.
+
+## Block push
+
+See [block push](../responses/block-push.md).
+
+| Variable | Overrides | Notes |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | `[blockpush.cloudflare] api_token` | used only when the file leaves it empty; required when the Cloudflare connector is enabled, from either source |
+| `AWS_REGION`, `AWS_DEFAULT_REGION` | `[blockpush.aws] region` | read when both it and `[secrets.aws] region` are empty |
+
+The AWS and Azure connectors log in with the [`[secrets.aws]` and `[secrets.azure]`](#secret-references-and-providers)
+credentials and their variables. A Cloudflare connector with no token, or `[blockpush.edl]` with
+`[management]` off, is a startup error.
 
 ## Management API
 
@@ -89,6 +104,14 @@ AbuseIPDB without a key, or GreyNoise enterprise without one is a startup error 
 | --- | --- | --- |
 | `MANAGEMENT_URL` | the management API to ask | also `--management-url`; default: this config's `[management]` listener |
 | `MANAGEMENT_API_KEY` | the key to ask with | also `--api-key`; one with `policy:read`, or `policy:write` to roll back. See [the CLI](../testing/cli.md#policy) |
+
+`hackerpot operator` reads its own, which configure nothing in the service:
+
+| Variable | Means | |
+| --- | --- | --- |
+| `WATCH_NAMESPACE` | the one namespace to watch | also `--namespace`; empty or unset watches every namespace. See [the operator](../integration/operator.md#running-it) |
+| `KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT` | the API server, inside a cluster | set by Kubernetes; with them the service-account token and CA are used |
+| `KUBECONFIG` | a JSON kubeconfig, outside a cluster | also `--kubeconfig`; the first path of a list |
 
 The management API enabled with no keys, from either source, is a startup error, unless
 `client_cert_auth_only` lets a certificate replace them. The TLS pairing rules the file gets are
@@ -143,6 +166,7 @@ Dashboard credentials belong in the environment rather than in a file baked into
 | `DASHBOARD_USERNAME` | `[dashboard] username` | basic auth; needs a password |
 | `DASHBOARD_PASSWORD` | `[dashboard] password` | basic auth; the username may come from the file |
 | `DASHBOARD_OIDC_CLIENT_SECRET` | `[dashboard.oidc] client_secret` | the single sign-on client secret; required here or in the file when `token_endpoint_auth` names a secret method |
+| `DASHBOARD_SCIM_TOKEN` | `[dashboard.scim] token` | the SCIM bearer token, at least 32 characters; replaces `token_sha256`. Required here or in the file when `[dashboard.scim]` is enabled |
 | `DASHBOARD_ALLOWED_HOSTS` | `[dashboard] allowed_hosts` | comma-separated; the public name behind a reverse proxy |
 | `DASHBOARD_ALLOWED_CLIENTS` | `[dashboard] allowed_clients` | comma-separated addresses or CIDRs |
 | `DASHBOARD_MANAGEMENT_URL` | `[dashboard] management_url` | for `hackerpot dashboard`; also `--management-url` |

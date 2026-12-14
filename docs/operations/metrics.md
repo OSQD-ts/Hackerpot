@@ -119,6 +119,9 @@ without TLS the listener starts and warns. In the library, pass `tls: { cert, ke
 | `hackerpot_triage_open` | gauge | triage records that are `new` or `acknowledged` |
 | `hackerpot_triage_suppressed_total` | counter | hits a [suppression](triage.md#suppressions) covered: recorded and scored, not alerted |
 | `hackerpot_triage_suppressions` | gauge | live suppressions |
+| `hackerpot_blockpush_pushed_total{connector}`, `_removed_total{connector,reason}`, `_failed_total{connector}`, `_dropped_total{connector}`, `_calls_total{connector}`, `_throttled_total{connector}` | counter | [block push](../responses/block-push.md): addresses added and removed (`expired`, `evicted`, `manual`), vendor calls that failed, batches dropped after `max_attempts`, calls made, flushes held back by `max_calls_per_minute`. With `[blockpush]` on; management API only |
+| `hackerpot_blockpush_entries{connector}`, `_queued{connector}`, `_dry_run{connector}`, `hackerpot_blockpush_pending` | gauge | entries on each list, changes waiting for the next flush, 1 for a dry-run connector, candidates awaiting approval |
+| `hackerpot_blockpush_skipped_total{reason}` | counter | hits not pushed, by the first test they failed (`no-proof`, `never-block`, `allowlisted`, `crawler`, `low-score`, `unsupported`, `held-back`, `pending-full`, `not-ip`) |
 | `hackerpot_build_info{version,config_hash,sensor,site}` | gauge | always 1: the running version, the [configuration hash](fleet.md#status-drift-and-skew), the sensor id and its site, for joining any series to a sensor and spotting version skew and configuration drift. Standalone; an embedded `ManagementServer` reports its own version and sensor id with an empty hash |
 | `hackerpot_ready` | gauge | 1 while `/ready` would answer 200, 0 otherwise; on the management API, the metrics listener and the OTLP push |
 | `hackerpot_readiness_check{check}` | gauge | each [readiness](management-api.md#readiness) check, 1 passing and 0 failing, by the same coarse names `/ready` shows (`store`, `listener:http`, `shutdown`) |
@@ -126,7 +129,12 @@ without TLS the listener starts and warns. In the library, pass `tls: { cert, ke
 | `hackerpot_webhook_dropped_total{source}` | counter | webhook deliveries dropped at a hook's in-flight cap: `webhooks` for top-level `[[webhooks]]`, `management` for `[[management.webhooks]]` |
 | `hackerpot_store_errors_total` | counter | store operations that failed: a hit not recorded, a prior score not read, a connection lost. Standalone; present from the first scrape |
 | `hackerpot_retention_sweep_failures_total` | counter | [retention](privacy.md#retention) sweeps that failed and will be retried next tick. Standalone |
+| `hackerpot_cluster_leader` | gauge | 1 on the replica holding the [cluster lease](high-availability.md#the-leader-lease), 0 on the others; never feeds `/ready`. With `[cluster]` on |
+| `hackerpot_cluster_lease_acquired_total`, `hackerpot_cluster_lease_lost_total` | counter | leases this replica acquired, and lost (taken over, or expired while Redis was unreachable). With `[cluster]` on |
+| `hackerpot_cluster_jobs_skipped_total`, `hackerpot_cluster_redis_errors_total` | counter | once-only job ticks skipped because another replica leads; lease calls that failed. With `[cluster]` on |
+| `hackerpot_paging_shared_fallbacks_total` | counter | [shared paging](high-availability.md#shared-paging-groups) calls to Redis that failed, each falling back to this replica's own groups. With `[cluster]` on |
 | `hackerpot_oplog_write_errors_total` | counter | [operator-log](operator-log.md) entries that could not be written; present when `[oplog] path` is set |
+| `hackerpot_dashboard_refusals_total{kind,reason}` | counter | experimental: the standalone service's dashboard refusing a [SAML](single-sign-on.md#saml-20) sign-in (`kind="saml"`, reason `signature`, `wrapping`, `audience`, `replay`, `expired`, `unsigned`, `sha1`, `encrypted`, `state`, `no-role`, ...), a [SCIM](scim.md) request (`kind="scim"`, `token` or the HTTP status), or a sign-in the SCIM directory turned away (`kind="directory"`, `not-provisioned`, `inactive`, `ambiguous`, `unavailable`). Present while the dashboard runs; series appear with their first refusal |
 | `hackerpot_active_blocks` | gauge | standalone: current blocklist size |
 | `hackerpot_tracked_ips` | gauge | standalone: addresses with an activity window |
 

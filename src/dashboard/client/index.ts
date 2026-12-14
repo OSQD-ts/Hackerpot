@@ -10,6 +10,7 @@ import { fmtClock, fmtCompact } from "./format.js";
 import { clearQuery, incidentTotal, initIncidents, loadIncidents, prependIncident, renderIncidentRows, setDetectorOptions, showAddress } from "./incidents.js";
 import { loadSuppressions, loadTriage, renderNoisy, renderSuppressions, triageOn } from "./triage.js";
 import { renderHoneytokens } from "./honeytokens.js";
+import { casesOn, followCaseHash, initCases, loadCases, renderCases } from "./cases.js";
 import { initIntel, renderActors, renderIoc, renderMetrics, renderNotices, renderSessions } from "./lists.js";
 import { renderOverview } from "./overview.js";
 import { canPreviewPolicy, initPolicy, renderPolicyChanges } from "./policy.js";
@@ -101,6 +102,10 @@ function renderTab(tab: TabName): void {
   }
   if (tab === "suppressions") {
     renderSuppressions();
+    return;
+  }
+  if (tab === "cases") {
+    renderCases();
     return;
   }
   if (!dirty.has(tab) || tab === "policy" || !SECTIONS[tab]) return;
@@ -222,6 +227,7 @@ async function loadEverything(): Promise<void> {
   if (SECTIONS.incidents) jobs.push(loadIncidents());
   // Statuses before the rows are drawn below, so a row never shows `new` for a moment and then flips.
   if (triageOn()) jobs.push(loadTriage(), loadSuppressions());
+  if (casesOn()) jobs.push(loadCases());
   if (SECTIONS.intel) {
     jobs.push(
       attempt("/api/metrics", getText, (text) => {
@@ -528,10 +534,11 @@ function showTab(name: TabName, options: { focus?: boolean; push?: boolean } = {
   if (isSideTab(target) && sideStale) void loadSide(target);
   if (target === "fleet" && options.push === true) void loadFleet();
   if (target === "honeytokens" && options.push === true) void loadHoneytokens();
+  if (target === "cases" && options.push === true) void loadCases();
 }
 
 function initTabs(): void {
-  available = availableTabs(SECTIONS, canPreviewPolicy(), triageOn());
+  available = availableTabs(SECTIONS, canPreviewPolicy(), triageOn(), casesOn());
   available.forEach((tab, index) => {
     const button = $(`tab-${tab}`);
     button.addEventListener("click", () => showTab(tab, { push: true }));
@@ -555,6 +562,7 @@ function initTabs(): void {
         app.renderIncidents();
       }
       if (tab !== undefined && tab !== state.tab) showTab(tab);
+      if (tab === "cases") followCaseHash(location.hash);
     };
     addEventListener("hashchange", follow);
     addEventListener("popstate", follow);
@@ -567,13 +575,13 @@ function initTabs(): void {
  */
 function applySections(): void {
   for (const tab of TAB_ORDER) {
-    if (tab === "policy" ? canPreviewPolicy() : tab === "suppressions" ? triageOn() : tab === "reference" || SECTIONS[tab]) continue;
+    if (tab === "policy" ? canPreviewPolicy() : tab === "suppressions" ? triageOn() : tab === "cases" ? casesOn() : tab === "reference" || SECTIONS[tab]) continue;
     maybe(`tab-${tab}`)?.remove();
     maybe(`pane-${tab}`)?.remove();
   }
   for (const node of all("[data-needs]")) {
     const needs = node.dataset["needs"];
-    if (isTabName(needs) && needs !== "policy" && needs !== "reference" && needs !== "suppressions" && !SECTIONS[needs]) node.remove();
+    if (isTabName(needs) && needs !== "policy" && needs !== "reference" && needs !== "suppressions" && needs !== "cases" && !SECTIONS[needs]) node.remove();
   }
   if (availableTabs(SECTIONS).length === 0) {
     const main = $("hp-main");
@@ -740,12 +748,15 @@ function start(): void {
     });
   }
   if (SECTIONS.intel) initIntel();
+  initCases();
 
   // A paging or ticketing alert links to `#incidents?id=<id>`: that incident opens expanded.
   const linked = isEmbedded() ? undefined : incidentFromHash(location.hash);
   if (linked !== undefined) state.openIncidents.add(linked);
   const first = initialTab();
   if (first !== undefined) showTab(first);
+  // An escalation links to `#cases?id=c_…`: that case opens in the detail panel.
+  if (first === "cases" && !isEmbedded()) followCaseHash(location.hash);
   drawStatus();
 
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;

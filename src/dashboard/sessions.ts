@@ -24,6 +24,10 @@ export interface Session {
   idToken: string | undefined;
   created: number;
   lastSeen: number;
+  /** The SCIM directory's id for this person, when sign-in went through the directory. */
+  directoryId?: string;
+  /** Epoch ms past which the session ends however busy: a SAML assertion's SessionNotOnOrAfter. */
+  until?: number;
 }
 
 export class SessionStore {
@@ -42,10 +46,12 @@ export class SessionStore {
   }
 
   /** Starts a session; returns the opaque id for the cookie. */
-  create(identity: DashboardIdentity, idToken: string | undefined): { id: string; session: Session } {
+  create(identity: DashboardIdentity, idToken: string | undefined, extra: { directoryId?: string | undefined; until?: number | undefined } = {}): { id: string; session: Session } {
     const id = randomBytes(32).toString("base64url");
     const now = this.clock.now();
     const session: Session = { identity, csrf: randomBytes(24).toString("base64url"), idToken, created: now, lastSeen: now };
+    if (extra.directoryId !== undefined) session.directoryId = extra.directoryId;
+    if (extra.until !== undefined) session.until = extra.until;
     this.sessions.set(digest(id), session);
     while (this.sessions.size > this.capacity) {
       const oldest = this.sessions.keys().next().value;
@@ -62,7 +68,7 @@ export class SessionStore {
     const session = this.sessions.get(key);
     if (session === undefined) return undefined;
     const now = this.clock.now();
-    if (now - session.lastSeen >= this.idleMs || now - session.created >= this.maxMs) {
+    if (now - session.lastSeen >= this.idleMs || now - session.created >= this.maxMs || (session.until !== undefined && now >= session.until)) {
       this.sessions.delete(key);
       return undefined;
     }
@@ -77,6 +83,17 @@ export class SessionStore {
     const session = this.sessions.get(key);
     this.sessions.delete(key);
     return session;
+  }
+
+  /** Ends every session the predicate picks; returns how many. For a person deprovisioned. */
+  deleteWhere(predicate: (session: Session) => boolean): number {
+    let ended = 0;
+    for (const [key, session] of this.sessions) {
+      if (!predicate(session)) continue;
+      this.sessions.delete(key);
+      ended += 1;
+    }
+    return ended;
   }
 
   clear(): void {

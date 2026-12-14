@@ -53,12 +53,17 @@ For contributors, `npm test` runs the Vitest suites, including:
 - **the corpus test** (`tests/corpus.test.ts`): every labelled case in-process, failing if a default
   detector has no hostile case expecting it;
 - **the public-API pin** (`tests/public-api.test.ts`): the exact list of exports;
+- **the fuzz corpus and smoke** (`tests/fuzz/fuzz.test.ts`): every input the [fuzzer](fuzzing.md) ever
+  saved, replayed, and a few seconds of fresh seeded input against every parser and emulator;
 - detectors, stores, the config parser, the protocol honeypots, the management API, webhooks, the
   dashboard server, and the hardening rounds.
 
 [The integration suite](integration.md) runs the stores, the sinks, single sign-on and the Helm chart
 against real Redis, Elasticsearch, Kafka, Keycloak, an OpenTelemetry Collector, syslog-ng and a kind
 cluster, kept out of `npm test` because it needs Docker.
+
+`npm run fuzz` runs the [fuzzer](fuzzing.md) for longer: hostile input against the honeypot's own
+parsers, emulators and formatters, seeded so any finding replays. It runs nightly in CI.
 
 `npm run bench:guard` holds the request path to performance budgets, as ratios against a reference loop
 so any machine works. `npm run check:package` packs the tarball, installs it into an empty project and
@@ -68,4 +73,5 @@ loads it as ESM, CommonJS and a command. See [CONTRIBUTING.md](../../CONTRIBUTIN
 
 - [The command line](cli.md) · [Replaying your logs](replay.md) · [The corpus](corpus.md)
 - [Integration tests](integration.md) — the same components against real backends and a cluster
+- [Fuzzing](fuzzing.md) — the parsers and emulators under hostile input
 - [Shadow mode](../detection/shadow-mode.md)

@@ -9,6 +9,11 @@ Incidents, API responses, webhook payloads, and live-feed messages.
 Every shape here is attacker-influenced somewhere: paths, headers, bodies, reasons that quote them.
 Render them as text, never as markup.
 
+The management API's answers are also described as JSON Schema in its
+[OpenAPI document](../operations/management-api.md#the-openapi-document)
+(`components.schemas`: `Incident`, `Session`, `Actor`, `Stats`, `StreamMessage` and the rest),
+checked against a real server's answers by the test suite.
+
 ## The incident
 
 An **incident** is a `HoneypotHit`. It is exactly what the store holds, `GET /incidents/:id` returns, the
@@ -197,11 +202,12 @@ records the route it asked for).
 ```jsonc
 // GET /incidents/:id/triage, PATCH …, POST …/comments → { "triage": record }
 {
-  "target": "incident:86610780-8cbe-449d-aa2d-f2602b5b2f53",  // or "case:ip:<address>", "case:actor:<fingerprint>"
+  "target": "incident:86610780-8cbe-449d-aa2d-f2602b5b2f53",  // or "case:ip:<address>", "case:actor:<fingerprint>", "case@<tenant>:ip:<address>"
   "kind": "incident",                                           // or "case"
   "status": "acknowledged",                                     // new | acknowledged | false_positive | resolved
   "owner": "jo",                                                // when set
   "detector": "decoy-path", "ip": "203.0.113.7",                // copied from the incident
+  "tenant": "acme",                                             // the incident's sensor.tenant, when it has one
   "createdAt": "…", "updatedAt": "…", "updatedBy": "soc-key",
   "comments": [{ "id": "…", "author": "soc-key", "at": "…", "text": "our scanner" }]
 }
@@ -209,7 +215,7 @@ records the route it asked for).
 
 `GET /triage` answers `{ "records": [...] }` with the same fields minus `comments`, plus
 `commentCount`. An incident with no record answers a fresh `new` one. `GET /suppressions` answers
-`{ "suppressions": [{ "id", "detector", "path"?, "address"?, "fingerprint"?, "reason", "author",
+`{ "suppressions": [{ "id", "detector", "path"?, "address"?, "fingerprint"?, "tenant"?, "reason", "author",
 "createdAt", "expiresAt" }] }`. Comments and reasons are free text typed by operators. An erasure
 report gains `{ "store": "triage", "removed": n, "scores": 0 }` and an export `"triage": [records]`.
 See [incident triage](../operations/triage.md).
@@ -314,7 +320,7 @@ an export holds only those tenants' records, and an erasure reaching any other r
   "match": "substring",                   // path, substring or sha256: how it is watched
   "fingerprint": "3f9a0c1d22b4",          // the only name the material ever has outside the registry
   "location": "github.com/acme/billing/.env",
-  "owner": "platform",                    // owner, system, tags, expiresAt: when given
+  "owner": "platform",                    // owner, system, tenant, tags, expiresAt: when given
   "createdAt": "2026-12-13T09:00:00.000Z",
   "status": "triggered",                  // active, triggered or retired
   "firstUsedAt": "2026-12-13T10:04:10.000Z",
@@ -432,7 +438,7 @@ line with the identity flattened (`identity`, `role`, `via`) and the event's kin
 | --- | --- |
 | `kind` | `login` and `logout` (single sign-on sessions), `login-failed` (a refused sign-in: a token that failed a check, groups mapping to no role, a wrong password, identity headers from an untrusted peer), `denied` (a control the role does not include) |
 | `address` | the socket peer |
-| `identity` | `{ name, role, via }` when the dashboard could tell who; `via` is `none`, `basic`, `token`, `authorize`, `oidc` or `forward-auth` |
+| `identity` | `{ name, role, via }` when the dashboard could tell who; `via` is `none`, `basic`, `token`, `authorize`, `oidc`, `saml` or `forward-auth` |
 | `reason` | for `login-failed` and `denied`, a sentence |
 | `control` | for `denied`: `testRequest`, `previewPolicy`, `editPolicy` or `savedFilters` |
 

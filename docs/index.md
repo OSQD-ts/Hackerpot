@@ -43,6 +43,7 @@ Read these once and everything else follows from them.
 | [Verifying crawlers](detection/verification.md) | Forward-confirmed reverse DNS and the address ranges operators publish. |
 | [Shadow mode](detection/shadow-mode.md) | Run a detector on real traffic without letting it decide anything. |
 | [Writing a detector](detection/writing-a-detector.md) | The contract, the rules, and the tests a new detector has to pass. |
+| [Rules as code](detection/rules-as-code.md) | The signatures as Sigma rules, and signed, tested rule packs loaded at startup. |
 
 ## Responses
 
@@ -52,6 +53,7 @@ Read these once and everything else follows from them.
 | [Response actions](responses/actions.md) | All twelve, with every option and what each costs you as well as the attacker. |
 | [Writing a policy](responses/policy.md) | The default ladder, `respondWith`, and a policy of your own. |
 | [Writing a response](responses/writing-a-response.md) | The action contract and the resource bounds a new one must keep. |
+| [Block push](responses/block-push.md) | Proven attackers onto your Cloudflare list, AWS WAF IP set, Azure WAF rule or firewall feed, with expiry and approval. |
 
 ## Protocol honeypots
 
@@ -71,7 +73,8 @@ Read these once and everything else follows from them.
 | [Operations overview](operations/index.md) | What to watch, and where each signal goes. |
 | [The dashboard](operations/dashboard.md) | The operator view: what it shows and every option it takes. |
 | [Embedding it](operations/embedding.md) | `<hackerpot-dashboard>` inside a page you already have. |
-| [Single sign-on](operations/single-sign-on.md) | The dashboard behind OpenID Connect or a forward-auth proxy, with roles from your provider. |
+| [Single sign-on](operations/single-sign-on.md) | The dashboard behind OpenID Connect, SAML 2.0 or a forward-auth proxy, with roles from your provider. |
+| [SCIM provisioning](operations/scim.md) | Your identity provider creates and deactivates the people who may sign in; deactivation ends their sessions. |
 | [Management API](operations/management-api.md) | REST and the live WebSocket feed over captured incidents. |
 | [Webhooks](operations/webhooks.md) | Signed pushes, retries, dedupe, throttles and redaction. |
 | [Alert sinks](operations/alert-sinks.md) | Slack, Discord, and syslog or CEF for a SIEM. |
@@ -83,14 +86,19 @@ Read these once and everything else follows from them.
 | [Stores](operations/stores.md) | Memory, file with rotation, Redis, Elasticsearch, composites, and querying. |
 | [Privacy and data governance](operations/privacy.md) | Pseudonymised addresses, retention by age, access and erasure requests, an encrypted hit log. |
 | [Secrets and key rotation](operations/secrets.md) | Secrets from files, Vault, AWS, Google and Azure, and a rotation runbook for each. |
+| [Backup and restore](operations/backup.md) | A verified, sealed bundle of what an installation keeps, and the restore drill. |
+| [Data residency](operations/residency.md) | Refusing endpoints outside the agreed region, and what that check cannot prove. |
 | [Threat intel](operations/threat-intel.md) | Consuming peer IOC feeds without becoming an amplifier. |
 | [Intel export](operations/intel-export.md) | STIX 2.1, a read-only TAXII 2.1 server, and MISP events and feeds. |
 | [Firewall enforcement](operations/firewall.md) | Pushing blocks to iptables, nftables or a WAF, safely. |
 | [Runtime changes](operations/runtime-changes.md) | SIGHUP reload, `reconfigure()`, and what needs a restart. |
+| [High availability](operations/high-availability.md) | Several replicas behind a load balancer: one leader for the once-only jobs, one page per attack. |
 | [Running many sensors](operations/fleet.md) | Sensor identity, `GET /sensor`, the config hash, and one dashboard over a fleet. |
+| [Supply chain](operations/supply-chain.md) | SLSA Level 3 provenance, signatures, SBOMs and reproducible builds, with the commands that verify them. |
 | [FIPS mode](operations/fips.md) | Approved cryptography only, every use of it audited, and a refusal without a FIPS provider. |
 | [Compliance evidence](operations/compliance.md) | An evidence pack for auditors, with a SOC 2 and ISO 27001 control mapping. |
 | [Incident triage](operations/triage.md) | Status, owner and comments on incidents, and expiring suppressions for known traffic. |
+| [Case management](operations/cases.md) | Explicit cases with merge and split, response-time targets that escalate, and assignment rules. |
 
 ## Integrating it
 
@@ -113,6 +121,7 @@ Read these once and everything else follows from them.
 | [Replaying your own logs](testing/replay.md) | What the detectors would have made of yesterday. |
 | [Try it locally](testing/try-it.md) | The demo, the simulator and the dashboard on your own machine. |
 | [Integration tests](testing/integration.md) | The stores, sinks, sign-in and Helm chart against real Redis, Elasticsearch, Kafka, Keycloak, a collector and a cluster. |
+| [Fuzzing](testing/fuzzing.md) | Seeded hostile input against every parser, emulator and formatter, replayed in the test suite and run nightly. |
 
 ## Reference
 
