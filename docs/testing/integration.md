@@ -41,10 +41,12 @@ its variables. With `HP_IT_REQUIRE=1`, as CI runs it, a missing variable fails t
 | --- | --- | --- |
 | `redis.test.ts` | Redis 7.4.7 | `HP_IT_REDIS_URL` |
 | `elastic.test.ts` | Elasticsearch 8.19.10, security on | `HP_IT_ELASTIC_URL`, `HP_IT_ELASTIC_PASSWORD` |
+| `postgres.test.ts` | PostgreSQL 17.7, and `pg` installed beside the checkout (`npm install --no-save pg`) | `HP_IT_POSTGRES_URL` |
 | `kafka.test.ts` | Apache Kafka 3.9.2, KRaft | `HP_IT_KAFKA_BROKERS`, `HP_IT_KAFKA_SASL_BROKERS` |
 | `collector.test.ts` | OpenTelemetry Collector contrib 0.142.0 | `HP_IT_OTLP_URL`, `HP_IT_OTLP_FILE`, `HP_IT_SPLUNK_URL`, `HP_IT_SPLUNK_FILE` |
 | `oidc-keycloak.test.ts` | Keycloak 26.5.0 | `HP_IT_OIDC_ISSUER` |
 | `syslog-tls.test.ts` | syslog-ng 4.11.0 | `HP_IT_SYSLOG_TLS`, `HP_IT_SYSLOG_CA`, `HP_IT_SYSLOG_FILE` |
+| `clickhouse.test.ts` | any ClickHouse server you point it at; not in the compose stack yet | `HP_IT_CLICKHOUSE_URL`, optionally `HP_IT_CLICKHOUSE_USER`, `HP_IT_CLICKHOUSE_PASSWORD` |
 
 ## What each suite proves
 
@@ -55,6 +57,15 @@ through a backlog larger than one pass; erasure removes one address's entries by
 score key and nothing else; and the readiness ping answers false at once on a connection that is
 not up.
 
+**ClickHouse.** Each run works in a database of its own and drops it afterwards. The DDL and both
+migrations are accepted, a second store applies nothing again, and the TTL reconcile reads the
+server's `engine_full`. Write, read oldest first, every pushed-down filter (an address holding a
+quote included), the empty tenant list matching nothing, the score sum, the `/stats` aggregates
+whole and per tenant, `timeline()` and `top()`. An annotation is merged on read, an export finds
+the subject, and both erase modes remove its rows, which shows the server substitutes parameters
+in mutations too. The unit suite (`tests/clickhouse.test.ts`) covers the same surface against a
+local fake that records every statement.
+
 **Elasticsearch, both schemas.** The suite signs in as `elastic` only to create API keys and to
 read back what the store did. The store runs under a key holding exactly the privileges
 [the stores page lists](../operations/stores.md#the-privileges-its-key-needs), so a request that
@@ -64,6 +75,15 @@ export and erasure, and the readiness probe (missing index, existing index, refu
 unreachable node). The ECS schema also checks the installed template and mapping, that an IPv6
 source is stored as an `ip` and found again, and that a key without `manage_index_templates`
 reports the refusal and still records.
+
+**PostgreSQL.** `PostgresStore` loads the real optional `pg` by dynamic import. Two stores migrate
+one table at the same moment and the migrations table shows each version once, which is the
+advisory lock at work. Then: batched writes read back oldest first, every filter pushed down
+(including an address carrying a quote and a `DROP TABLE`, which arrives as a parameter and matches
+itself), a hit with NUL bytes and a lone surrogate written rather than failing its batch, the
+background score lookup from a second store, a late annotation, export and erasure, retention that
+drops a ten-day-old partition and keeps today's, and the readiness probe against a live and an
+unreachable server.
 
 **Kafka.** `KafkaSink` is built without a producer, so it loads the real optional `kafkajs` by
 dynamic import, the way a deployment does. An ordinary consumer reads back what it produced: one
@@ -133,6 +153,10 @@ other platforms put the three on `PATH`). The Calico manifest is pinned and chec
 Nothing is installed system-wide. A run takes 5 to 10 minutes, most of it the image build and
 Calico starting, and the cluster needs about 2 GB of memory.
 
+The [Kubernetes operator](kubernetes-operator.md) has a script of its own,
+`deploy/operator/it.sh`, against a separate kind cluster: a HoneypotSensor reconciled to a running
+pod as uid 65532, its status following the spec, and everything it owned removed when it is deleted.
+
 ## The image, the release steps, FIPS and the browsers
 
 Each a script that needs only Docker, downloads what it needs into `.integration/` (pinned, checked
@@ -140,6 +164,7 @@ against published SHA-256 sums or by image digest), and touches nothing outside 
 
 ```bash
 bash scripts/image-it.sh          # the image run hardened: listeners, /ready, healthcheck, /data, uid, no shell, seccomp
+bash scripts/arm64-it.sh          # the same checks on the linux/arm64 image, under QEMU (docs/testing/arm64.md)
 bash scripts/supply-chain-it.sh   # build, SBOM, provenance, syft, cosign sign/attest/verify against a local registry
 bash scripts/repro-check.sh       # package and image built twice, byte-for-byte compared
 bash scripts/fips-it.sh           # Node 22 with the OpenSSL 3.1.2 FIPS provider: tests/fips.test.ts and tests/integration/fips.test.ts
@@ -151,6 +176,23 @@ What they check, and what they found, is in [supply chain](../operations/supply-
 `tests/integration/fips.test.ts` skips itself unless `HP_IT_FIPS=1`, which only `scripts/fips-it.sh`
 sets, so the backends job's `HP_IT_REQUIRE=1` does not demand a FIPS provider.
 
+## Upgrade and rollback
+
+```bash
+bash scripts/upgrade-it.sh          # the newest tag before HEAD against this checkout
+bash scripts/upgrade-it.sh v0.4.0   # a named release
+```
+
+The previous release is unpacked from git into `.integration/upgrade/<tag>`, gets its own
+`npm ci` (`HP_IT_UPGRADE_DEPS=link` reuses this checkout's `node_modules` instead, offline), and
+`tests/integration/upgrade.test.ts` runs both over one data directory: the previous release
+records probes and writes through the API, this checkout starts on the same data under the same
+config file and must read all of it, starts again with every section it knows and writes more,
+and then the previous release starts on that data again. `HP_IT_REDIS_URL` adds Redis as the hit
+store's shared half. The suite skips itself unless `HP_IT_UPGRADE_FROM` is set. What it found
+and what a rollback costs is in [upgrading](../start/upgrading.md#tested-upgrade-paths); the fast
+variant, this checkout on both sides, runs in `npm test` (`tests/upgrade.test.ts`).
+
 ## In CI
 
 [`.github/workflows/integration.yml`](../../.github/workflows/integration.yml) runs on every push to
@@ -160,7 +202,10 @@ main, every pull request, nightly, and on demand:
 | --- | --- |
 | `backends` | `integration-up.sh`, then `npm run test:integration` with `HP_IT_REQUIRE=1` |
 | `helm` | `helm-it.sh` with the pinned tools, ignoring the runner's own |
+| `operator` | `deploy/operator/it.sh` in kind, with the same pinned tools ([the operator in kind](kubernetes-operator.md)) |
+| `arm64` | nightly and on demand: `arm64-it.sh`, the linux/arm64 image built and checked under QEMU ([arm64](arm64.md)) |
 | `browsers` | nightly and on demand: the browser suite in chromium, firefox and webkit (every push already runs it per engine in `ci.yml`) |
+| `upgrade` | `upgrade-it.sh` from the newest tag before HEAD, with a Redis service |
 | `supply-chain` | on demand only: the steps `docker.yml` runs on a push to main, against a registry inside the job |
 
 The backends come from the compose file rather than GitHub `services:`, because services start
@@ -172,11 +217,22 @@ platforms with BuildKit's SBOM and provenance, pushes to the job's own registry,
 attached, generates the CycloneDX SBOM, signs and attests with a throwaway key, and verifies the
 signature and the attestation. With the `keyless` input it also signs through Sigstore with the
 workflow's identity, the path `docker.yml` takes, and verifies that identity; that writes the
-throwaway digest to the public Rekor log, which is why it is opt-in.
+throwaway digest to the public Rekor log, which is why it is opt-in. The release's SLSA provenance
+and npm provenance are exercised on a fork instead: see [the provenance dry run](provenance-dry-run.md).
+
+## Vendor and identity test accounts
+
+`tests/integration/vendors/` runs the block push connectors (Cloudflare, AWS WAF, Azure WAF), the
+PagerDuty adapter and `[management.jwt]` against authentik end to end, on test accounts you create.
+They need credentials no container can supply, so the `HP_IT_REQUIRE=1` CI job skips them like
+everything else unconfigured. [Vendor test accounts](vendor-suites.md) lists every variable and the
+least privilege to grant.
 
 ## Related
 
 - [Testing](index.md) — the cheaper checks, and the unit suites these complement
+- [Stores](../operations/stores.md) — Redis, Elasticsearch and PostgreSQL, and the privileges each needs
+- [Soak testing](soak.md) — several replicas on one Redis for hours
 - [Stores](../operations/stores.md) — Redis and Elasticsearch, and the privileges a key needs
 - [Alert sinks](../operations/alert-sinks.md) — Kafka, Splunk HEC, OpenTelemetry, syslog
 - [Single sign-on](../operations/single-sign-on.md) — the dashboard's OpenID Connect

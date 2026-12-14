@@ -17,6 +17,17 @@ Every command and flag, as `hackerpot --help` prints them. Exit codes: 0 success
 - `hackerpot oplog anchor`
 - `hackerpot cases`
 - `hackerpot rules`
+- `hackerpot store migrate`
+- `hackerpot store status`
+- `hackerpot playbooks`
+- `hackerpot report evidence`
+- `hackerpot changes`
+- `hackerpot access`
+- `hackerpot config diff`
+- `hackerpot kits`
+- `hackerpot archive`
+- `hackerpot holds`
+- `hackerpot backup drill`
 
 ## Help
 
@@ -27,6 +38,7 @@ hackerpot <version> — a honeypot for TypeScript servers
   hackerpot dashboard [options]        Run only the dashboard, reading a running HackerPot
   hackerpot check [options]            Validate the config and serve every response action once
   hackerpot config [options]           Print the resolved configuration as JSON
+  hackerpot config diff --live         This file against what a running node (or the fleet) runs
   hackerpot replay <log> [--json]      What the configured detectors would make of an access log
   hackerpot explain [request] [--json] Which detectors fire on one request, and why
   hackerpot detectors [options]        List the detectors the config installs
@@ -39,13 +51,20 @@ hackerpot <version> — a honeypot for TypeScript servers
   hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
   hackerpot store <command>            Decrypt or re-key the file store
   hackerpot backup <command>           Create, verify and restore a backup bundle
+  hackerpot archive <command>          List, verify, restore or replay the object-storage archive
+  hackerpot holds <command>            List, set and lift legal holds
   hackerpot residency check [--json]   Every endpoint data is sent to, and its region
   hackerpot report compliance [options] An evidence pack for auditors (read-only)
+  hackerpot report evidence [options]   A signed evidence bundle for an audit period; verify one
   hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
   hackerpot tokens <command>           Plant, list, retire and report on honeytokens
   hackerpot operator [options]         The Kubernetes operator for HoneypotSensor, HoneypotPolicy, Honeytoken
   hackerpot cases list|show            Read the case queue and a case's timeline (read-only)
   hackerpot rules <command>            Export Sigma rules; test, verify and sign rule packs
+  hackerpot playbooks <command>        List, validate and dry-run response playbooks
+  hackerpot changes <command>          List, claim, approve and reject held configuration changes
+  hackerpot access <command>           Request, approve and revoke time-limited elevation
+  hackerpot kits <command>             Deception kits: init, validate, sign, install, activate, roll back
   hackerpot --help | --version
 
 Every command takes -c, --config <path> (env: HACKERPOT_CONFIG).
@@ -106,6 +125,24 @@ report compliance options
   --api-key <key>         A key with stats:read for it (env: HACKERPOT_MANAGEMENT_API_KEY).
   Not legal advice. See docs/operations/compliance.md.
 
+report evidence options
+  hackerpot report evidence --framework soc2|iso27001 --out <bundle.tar.gz> [options]
+  --from <when>         Start of the period: an ISO-8601 instant, or a duration back
+                        from --to such as 90d. Default 90d.
+  --to <when>           End of the period, and the bundle's own time. Default now.
+  --key <pem>           Sign with this private key (Ed25519, ECDSA P-256/P-384).
+                        Default [compliance] signing_key_file, else hmac_secret, else
+                        HACKERPOT_EVIDENCE_HMAC_SECRET.
+  --backups <path>      A backup file or directory to read for recency; repeat.
+                        Default [compliance] backup_paths.
+  --sbom <file>         An SBOM or provenance file to hash into the bundle; repeat.
+  --probe-stores        Also open Redis/Elasticsearch to find their oldest record.
+  hackerpot report evidence verify <bundle> [--signer <pem>…] [--json]
+                        Check every file, the signature and the operator-log extract;
+                        exit 1 unless all hold. An HMAC key comes from
+                        HACKERPOT_EVIDENCE_HMAC_SECRET.
+  See docs/operations/compliance.md#the-evidence-bundle.
+
 privacy commands
   hackerpot privacy pseudonym <ip>       The token [privacy] key gives this address
   hackerpot privacy export <ip>          Every stored record from this address, as JSON
@@ -120,6 +157,10 @@ store commands
                                          the honeytoken registry file under the current key; with
                                          [store.file] kms, under a new data key first
                                          (--plain: write every line unencrypted)
+  hackerpot store migrate                Apply the [store.postgres] schema migrations this version needs
+                                         (under an advisory lock: safe beside running replicas)
+  hackerpot store status                 The [store.postgres] migrations applied and pending, and its
+                                         partitions; exits 1 while any is pending
 
 backup commands
   hackerpot backup create --out <file> [--hits] [--plain]
@@ -129,6 +170,32 @@ backup commands
   hackerpot backup restore <file> [--yes]
                                          Verify a bundle and say what it would replace; --yes
                                          restores it (see docs/operations/backup.md)
+  hackerpot backup drill [<file>] [--target <dir>] [--keep] [--record]
+                                         Restore the newest bundle in [backup.drill] dir (or <file>)
+                                         into a scratch directory, start an isolated service on it,
+                                         check it and time it against rto_seconds and rpo_seconds;
+                                         --record writes backup.drill to the operator log
+
+archive commands
+  hackerpot archive list [--sensor <id>] [--json]
+                                         Every manifest this sensor stored, oldest first
+  hackerpot archive verify [--sensor <id>] [--manifests-only] [--json]
+                                         Check every signature, the chain, and each object's hash,
+                                         key and record count; exit 1 on any problem
+  hackerpot archive restore <seq|from-to|all> [--out <file>] [--yes] [--sensor <id>]
+                                         Fetch, verify and open objects; --out writes the records
+                                         as JSON Lines, --yes records them into the configured stores
+  hackerpot archive replay <seq|from-to|all> [--sensor <id>] [--json]
+                                         What the configured detectors make of archived records
+
+holds commands
+  hackerpot holds list [--state active|lifted|expired] [--json]
+  hackerpot holds set --reason <text> [--ip <address>]… [--from <when>] [--to <when>]
+                      [--case <id>] [--incident <id>]… [--fingerprint <fp>] [--detector <id>]
+                      [--sensor <id>] [--site <site>] [--tenant <id>] [--expires <when>] [--by <name>]
+                                         Keep matching hits from retention and erasure
+  hackerpot holds lift <id> [--reason <text>] [--by <name>]
+                                         Release a hold; it stays on record as lifted
 
 residency commands
   hackerpot residency check [--json]     Every endpoint data is sent to, and its region
@@ -186,6 +253,47 @@ rules commands
   Options: --pack <dir|tar> (export; repeat; also exports those packs' rules);
   --packs-only (export only the packs); --strict (test: also fail on rules no test fires);
   --signer (verify: a trusted PEM public key; repeat; default: [rules] signers)
+playbooks commands
+  hackerpot playbooks list [--json]                  The playbooks [playbooks] files names
+  hackerpot playbooks validate [file…] [--json]      Parse and check them against the config (exit 1 if not)
+  hackerpot playbooks test <file> --hit <json|@file> What each playbook in the file would do, no side effects
+  Options (test): --playbook <name> (only that one); --assume <step>.<field>=<value>
+  (what an earlier step would answer, for a condition on it; repeat); --json
+
+changes commands (change control over protected configuration areas)
+  hackerpot changes list                  Pending and recent changes, newest first
+  hackerpot changes show <id>             One change and its diff (credentials redacted)
+  hackerpot changes claim <id> --note <text>
+                                          Say the change is yours; you then cannot approve it
+  hackerpot changes approve <id> [--note <text>] [--break-glass]
+  hackerpot changes reject <id> [--note <text>]
+
+access commands (time-limited elevation on the management API)
+  hackerpot access request --scope <scope> --for <30m|2h> --reason <text>
+  hackerpot access list                   Requests and grants (your own, unless you hold admin)
+  hackerpot access approve|reject|revoke <id> [--note <text>]
+  Options for changes and access: --json;
+  --management-url <url> (env: MANAGEMENT_URL; default: this config's [management] listener)
+  --api-key <key> (env: MANAGEMENT_API_KEY)
+
+config diff
+  hackerpot config diff --live [--target <url> | --fleet] [--api-key <key>] [--json]
+                          The running node's effective configuration against this file, each
+                          change marked hot (~), restart (!) or held by change control (#).
+                          --fleet: every [[dashboard.sources]] sensor, with its own key.
+                          Exit 1 when anything differs or a target cannot be read.
+kits commands
+  hackerpot kits init <dir> [--name <name>]          Write a kit scaffold to start from
+  hackerpot kits validate <kit> [--signer <pem>…]    Check a kit: signature, schema, limits, paths
+  hackerpot kits sign <kit-dir> --key <pem>          Write manifest.json and manifest.sig
+  hackerpot kits list [--json]                       Installed kits, their versions, the active one
+  hackerpot kits install <kit> [--activate]          Verify a kit and add it to the store
+  hackerpot kits activate <name>@<version>           Serve that version (from the next SIGHUP)
+  hackerpot kits rollback <name>                     Go back to the version active before
+  hackerpot kits deactivate <name>                   Stop serving a kit; its versions stay
+  hackerpot kits diff <a> <b> [--json]               What changed: each a name@version or a path
+  <kit> is a directory or a .tar/.tar.gz. --signer: a trusted PEM public key (repeat; default
+  [kits] signers). After install, activate, rollback or deactivate, send the service SIGHUP.
 
 
 Options:

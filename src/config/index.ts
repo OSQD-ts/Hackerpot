@@ -40,6 +40,8 @@ export type {
   SyslogConfig,
   SplunkConfig,
   KafkaConfig,
+  SentinelConfig,
+  ChronicleConfig,
   OtelConfig,
   SiemSinkFormat,
   StoreConfig,
@@ -47,6 +49,8 @@ export type {
   Toggle,
 } from "./schema.js";
 export type { CaseRuleConfig, CasesConfig, CaseSlaConfig } from "./cases.js";
+export type { ClickHouseStoreConfig } from "./clickhouse.js";
+export type { CaseSyncConfig, CaseSyncCommonConfig, CaseSyncJiraConfig, CaseSyncServiceNowConfig } from "./case-sync.js";
 export {
   buildActorLabels,
   buildMarkerCookie,
@@ -55,6 +59,7 @@ export {
   buildDashboardSource,
   createTriageService,
   createCaseService,
+  createCaseSync,
   buildSensorStamp,
   buildDetectors,
   buildHoneypotConfig,
@@ -76,6 +81,8 @@ export {
   createSyslogSink,
   createSplunkSink,
   createKafkaSink,
+  createSentinelSink,
+  createChronicleSink,
   createOtelExporter,
   createPagerDutySink,
   createOpsgenieSink,
@@ -109,7 +116,14 @@ export type { StoreHooks } from "./build.js";
 export { buildReputationService, createHoneytokenRegistry, honeytokenDefaults } from "./build.js";
 // Block push and rule packs, both experimental. See docs/responses/block-push.md and docs/detection/rules-as-code.md.
 export { configuredRulePacks } from "./build.js";
+// Deception kits, experimental. See docs/detection/deception-kits.md.
+export { createDeceptionKits, kitVerifyOptions } from "./build.js";
+export type { ProtocolDeception } from "./build.js";
+export type { KitsConfig } from "./kits.js";
 export { createBlockPush } from "./blockpush.js";
+export { archiveParts, archiveSensor, archiveStatePath, createArchive, createHolds } from "../archive/build.js";
+export type { ArchiveDependencies, ArchiveParts } from "../archive/build.js";
+export type { ArchiveAzureConfig, ArchiveConfig, ArchiveGcsConfig, ArchiveS3Config, HoldsConfig } from "./archive.js";
 export type { AwsBlockPushConfig, AzureBlockPushConfig, BlockPushConfig, BlockPushDependencies, BlockPushPolicyConfig, CloudflareBlockPushConfig, EdlBlockPushConfig } from "./blockpush.js";
 export type { AbuseIpdbConfig, GreyNoiseConfig, HoneytokenRegistryConfig, ReputationConfig } from "./schema.js";
 export { parseDuration } from "./reader.js";
@@ -124,3 +138,5 @@ export type { ResolveSecretsOptions, SecretCheck, SecretResolution } from "./sec
 // `[cluster]`: the leader lease and shared paging groups for several replicas.
 export { createClusterCoordinator } from "./cluster.js";
 export type { ClusterConfig } from "./cluster.js";
+// `[backup.drill]`: scheduled restore drills.
+export type { BackupConfig, BackupDrillConfig } from "./backup.js";

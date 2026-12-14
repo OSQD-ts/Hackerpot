@@ -154,8 +154,79 @@ marked `partialHeaders`.
 - `X-Hackerpot-Signature-V2` on [webhooks](../operations/webhooks.md#verifying-a-delivery),
   which a captured delivery cannot be replayed against.
 
+## Tested upgrade paths
+
+[`scripts/upgrade-it.sh`](../../scripts/upgrade-it.sh) runs the previous release and this one
+over one data directory, through the real `hackerpot serve` (the `upgrade` job in
+[integration.yml](../../.github/workflows/integration.yml), and on a laptop; see
+[integration tests](../testing/integration.md#upgrade-and-rollback)):
+
+1. the previous release records probes in the file store (and Redis, when one is given) and
+   writes through the API whatever it has: cases, honeytokens, policy versions
+2. this release starts on that data **under the same config file, unchanged**, and must count
+   every hit and read back every write
+3. this release starts again with every section it knows (operator log, triage and cases,
+   honeytokens, a kept policy history, named keys, block push state) and writes more
+4. the previous release starts on that data again: the rollback
+
+| From | To | Result |
+| --- | --- | --- |
+| 0.4.1 | unreleased (this tree) | the 0.4.1 config is accepted unchanged; hits, scores and `/stats` carry over both ways, including hits this release wrote with fields 0.4.1 does not know |
+
+The same scenario with this release on both sides runs in `npm test`
+(`tests/upgrade.test.ts`), so every format this release writes is read back by itself after a
+restart, the operator log's chain included. Data keys under a KMS and the Redis-backed triage,
+honeytoken and policy backends are not part of the scenario.
+
+## Rolling back
+
+A rollback is the previous release's package or image on the same data. What it costs:
+
+- **Config sections the previous release does not know have to come out first.** Every release
+  refuses unknown keys, so a file that uses a newer section stops the older one at startup with
+  `[<root>] has unknown key: …`. Going back to 0.4.1 means removing `[oplog]`, `[triage]`,
+  `[cases]`, `[honeytokens]`, `[policy.history]`, `[[management.keys]]`, `[blockpush]` and
+  `[backup.drill]`, among the sections added since. Keep the edited copy beside the real one,
+  so the way back is a file swap.
+- **What those sections wrote stays on disk, unread.** The operator log, the triage file, the
+  honeytoken registry, the policy history and the block push state are left alone by the older
+  release and are read again after the next upgrade. Nothing written in between by the older
+  release lands in them: an operator action taken during the rollback is not in the operator
+  log, and a case closed then is not closed.
+- **Hits survive both ways.** The hit log is JSON Lines that every release reads leniently; a
+  field it does not know is carried, not refused. A hit log sealed with `encrypt` (`hpe1:`
+  lines) can only go back to a release that has encryption.
+- **A backup made by this release is not restorable by an older one.** `hackerpot backup`
+  arrived after 0.4.1; restore with the release that made the bundle, then roll back.
+
+## On-disk formats
+
+What HackerPot keeps on disk, and how a reader knows which format it is reading.
+
+| File | Format | Marker |
+| --- | --- | --- |
+| Backup bundle | JSON Lines, header first | `"format": "hackerpot-backup/1"` in the header; a restore refuses any other |
+| Wrapped data keys (`<hit log>.keys.json`) | JSON document | `"format": "hackerpot-data-keys/1"` |
+| Sealed line (hit log, triage, honeytokens) | one line | the `hpe1:` prefix; a key id inside names the key |
+| Block push state (`state_path`) | JSON document | `"version": 1` |
+| SCIM directory | JSON document | `"version": 1` |
+| Rule pack | `manifest.json` + `manifest.sig` | `"format": 1` in the manifest |
+| Triage and cases file | JSON Lines of `{ "op": … }` | none written; `{"op":"format","format":"hackerpot-triage/1"}` is read as a no-op |
+| Policy history file | JSON Lines of `{ "type": … }` | none written; `{"type":"format","format":"hackerpot-policy-history/1"}` is skipped |
+| Hit log and its archives | JSON Lines, one hit per line | none: readers take what they know and keep the rest |
+| Score checkpoint (`<hit log>.scores.json`) | JSON object, address to score | none: a marker key would read as an address to an older release |
+| Operator log | JSON Lines, hash-chained | none: each entry's hash covers all of its fields, so the chain itself pins the format |
+| Honeytoken registry | JSON Lines, one token per line | none |
+| Saved dashboard filters | JSON array | none |
+
+The triage and policy history markers are read but not yet written: a release that starts
+writing them can still be rolled back to this one. A later version of either (`/2`) is not
+understood here; a triage file counts the line as damaged and keeps the rest, which is what an
+older reader without the marker does with any line it cannot parse.
+
 ## Related
 
 - [CHANGELOG.md](../../CHANGELOG.md) — everything, including fixes
 - [Stability and support](stability.md) — what each kind of release may change
 - [The command line](../testing/cli.md) — the commands in full
+- [Backups](../operations/backup.md) — bundles, restores and restore drills

@@ -150,6 +150,14 @@ export const RULES = [
         summary: "Management key {{ $labels.key }} on {{ $labels.instance }} has expired",
         description: "The key is past its date and every request with it is refused. Remove it from the configuration once nothing uses it.",
       },
+      {
+        alert: "HackerpotChangePendingTooLong",
+        expr: "hackerpot_change_pending_overdue > 0",
+        for: "0m",
+        severity: "warning",
+        summary: "A configuration change on {{ $labels.instance }} has waited past [change_control] alert_after",
+        description: "The config file changes a protected area (keys, block push, privacy, stores…) and nobody has approved or rejected it. The node runs the last approved values and its file says otherwise; decide it with hackerpot changes approve or reject.",
+      },
     ],
   },
   {
@@ -162,6 +170,14 @@ export const RULES = [
         severity: "warning",
         summary: "Store errors on {{ $labels.instance }}",
         description: "Store operations failed in the last 10 minutes: hits may not be recorded and scores read as zero. Detection keeps running; the record of it does not.",
+      },
+      {
+        alert: "HackerpotStoreDropping",
+        expr: "sum by (instance, store, reason) (increase(hackerpot_store_dropped_total[15m])) > 0",
+        for: "0m",
+        severity: "warning",
+        summary: "Store {{ $labels.store }} on {{ $labels.instance }} is dropping hits ({{ $labels.reason }})",
+        description: "A queued store dropped hits in the last 15 minutes: queue_full means writes cannot keep up or the database is down, failed means batches failed every retry, rejected means the database refused a row itself.",
       },
       {
         alert: "HackerpotRetentionSweepFailing",
@@ -180,12 +196,36 @@ export const RULES = [
         description: "Operator actions are happening without being recorded: the audit trail has a gap. Usually a full disk or a changed permission.",
       },
       {
+        alert: "HackerpotKitLoadFailing",
+        expr: "increase(hackerpot_kit_load_failures_total[15m]) > 0",
+        for: "0m",
+        severity: "warning",
+        summary: "A deception kit was refused on {{ $labels.instance }}",
+        description: "A kit in the store's active set failed verification or validation. The version already running, if any, is still served; the one the store names is not. The kit-load-failed log line and the kit.load operator-log entry say why.",
+      },
+      {
         alert: "HackerpotOperatorLogAnchorFailing",
         expr: 'increase(hackerpot_oplog_anchors_total{outcome="failed"}[3h]) > 2',
         for: "0m",
         severity: "warning",
         summary: "The operator log on {{ $labels.instance }} is not being anchored",
         description: "Time-stamp requests to the [oplog.anchor] authority keep failing. The chain is still written; what is missing is the outside proof that would show it rewritten or cut short.",
+      },
+      {
+        alert: "HackerpotArchiveLagging",
+        expr: "hackerpot_archive_lag_seconds > 3600",
+        for: "15m",
+        severity: "warning",
+        summary: "The archive tier on {{ $labels.instance }} is falling behind",
+        description: "A rolled segment has waited more than an hour to be uploaded to object storage. Segments are kept on disk while they wait, up to max_pending_segments; past that the file store prunes them and the archive loses them.",
+      },
+      {
+        alert: "HackerpotArchiveLosingSegments",
+        expr: "increase(hackerpot_archive_lost_total[1h]) > 0",
+        for: "0m",
+        severity: "critical",
+        summary: "The archive tier on {{ $labels.instance }} lost segments",
+        description: "The file store pruned segments that were never uploaded: the archive has a gap. Uploads have been failing for long enough that max_pending_segments ran out.",
       },
     ],
   },
@@ -224,6 +264,30 @@ export const RULES = [
         summary: "A case breach could not be escalated to {{ $labels.target }}",
         description: "A case missed its response-time target and the escalation webhook or paging sink failed. The breach is recorded on the case and is not escalated again, so somebody has to look at the case queue.",
       },
+      {
+        alert: "HackerpotPlaybookFailing",
+        expr: 'sum by (instance, playbook) (increase(hackerpot_playbook_runs_total{outcome=~"failed|escalated|interrupted"}[1h])) >= 3',
+        for: "0m",
+        severity: "warning",
+        summary: "Playbook {{ $labels.playbook }} failed 3 or more times in an hour",
+        description: "Runs of a response playbook keep ending failed, escalated or interrupted: a step's target (a webhook, a paging sink, block push, the case store) is refusing or timing out, so the response the playbook stands for is not happening.",
+      },
+      {
+        alert: "HackerpotCaseSyncFailing",
+        expr: 'increase(hackerpot_case_sync_operations_total{outcome="failed"}[30m]) > 0 and on (instance, system) increase(hackerpot_case_sync_operations_total{outcome="ok"}[30m]) == 0',
+        for: "15m",
+        severity: "warning",
+        summary: "Ticket sync with {{ $labels.system }} is failing",
+        description: "Every exchange with the ticketing system failed for half an hour: cases and their tickets are drifting apart. Changes made on either side are applied once it answers again; polling catches up from its last good window.",
+      },
+      {
+        alert: "HackerpotCaseSyncLagging",
+        expr: "hackerpot_case_sync_lag_seconds > 900",
+        for: "30m",
+        severity: "warning",
+        summary: "Ticket changes from {{ $labels.system }} reach HackerPot late",
+        description: "The last ticket change applied was more than 15 minutes old when it arrived. Webhooks are probably not reaching the management API, and polling is slow or off.",
+      },
     ],
   },
   {
@@ -247,7 +311,160 @@ export const RULES = [
       },
     ],
   },
+  {
+    group: "hackerpot.backup",
+    rules: [
+      {
+        alert: "HackerpotBackupDrillFailing",
+        expr: 'hackerpot_backup_drill_success{job=~"{{JOB}}"} == 0',
+        for: "0m",
+        severity: "warning",
+        summary: "The last restore drill on {{ $labels.instance }} failed",
+        description: "The newest backup bundle did not restore, verify or start cleanly in its scratch drill. Until a drill passes there is no evidence the backups can be restored; the backup.drill entry in the operator log names the check that failed.",
+      },
+      {
+        alert: "HackerpotBackupDrillOverdue",
+        expr: 'time() - max by (job) (hackerpot_backup_drill_last_run_timestamp_seconds{job=~"{{JOB}}"}) > 2 * max by (job) (hackerpot_backup_drill_interval_seconds{job=~"{{JOB}}"}) or (max by (job) (hackerpot_backup_drill_interval_seconds{job=~"{{JOB}}"}) > 0 unless max by (job) (hackerpot_backup_drill_last_run_timestamp_seconds{job=~"{{JOB}}"}))',
+        for: "6h",
+        severity: "warning",
+        summary: "No restore drill has run for twice the drill schedule",
+        description: "[backup.drill] is on but no replica has drilled for two intervals, or none has drilled at all. Usually no replica holds the cluster lease, the leader keeps restarting before its first drill, or a drill hangs.",
+      },
+      {
+        alert: "HackerpotBackupDrillRtoMissed",
+        expr: 'hackerpot_backup_drill_recovery_seconds{job=~"{{JOB}}"} > hackerpot_backup_drill_rto_target_seconds{job=~"{{JOB}}"} and hackerpot_backup_drill_rto_target_seconds{job=~"{{JOB}}"} > 0',
+        for: "0m",
+        severity: "warning",
+        summary: "The last restore drill on {{ $labels.instance }} missed its recovery time objective",
+        description: "Restore plus time-to-ready took longer than [backup.drill] rto_seconds. A real recovery would take at least as long, before anybody has noticed the outage.",
+      },
+      {
+        alert: "HackerpotBackupDrillRpoMissed",
+        expr: 'hackerpot_backup_drill_backup_age_seconds{job=~"{{JOB}}"} > hackerpot_backup_drill_rpo_target_seconds{job=~"{{JOB}}"} and hackerpot_backup_drill_rpo_target_seconds{job=~"{{JOB}}"} > 0',
+        for: "0m",
+        severity: "warning",
+        summary: "The newest backup on {{ $labels.instance }} is older than the recovery point objective",
+        description: "The bundle the last drill found was older than [backup.drill] rpo_seconds: the backup job has stopped, or writes somewhere the drill does not look. A restore now would lose more than the objective allows.",
+      },
+    ],
+  },
 ];
+
+// ---- Service-level objectives ----------------------------------------------------------
+
+/**
+ * HackerPot's own service-level objectives: the one place a target is changed. Each becomes a
+ * recording rule per window (`hackerpot:slo_error_ratio:rate<window>{slo}`, the share of events
+ * that failed the SLI) and two multi-window, multi-burn-rate alerts, as in the Google SRE
+ * workbook: fast (1h and 5m both burning 14.4 times the budget: 2% of a 30-day budget in an
+ * hour, paged) and slow (6h and 30m at 6 times: 5% in six hours, a ticket). The short window
+ * stops an alert from firing long after the burn has ended. docs/operations/slo.md explains each
+ * indicator, the targets and the error budget policy; `errors` and `total` count events over a
+ * window, `ratio` gives the error ratio directly.
+ */
+export const SLO_WINDOW_DAYS = 30;
+const PAGING = 'sink=~"pagerduty|opsgenie|servicenow|jira"';
+const sum = (series, filter, w) => `sum by (job) (increase(${series}{job=~"{{JOB}}"${filter ? `,${filter}` : ""}}[${w}]))`;
+export const SLOS = [
+  {
+    name: "webhook-delivery",
+    title: "Webhook delivery",
+    objective: 0.995,
+    sli: "Share of incident webhooks the receiver accepted, out of those sent or dropped at the in-flight cap. Deduplicated and throttled alerts are held back on purpose and count as neither.",
+    errors: (w) => sum("hackerpot_alert_deliveries_total", 'channel="webhook",outcome="failed"', w),
+    total: (w) => sum("hackerpot_alert_deliveries_total", 'channel="webhook"', w),
+  },
+  {
+    name: "paging-delivery",
+    title: "Paging delivery",
+    objective: 0.999,
+    sli: "Share of paging and ticketing requests (opens, updates, resolves) the service accepted, out of those sent, failed after every retry or dropped at a full queue. Alerts over max_per_hour are capped on purpose and not counted.",
+    errors: (w) => sum("hackerpot_sink_dropped_total", `${PAGING},reason=~"failed|queue_full"`, w),
+    total: (w) => `${sum("hackerpot_sink_sent_total", PAGING, w)} + ${sum("hackerpot_sink_dropped_total", `${PAGING},reason=~"failed|queue_full"`, w)}`,
+  },
+  {
+    name: "alert-latency",
+    title: "Alert latency",
+    objective: 0.99,
+    threshold: "60",
+    sli: "Share of delivered alerts (webhooks, and the first page of each paging group) accepted within 60 seconds of their incident, retries included.",
+    errors: (w) => `${sum("hackerpot_alert_delivery_seconds_count", "", w)} - ${sum("hackerpot_alert_delivery_seconds_bucket", 'le="60"', w)}`,
+    total: (w) => sum("hackerpot_alert_delivery_seconds_count", "", w),
+  },
+  {
+    name: "ingest-latency",
+    title: "Ingest latency",
+    objective: 0.99,
+    threshold: "0.25",
+    sli: "Share of incidents written to the hit store within 250 ms of the engine handing them over. A write that fails is not in this ratio: store errors have their own alert.",
+    errors: (w) => `${sum("hackerpot_store_write_duration_seconds_count", "", w)} - ${sum("hackerpot_store_write_duration_seconds_bucket", 'le="0.25"', w)}`,
+    total: (w) => sum("hackerpot_store_write_duration_seconds_count", "", w),
+  },
+  {
+    name: "management-availability",
+    title: "Management API availability",
+    objective: 0.999,
+    sli: "Share of management API requests answered without a 5xx. Refusals (401, 403, 429) are the API working.",
+    errors: (w) => sum("hackerpot_management_request_duration_seconds_count", 'code="5xx"', w),
+    total: (w) => sum("hackerpot_management_request_duration_seconds_count", "", w),
+  },
+  {
+    name: "management-latency",
+    title: "Management API latency",
+    objective: 0.99,
+    threshold: "0.5",
+    sli: "Share of management API requests answered within 500 ms.",
+    errors: (w) => `${sum("hackerpot_management_request_duration_seconds_count", "", w)} - ${sum("hackerpot_management_request_duration_seconds_bucket", 'le="0.5"', w)}`,
+    total: (w) => sum("hackerpot_management_request_duration_seconds_count", "", w),
+  },
+  {
+    name: "sensor-freshness",
+    title: "Sensor freshness",
+    objective: 0.995,
+    sli: "Share of scrape intervals in which each sensor answered and reported itself ready: a sensor that is down or not ready sends nothing fresh to the fleet, the dashboard or the stores.",
+    // Over the per-minute series recorded below, so a 30-day window reads one sample a minute.
+    base: { record: "hackerpot:sensor_up_and_ready", expr: 'max by (job, instance) (up{job=~"{{JOB}}"}) * on (job, instance) (max by (job, instance) (hackerpot_ready{job=~"{{JOB}}"}) or max by (job, instance) (up{job=~"{{JOB}}"}) * 0)' },
+    ratio: (w) => `1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[${w}]))`,
+  },
+];
+
+export const SLO_WINDOWS = ["5m", "30m", "1h", "6h", "3d", "30d"];
+export const BURN_RATES = [
+  { kind: "Fast", factor: 14.4, long: "1h", short: "5m", for: "2m", severity: "critical", budget: "2% of the 30-day error budget in an hour" },
+  { kind: "Slow", factor: 6, long: "6h", short: "30m", for: "15m", severity: "warning", budget: "5% of the 30-day error budget in six hours" },
+];
+
+const pascal = (name) => name.replace(/(^|-)([a-z])/g, (_, __, c) => c.toUpperCase());
+const threshold = (slo, factor) => String(Number((factor * (1 - slo.objective)).toPrecision(6)));
+export const sloRecord = (window) => `hackerpot:slo_error_ratio:rate${window}`;
+export const SLO_DOC = "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md";
+
+/** Recording rules and burn-rate alerts, in the shape of RULES. */
+export function sloGroups() {
+  const records = SLOS.flatMap((slo) => [
+    ...(slo.base ? [{ record: slo.base.record, expr: slo.base.expr, labels: {} }] : []),
+    ...SLO_WINDOWS.map((w) => ({
+      record: sloRecord(w),
+      expr: slo.ratio ? slo.ratio(w) : `(${slo.errors(w)}) / (${slo.total(w)})`,
+      labels: { slo: slo.name },
+    })),
+  ]);
+  const alerts = SLOS.flatMap((slo) =>
+    BURN_RATES.map((burn) => ({
+      alert: `HackerpotSlo${pascal(slo.name)}${burn.kind}Burn`,
+      expr: `${sloRecord(burn.long)}{slo="${slo.name}"} > ${threshold(slo, burn.factor)} and ${sloRecord(burn.short)}{slo="${slo.name}"} > ${threshold(slo, burn.factor)}`,
+      for: burn.for,
+      severity: burn.severity,
+      summary: `${slo.title} is burning its error budget ${burn.factor}x too fast on {{ $labels.job }}`,
+      description: `${slo.title} (objective ${(slo.objective * 100).toFixed(1)}% over ${SLO_WINDOW_DAYS} days) has failed more than ${burn.factor} times its allowance over both the last ${burn.long} and ${burn.short}: at this rate it spends ${burn.budget}.`,
+      runbook: `${SLO_DOC}#${slo.name}`,
+    })),
+  );
+  return [
+    { group: "hackerpot.slo.records", rules: records },
+    { group: "hackerpot.slo.alerts", rules: alerts },
+  ];
+}
 
 const DEFAULT_JOB = ".*hackerpot.*";
 
@@ -263,10 +480,17 @@ function anchor(alert) {
 function renderGroups(job, indent, escape) {
   const pad = " ".repeat(indent);
   const lines = [];
-  for (const group of RULES) {
+  for (const group of [...RULES, ...sloGroups()]) {
     lines.push(`${pad}- name: ${group.group}`);
     lines.push(`${pad}  rules:`);
     for (const rule of group.rules) {
+      if (rule.record !== undefined) {
+        lines.push(`${pad}    - record: ${rule.record}`);
+        lines.push(`${pad}      expr: ${quote(escape(rule.expr).replaceAll("{{JOB}}", job))}`);
+        if (Object.keys(rule.labels).length > 0) lines.push(`${pad}      labels:`);
+        for (const [name, value] of Object.entries(rule.labels)) lines.push(`${pad}        ${name}: ${quote(value)}`);
+        continue;
+      }
       lines.push(`${pad}    - alert: ${rule.alert}`);
       lines.push(`${pad}      expr: ${quote(escape(rule.expr).replaceAll("{{JOB}}", job))}`);
       lines.push(`${pad}      for: ${rule.for}`);
@@ -275,7 +499,7 @@ function renderGroups(job, indent, escape) {
       lines.push(`${pad}      annotations:`);
       lines.push(`${pad}        summary: ${quote(escape(rule.summary))}`);
       lines.push(`${pad}        description: ${quote(escape(rule.description))}`);
-      lines.push(`${pad}        runbook_url: ${quote(`${RUNBOOK}#${anchor(rule.alert)}`)}`);
+      lines.push(`${pad}        runbook_url: ${quote(rule.runbook ?? `${RUNBOOK}#${anchor(rule.alert)}`)}`);
     }
   }
   return lines.join("\n");
@@ -507,7 +731,7 @@ export function operationsDashboard() {
       target(`sum by (instance) (increase(hackerpot_store_errors_total{${SEL}}[$__rate_interval]))`, "store errors {{instance}}"),
       target(`sum by (instance) (increase(hackerpot_retention_sweep_failures_total{${SEL}}[$__rate_interval]))`, "retention sweeps failed {{instance}}"),
       target(`sum by (instance) (increase(hackerpot_oplog_write_errors_total{${SEL}}[$__rate_interval]))`, "oplog writes failed {{instance}}"),
-    ], { unit: "short", description: "Store latency is not exported as a metric; a slow store shows as evaluation time on the overview and as readiness failing past the 2 s check deadline." }),
+    ], { unit: "short", description: "Failures only. The time to write each incident (hackerpot_store_write_duration_seconds) is on the service levels dashboard; a store slower than the 2 s check deadline also fails readiness." }),
     panel("timeseries", "Detector failures", [target(`sum by (detector) (increase(hackerpot_detector_failures_total{${SEL}}[$__rate_interval]))`, "{{detector}}")], { unit: "short" }),
     row("Delivery"),
     panel("timeseries", "Sink events sent", [target(`${rate("hackerpot_sink_sent_total", "sink")} * 60`, "{{sink}}")], { w: 8, unit: "short", description: "Per minute." }),
@@ -576,7 +800,45 @@ export function fleetDashboard() {
   ]);
 }
 
-export const DASHBOARDS = { overview: overviewDashboard, operations: operationsDashboard, fleet: fleetDashboard };
+export function sloDashboard() {
+  const JOB = 'job=~"$job"';
+  const q = (series, q, by = "") => `histogram_quantile(${q}, sum by (le${by}) (rate(${series}_bucket{${SEL}}[$__rate_interval])))`;
+  const budget = (slo) => `1 - max(${sloRecord("30d")}{${JOB},slo="${slo.name}"}) / ${Number((1 - slo.objective).toPrecision(6))}`;
+  const burn = (slo, w) => `max(${sloRecord(w)}{${JOB},slo="${slo.name}"}) / ${Number((1 - slo.objective).toPrecision(6))}`;
+  const budgetThresholds = { defaults: { unit: "percentunit", min: 0, max: 1, thresholds: { mode: "absolute", steps: [{ color: "red", value: null }, { color: "orange", value: 0.25 }, { color: "green", value: 0.5 }] } }, overrides: [] };
+  return dashboard("hackerpot-slo", "HackerPot / Service levels", "HackerPot's own service-level objectives: error budget left over 30 days, burn rates against the paging and ticket lines, the indicators behind them, and the restore drills. Needs the recording rules from the monitoring pack. Targets: docs/operations/slo.md.", [
+    row(`Error budget left (${SLO_WINDOW_DAYS} days)`),
+    ...SLOS.map((slo) =>
+      panel("stat", slo.title, [target(budget(slo), "budget left")], {
+        w: Math.max(3, Math.floor(24 / SLOS.length)),
+        h: 4,
+        unit: "percentunit",
+        description: `${slo.sli} Objective ${(slo.objective * 100).toFixed(1)}%.`,
+        fieldConfig: budgetThresholds,
+      }),
+    ),
+    row("Burn rate"),
+    panel("timeseries", "Burn rate, 1 hour (pages above 14.4)", SLOS.map((slo) => target(burn(slo, "1h"), slo.name)), { w: 12, unit: "short", description: "How many times faster than the objective allows each SLO is failing, over the last hour. 1 spends the budget in exactly 30 days." }),
+    panel("timeseries", "Burn rate, 6 hours (tickets above 6)", SLOS.map((slo) => target(burn(slo, "6h"), slo.name)), { w: 12, unit: "short" }),
+    row("Indicators"),
+    panel("timeseries", "Alert delivery latency", [target(q("hackerpot_alert_delivery_seconds", 0.5, ", channel"), "p50 {{channel}}"), target(q("hackerpot_alert_delivery_seconds", 0.99, ", channel"), "p99 {{channel}}")], { w: 8, unit: "s", description: "From the incident to the receiver accepting its alert, retries included. Paging counts the first alert of each group." }),
+    panel("timeseries", "Webhook deliveries", [target(`${rate("hackerpot_alert_deliveries_total", "outcome")} * 60`, "{{outcome}}")], { w: 8, unit: "short", description: "Per minute. Paging deliveries are the sink counters on the operations dashboard." }),
+    panel("timeseries", "Store write latency (ingest)", [target(q("hackerpot_store_write_duration_seconds", 0.5), "p50"), target(q("hackerpot_store_write_duration_seconds", 0.99), "p99")], { w: 8, unit: "s" }),
+    panel("timeseries", "Management API latency", [target(q("hackerpot_management_request_duration_seconds", 0.5), "p50"), target(q("hackerpot_management_request_duration_seconds", 0.99), "p99")], { w: 12, unit: "s" }),
+    panel("timeseries", "Management API answers by class", [target(`${rate("hackerpot_management_request_duration_seconds_count", "code")} * 60`, "{{code}}")], { w: 12, unit: "short", description: "Per minute." }),
+    row("Restore drills"),
+    panel("stat", "Last drill", [target(`max(hackerpot_backup_drill_success{${SEL}})`, "passed")], {
+      w: 6,
+      h: 4,
+      fieldConfig: { defaults: { mappings: [{ type: "value", options: { 0: { text: "failed", color: "red" }, 1: { text: "passed", color: "green" } } }] }, overrides: [] },
+    }),
+    panel("stat", "Since the last drill", [target(`time() - max(hackerpot_backup_drill_last_run_timestamp_seconds{${SEL}})`, "age")], { w: 6, h: 4, unit: "s" }),
+    panel("stat", "Recovery time against RTO", [target(`max(hackerpot_backup_drill_recovery_seconds{${SEL}})`, "recovery"), target(`max(hackerpot_backup_drill_rto_target_seconds{${SEL}})`, "RTO")], { w: 6, h: 4, unit: "s" }),
+    panel("stat", "Backup age against RPO", [target(`max(hackerpot_backup_drill_backup_age_seconds{${SEL}})`, "age"), target(`max(hackerpot_backup_drill_rpo_target_seconds{${SEL}})`, "RPO")], { w: 6, h: 4, unit: "s" }),
+  ]);
+}
+
+export const DASHBOARDS = { overview: overviewDashboard, operations: operationsDashboard, fleet: fleetDashboard, slo: sloDashboard };
 
 const dashboardTargets = Object.entries(DASHBOARDS).flatMap(([name, build]) => {
   const render = () => `${JSON.stringify(build(), null, 2)}\n`;

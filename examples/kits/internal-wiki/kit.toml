@@ -1,0 +1,85 @@
+# An example deception kit: a fake internal wiki and the jump host it documents.
+# Signed with the test key in ../test-signer.pub.pem, whose private half is not kept: re-sign
+# your own copy with `hackerpot kits sign` and your own key. See docs/detection/deception-kits.md.
+name = "internal-wiki"
+version = "1.0.0"
+description = "A fake internal wiki with an operations runbook, and the jump host it points at"
+priority = 100
+labels = ["deception:internal-wiki"]
+
+[[routes]]
+id = "home"
+description = "Fake internal wiki: home page"
+path = "/wiki"
+score = 6
+body_file = "content/wiki/index.html"
+labels = ["wiki"]
+[routes.headers]
+X-Confluence-Request-Time = "1702512000000"
+Cache-Control = "no-store"
+
+[[routes]]
+id = "runbook"
+description = "Fake internal wiki: operations runbook with credentials"
+path = "/wiki/display/OPS/Jump+Host+Runbook"
+score = 9
+body_file = "content/wiki/runbook.html"
+labels = ["wiki", "credentials"]
+
+[[routes]]
+id = "login"
+description = "Fake internal wiki: login page"
+path = "/wiki/login.action"
+score = 5
+body_file = "content/wiki/login.html"
+labels = ["wiki", "login"]
+
+[[routes]]
+id = "rest-space"
+description = "Fake internal wiki: REST space listing"
+path = "/wiki/rest/api/space"
+match = "prefix"
+score = 7
+content_type = "application/json"
+body_file = "content/wiki/spaces.json"
+labels = ["wiki", "api"]
+
+[[honeytokens]]
+id = "jump-password"
+value = "Jmp-7f3c91e0b2d44a58-Ops"
+kind = "database"
+location = "kit internal-wiki: runbook page and /home/ops/notes.txt on the jump host"
+
+[[honeytokens]]
+id = "backup-key"
+value = "AKIAQ7KITWIKIEXMPL42"
+kind = "aws"
+location = "kit internal-wiki: runbook page, backup section"
+
+[ssh]
+ident = "OpenSSH_8.9p1"
+hostname = "jump01"
+motd_file = "content/fs/motd.txt"
+
+[telnet]
+banner = "Ubuntu 22.04.3 LTS"
+hostname = "jump01"
+
+[shell]
+hostname = "jump01"
+[[shell.files]]
+path = "/etc/motd"
+file = "content/fs/motd.txt"
+[[shell.files]]
+path = "/home/ops/notes.txt"
+file = "content/fs/notes.txt"
+[[shell.files]]
+path = "/home/ops/.ssh/config"
+file = "content/fs/ssh_config"
+[[shell.files]]
+path = "/root/notes.txt"
+file = "content/fs/notes.txt"
+
+[robots]
+disallow = ["/wiki/admin"]
+advertise_routes = true

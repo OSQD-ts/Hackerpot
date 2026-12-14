@@ -17,7 +17,7 @@ import type { ResponseAction } from "./actions/types.js";
 import type { PolicyContext, ResponseDecision, ResponsePolicy } from "./policy/types.js";
 import { computeFingerprint } from "./fingerprint.js";
 import { confidenceOf } from "./evidence.js";
-import { DURATION_BUCKETS_MS, Histogram } from "./internal/histogram.js";
+import { DURATION_BUCKETS_MS, Histogram, STORE_WRITE_BUCKETS_SECONDS } from "./internal/histogram.js";
 import { TtlLru } from "./internal/lru.js";
 import type { HistogramSnapshot } from "./internal/histogram.js";
 import { MAX_RAW_PATH_CHARS, boundedQuery, normalizePath } from "./internal/http.js";
@@ -316,6 +316,8 @@ export class HoneypotEngine {
    * and detection is usually well under a millisecond, so it would put every sample at zero.
    */
   private readonly evaluationDuration = new Histogram(DURATION_BUCKETS_MS);
+  /** Seconds each incident took to be written to the store: the ingest SLI. Once per incident, never per request. */
+  private readonly storeWriteDuration = new Histogram(STORE_WRITE_BUCKETS_SECONDS);
   /**
    * Where every window in this engine reads "now": the activity window, the fingerprint
    * registry, the default blocklist's expiry, and the timestamp on a recorded hit. Injecting
@@ -464,8 +466,8 @@ export class HoneypotEngine {
   }
 
   /** What the engine counts that no incident carries, for `/metrics`. */
-  counters(): { detectorFailures: Map<string, number>; bypassed: Map<string, number>; evaluationDuration: HistogramSnapshot; refusedWhileBlocked: number } {
-    return { detectorFailures: this.detectorFailures, bypassed: this.bypassed, evaluationDuration: this.evaluationDuration.snapshot(), refusedWhileBlocked: this.refusedWhileBlocked };
+  counters(): { detectorFailures: Map<string, number>; bypassed: Map<string, number>; evaluationDuration: HistogramSnapshot; storeWriteDuration: HistogramSnapshot; refusedWhileBlocked: number } {
+    return { detectorFailures: this.detectorFailures, bypassed: this.bypassed, evaluationDuration: this.evaluationDuration.snapshot(), storeWriteDuration: this.storeWriteDuration.snapshot(), refusedWhileBlocked: this.refusedWhileBlocked };
   }
 
   private countBypass(reason: BypassReason): void {
@@ -832,7 +834,9 @@ export class HoneypotEngine {
     // evaluation (and, in middleware mode, must not reject into the host app) — the
     // detection result is still valid and the caller must be able to serve a response.
     try {
+      const writeStarted = performance.now();
       await this.store.record(hit);
+      this.storeWriteDuration.observe((performance.now() - writeStarted) / 1000);
     } catch (err) {
       this.reportError(err, { source: "store" });
     }

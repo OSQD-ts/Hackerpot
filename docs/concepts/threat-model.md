@@ -434,9 +434,12 @@ probing tenant A starts with a score at tenant B.
 checks that the provider is FIPS-capable; [what it does not do](../operations/fips.md#what-it-does-not-do)
 is listed. The compliance report names keys by name, encryption keys by key id and URLs by scheme
 and host, never a secret or an address, and is read-only and offline by default.
+The evidence bundle lists keys by name and a fingerprint of their digest, is scrubbed of every
+secret value the config holds before it is hashed, and is signed, so an edit after the fact (by the
+operator included) fails `hackerpot report evidence verify` with the auditor's copy of the public key.
 
 **Residual.** FIPS mode does not validate OpenSSL or govern other code in the process. The report
-still describes the deployment's layout (hosts, listeners, what is plaintext); treat it as internal.
+still describes the deployment's layout (hosts, listeners, what is plaintext); treat it as internal. A bundle signed with an HMAC key proves nothing to somebody who does not hold the key.
 
 ## How the parsers are tested against hostile input
 

@@ -14,7 +14,7 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildDashboardOptions, buildDashboardSource, buildDetectors, ConfigError, configuredDecoys, createCaseService, createStore, createTriageService, loadConfig } from "./config/index.js";
+import { buildDashboardOptions, buildDashboardSource, buildDetectors, ConfigError, configuredDecoys, createCaseService, createDeceptionKits, createStore, createTriageService, loadConfig } from "./config/index.js";
 import { buildMispEvent, buildMispFeed, buildStixBundle, collectObservations } from "./intel/index.js";
 import { dashboardAccessLine, startDashboard } from "./dashboard/index.js";
 import { DEFAULT_TRAP_PATHS } from "./detectors/index.js";
@@ -27,15 +27,20 @@ import { TOKENS_USAGE, tokensCommand } from "./tokens-cli.js";
 import { BACKUP_USAGE, RESIDENCY_USAGE, backupCommand, residencyCommand } from "./backup-cli.js";
 import { OPERATOR_USAGE, operatorCommand } from "./operator/index.js";
 import { CASES_USAGE, casesCommand } from "./cases-cli.js";
+import { ARCHIVE_USAGE, HOLDS_USAGE, archiveCommand, holdsCommand } from "./archive-cli.js";
 import { VERSION } from "./version.js";
 import { GENESIS_HASH, rotatedOperatorLogs, verifyOperatorLog } from "./oplog.js";
 import { anchorsPathFor, appendAnchor, requestTimestamp, verifyAnchors, type AnchorVerification } from "./oplog-anchor.js";
 import { applySecurityConfig } from "./config/security.js";
 import { fipsMode } from "./internal/fips.js";
 import { buildComplianceReport, renderComplianceHtml, renderComplianceMarkdown } from "./compliance.js";
+import { EVIDENCE_USAGE, evidenceCommand } from "./evidence-cli.js";
 import { parseDuration } from "./config/reader.js";
 import { POLICY_USAGE, policyCommand } from "./policy-cli.js";
 import { RULES_USAGE, rulesCommand } from "./rules-cli.js";
+import { PLAYBOOKS_USAGE, playbooksCommand } from "./playbooks-cli.js";
+import { ACCESS_USAGE, CHANGES_USAGE, CONFIG_DIFF_USAGE, accessCommand, changesCommand, configDiffCommand } from "./changes-cli.js";
+import { KITS_USAGE, kitsCommand } from "./kits-cli.js";
 import { checkSecretReferences, loadResolvedConfig } from "./config/secrets.js";
 
 /** Commands that use credentials run on the resolved config; a provider's warnings go to stderr. */
@@ -49,6 +54,7 @@ const USAGE = `hackerpot ${VERSION} — a honeypot for TypeScript servers
   hackerpot dashboard [options]        Run only the dashboard, reading a running HackerPot
   hackerpot check [options]            Validate the config and serve every response action once
   hackerpot config [options]           Print the resolved configuration as JSON
+  hackerpot config diff --live         This file against what a running node (or the fleet) runs
   hackerpot replay <log> [--json]      What the configured detectors would make of an access log
   hackerpot explain [request] [--json] Which detectors fire on one request, and why
   hackerpot detectors [options]        List the detectors the config installs
@@ -61,13 +67,20 @@ const USAGE = `hackerpot ${VERSION} — a honeypot for TypeScript servers
   hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
   hackerpot store <command>            Decrypt or re-key the file store
   hackerpot backup <command>           Create, verify and restore a backup bundle
+  hackerpot archive <command>          List, verify, restore or replay the object-storage archive
+  hackerpot holds <command>            List, set and lift legal holds
   hackerpot residency check [--json]   Every endpoint data is sent to, and its region
   hackerpot report compliance [options] An evidence pack for auditors (read-only)
+  hackerpot report evidence [options]   A signed evidence bundle for an audit period; verify one
   hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
   hackerpot tokens <command>           Plant, list, retire and report on honeytokens
   hackerpot operator [options]         The Kubernetes operator for HoneypotSensor, HoneypotPolicy, Honeytoken
   hackerpot cases list|show            Read the case queue and a case's timeline (read-only)
   hackerpot rules <command>            Export Sigma rules; test, verify and sign rule packs
+  hackerpot playbooks <command>        List, validate and dry-run response playbooks
+  hackerpot changes <command>          List, claim, approve and reject held configuration changes
+  hackerpot access <command>           Request, approve and revoke time-limited elevation
+  hackerpot kits <command>             Deception kits: init, validate, sign, install, activate, roll back
   hackerpot --help | --version
 
 Every command takes -c, --config <path> (env: HACKERPOT_CONFIG).
@@ -128,11 +141,17 @@ report compliance options
   --api-key <key>         A key with stats:read for it (env: HACKERPOT_MANAGEMENT_API_KEY).
   Not legal advice. See docs/operations/compliance.md.
 
+${EVIDENCE_USAGE}
+
 ${PRIVACY_USAGE}
 
 ${STORE_USAGE}
 
 ${BACKUP_USAGE}
+
+${ARCHIVE_USAGE}
+
+${HOLDS_USAGE}
 
 ${RESIDENCY_USAGE}
 
@@ -142,6 +161,14 @@ ${TOKENS_USAGE}
 ${OPERATOR_USAGE}
 ${CASES_USAGE}
 ${RULES_USAGE}
+${PLAYBOOKS_USAGE}
+
+${CHANGES_USAGE}
+
+${ACCESS_USAGE}
+
+${CONFIG_DIFF_USAGE}
+${KITS_USAGE}
 
 ${SERVICE_USAGE.split("\n").slice(3).join("\n")}`;
 
@@ -212,10 +239,33 @@ export async function main(argv: readonly string[]): Promise<number> {
       return await policyCommand(args, () => loadConfig({ path: configPath }));
     }
     if (first === "operator") return await operatorCommand(rest);
+    if (first === "changes" || first === "access") {
+      const args = [...rest];
+      const configPath = configPathOf(args);
+      return first === "changes" ? await changesCommand(args, () => loadConfig({ path: configPath })) : await accessCommand(args, () => loadConfig({ path: configPath }));
+    }
+    // `config diff` is its own command; `config` alone still prints the resolved configuration.
+    if (first === "config" && rest[0] === "diff") {
+      const args = rest.slice(1);
+      const configPath = configPathOf(args);
+      // The file as the next reload reads it, without this shell's environment: the running
+      // node's environment is its own.
+      return await configDiffCommand(args, () => loadConfig({ path: configPath, applyEnv: false }), () => loadForUse(configPath));
+    }
     if (first === "rules") {
       const args = [...rest];
       const configPath = configPathOf(args);
       return await rulesCommand(args, () => loadConfig({ path: configPath }));
+    }
+    if (first === "playbooks") {
+      const args = [...rest];
+      const configPath = configPathOf(args);
+      return await playbooksCommand(args, () => loadConfig({ path: configPath }));
+    }
+    if (first === "kits") {
+      const args = [...rest];
+      const configPath = configPathOf(args);
+      return await kitsCommand(args, () => loadConfig({ path: configPath }));
     }
     if (first === "tokens") {
       const args = [...rest];
@@ -229,6 +279,12 @@ export async function main(argv: readonly string[]): Promise<number> {
       const config = await loadForUse(configPathOf(args));
       applySecurityConfig(config);
       return await backupCommand(config, args);
+    }
+    if (first === "archive" || first === "holds") {
+      const args = [...rest];
+      const config = await loadForUse(configPathOf(args));
+      applySecurityConfig(config);
+      return first === "archive" ? await archiveCommand(config, args) : await holdsCommand(config, args);
     }
     if (first === "residency") {
       const args = [...rest];
@@ -382,10 +438,16 @@ async function robots(argv: string[]): Promise<number> {
   const sitemap = takeFlag(args, "sitemap");
   if (args.length > 0) throw new ConfigError(`robots: unexpected argument "${args[0]}"`);
   const trap = config.detectors.trap;
+  // The active kits' Disallow entries too, as the running service serves them.
+  const kits = createDeceptionKits(config, { onEvent: (event) => (event["kind"] === "kit-load-failed" ? process.stderr.write(`hackerpot: warning: kit ${String(event["kit"] ?? "")} not loaded: ${String(event["error"])}\n`) : undefined) });
+  kits?.reload();
+  const layer = kits?.layer();
+  // A kit's routes are listed through robotsDisallow, which honours its advertise_routes.
   const decoys = configuredDecoys(config);
   process.stdout.write(
     generateRobotsTxt({
       decoys,
+      ...(layer !== undefined && layer.robotsDisallow.length > 0 ? { extraDisallow: layer.robotsDisallow } : {}),
       ...(trap.enabled ? { trapPaths: trap.options.paths ?? DEFAULT_TRAP_PATHS } : {}),
       ...(sitemap !== undefined ? { sitemap } : {}),
     }),
@@ -551,12 +613,13 @@ async function exportIntel(argv: string[]): Promise<number> {
   // Refused before the store is read, with the reason, rather than as a crash part-way through.
   if (format === "misp-feed" && fipsMode()) throw new ConfigError("export: the MISP feed format indexes values with MD5, which FIPS mode does not allow; use --format misp or --format stix");
 
-  if (!config.store.file.enabled && !config.store.redis.enabled && !config.store.elastic.enabled) {
-    process.stderr.write("note: the configured store is memory-only, so a separate process has nothing to export; configure [store.file], [store.redis] or [store.elastic]\n");
+  if (!config.store.file.enabled && !config.store.redis.enabled && !config.store.elastic.enabled && !config.store.postgres.enabled && !config.store.clickhouse.enabled) {
+    process.stderr.write("note: the configured store is memory-only, so a separate process has nothing to export; configure [store.file], [store.redis], [store.elastic], [store.postgres] or [store.clickhouse]\n");
   }
   const built = createStore(config, (error) => process.stderr.write(`hackerpot: store: ${error.message}\n`));
   let hits: HoneypotHit[];
   try {
+    await built.start?.();
     hits = await built.store.list();
   } finally {
     await built.close();
@@ -594,7 +657,8 @@ async function report(argv: string[]): Promise<number> {
   const args = [...argv];
   const configPath = configPathOf(args);
   const [kind, ...rest] = args;
-  if (kind !== "compliance") throw new ConfigError(`report: expected "compliance", got ${kind === undefined ? "nothing" : `"${kind}"`}`);
+  if (kind === "evidence") return await evidenceCommand(() => loadForUse(configPath), rest);
+  if (kind !== "compliance") throw new ConfigError(`report: expected "compliance" or "evidence", got ${kind === undefined ? "nothing" : `"${kind}"`}`);
   const sinceRaw = takeFlag(rest, "since");
   const format = takeFlag(rest, "format") ?? "md";
   const out = takeFlag(rest, "out");

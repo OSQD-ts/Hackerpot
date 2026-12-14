@@ -466,6 +466,81 @@ schema = "native"
 retention = "0"
 ilm = false
 
+[store.postgres]
+# Hits in a PostgreSQL table, range-partitioned by time (experimental). Needs the optional
+# package: `npm install pg` beside hackerpot; without it startup fails and says so. Setting a
+# url enables it.
+#
+# Writes are queued and sent in batches, so the request path never waits on the database: past
+# max_queued new hits are dropped and counted (hackerpot_store_dropped_total), and a batch that
+# keeps failing is retried with backoff and then dropped and counted. Per-address scores come
+# from an in-process cache refreshed in the background every score_refresh; for exact shared
+# scores across replicas put [store.redis] beside it (Redis is then the primary).
+enabled = false
+url = ""
+# url = "postgres://hackerpot@db.internal:5432/hackerpot"
+# url = "vault:secret/data/hackerpot#postgres_url"   # a secret reference, resolved at startup
+# Kept out of the URL so it can be a reference of its own.
+password = ""
+# The schema must exist; the table, its partitions, "<table>_migrations" and
+# "<table>_settings" are created in it. Both are SQL identifiers: lowercase, digits and _.
+schema = "public"
+table = "hackerpot_hits"
+# "day" or "month". Fixed when the table is created: changing it later is reported and ignored.
+partition = "day"
+# Pending migrations run at startup, in one transaction under an advisory lock, so replicas
+# starting together are safe. false: run `hackerpot store migrate` yourself; writes wait for it.
+migrate_on_start = true
+pool_size = 10
+# Server-side statement_timeout; the client gives up a second later.
+statement_timeout_ms = 5000
+connect_timeout_ms = 5000
+# TLS to the server. tls_ca is a PEM bundle read at startup; tls_verify = false is for a lab
+# only (the compliance report says "certificate NOT verified"). sslmode in the url works too.
+tls = false
+# tls_ca = "/etc/hackerpot/postgres-ca.pem"
+tls_ca = ""
+tls_verify = true
+# Rows a read returns, newest first (at most 10000).
+max_hits = 1000
+batch_size = 100
+flush_ms = 1000
+max_queued = 10000
+score_refresh = "30s"
+max_score_entries = 100000
+# Drop partitions whose whole range is older than this ("30d", or whole seconds), so a row is
+# kept up to one partition longer. With [sensor] tenant set, that tenant's rows past the age
+# are deleted instead, since a partition holds every tenant's rows. "0" keeps everything.
+retention = "0"
+# [store.clickhouse]
+# EXPERIMENTAL. Hits in ClickHouse, for volumes the other stores were not built for:
+# billions of rows, the /stats aggregates computed by the server over all of them.
+# Zero dependencies: the HTTP interface over fetch. Setting a url enables it.
+#
+# record() never waits on ClickHouse: hits go into a bounded buffer that is sent as one
+# INSERT per batch_size rows or per flush_interval_ms. A full buffer drops the hit and
+# counts it (hackerpot_store_dropped_total{store="clickhouse"}), so watch that metric.
+# The tables are created on the first write (CREATE TABLE IF NOT EXISTS, then the
+# numbered migrations in <table>_migrations); see docs/operations/stores.md#clickhousestore.
+# enabled = false                       # on when url is set
+# url = "http://localhost:8123"          # or https://…:8443; may be a secret reference
+# database = "default"
+# table = "hackerpot_hits"               # "hackerpot_hits_{tenant}" for a table per tenant
+# username = "hackerpot"
+# password = "env:CLICKHOUSE_PASSWORD"   # a secret reference, see docs/operations/secrets.md
+# timeout_ms = 10000                     # per request, also the server's max_execution_time
+# score_timeout_ms = 1000                # scoreFor() is on the request path
+# score_cache_ms = 5000                  # reuse an address's score this long; 0 asks every time
+# max_hits = 1000                        # rows a read returns, at most 10000
+# batch_size = 1000
+# flush_interval_ms = 1000
+# max_buffered = 10000                   # rows waiting before hits are dropped
+# async_insert = false                   # the server's own insert buffering, for many small sensors
+# engine = "MergeTree"                   # or "ReplicatedMergeTree" (server's default replica path)
+# cluster = ""                           # run the DDL ON CLUSTER this name
+# retention = "0"                        # the table's TTL, e.g. "90d"; "0" removes it
+# erase_mode = "lightweight"             # DELETE FROM; "mutation" is ALTER TABLE … DELETE
+
 # ── Privacy: pseudonymised addresses (off by default) ────────────────────────
 # Detection, scoring, the blocklist and the firewall keep working on real addresses in
 # memory. With pseudonymize on, everything the stores persist carries a keyed token instead:
@@ -1672,6 +1747,68 @@ ca = ""
 reject_unauthorized = true
 
 
+# ── Microsoft Sentinel (off by default) ──────────────────────────────────────
+# Experimental. Incidents (and, with [oplog] ship, operator-log entries) as rows of the
+# HackerPot_CL table, through the Azure Monitor Logs Ingestion API: a data collection
+# endpoint (DCE), a data collection rule (DCR) and an Entra ID app registration with the
+# "Monitoring Metrics Publisher" role on the rule. integrations/sentinel/dcr-table.json
+# creates the table and the rule; the analytics rules beside it are starting points. The
+# global fetch alone, no SDK. Setting endpoint turns it on. Bounded like [splunk].
+[sentinel]
+# enabled = true            # on when endpoint is set
+endpoint = ""
+# endpoint = "https://hp-dce-ab12.westeurope-1.ingest.monitor.azure.com"
+dcr_immutable_id = ""       # "dcr-" and 32 hex digits, from the rule's JSON view
+stream = "Custom-HackerPot_CL"
+tenant_id = ""              # the Entra ID directory id
+client_id = ""
+client_secret = ""          # env: SENTINEL_CLIENT_SECRET
+# A sovereign cloud has its own authority and scope.
+authority_url = "https://login.microsoftonline.com"
+scope = "https://monitor.azure.com/.default"
+# What the Record column holds: "json", "ecs" or "ocsf". The other columns are fixed.
+format = "json"
+batch_size = 200
+flush_ms = 5000
+max_queued = 4000
+timeout_ms = 10000
+min_score = 0
+redact = true
+mask_ip = false
+include_body = false
+
+
+# ── Google SecOps / Chronicle (off by default) ───────────────────────────────
+# Experimental. Incidents as UDM events (mode = "udm", what the YARA-L rules in
+# integrations/chronicle/ read) or as log lines under your own log type ("unstructured",
+# for a parser you keep), through the ingestion API, authorised by a service account's
+# signed JWT. The region picks the endpoint and so where the data lands. Setting
+# customer_id turns it on. Bounded like [splunk].
+[chronicle]
+# enabled = true            # on when customer_id is set
+customer_id = ""
+# us, europe, europe-west2, europe-west3, europe-west6, europe-west9, europe-west12,
+# asia-southeast1, asia-south1, asia-northeast1, australia-southeast1, me-central2,
+# me-west1, northamerica-northeast2.
+region = "us"
+endpoint = ""               # overrides the region's endpoint
+# The service account's JSON key file, or its email and PEM key inline.
+credentials_file = ""
+client_email = ""
+private_key = ""            # env: CHRONICLE_PRIVATE_KEY
+mode = "udm"
+log_type = ""               # required with mode = "unstructured", e.g. "HACKERPOT"
+namespace = ""
+format = "json"             # unstructured mode: what each line holds
+batch_size = 200
+flush_ms = 5000
+max_queued = 4000
+timeout_ms = 10000
+min_score = 0
+redact = true
+mask_ip = false
+include_body = false
+
 # ── OpenTelemetry (off by default) ───────────────────────────────────────────
 # Export over OTLP/HTTP with the JSON encoding, no SDK involved: incidents as log
 # records to <endpoint>/v1/logs, and the Prometheus metrics /metrics serves as OTLP
@@ -2120,6 +2257,74 @@ renew_ms = 5000
 # This replica's name in the lease and in log lines. Empty: host name, process id and a
 # random suffix. HACKERPOT_REPLICA_ID overrides it (the Helm chart sets the pod name).
 replica_id = ""
+
+# ── Change control ───────────────────────────────────────────────────────────
+# Four-eyes approval for the risky parts of this file. With it on, a SIGHUP or a restart
+# that changes a protected area does not apply that area: the change is held as a pending
+# change (its diff, the file's hash, when), the rest of the file applies as usual, and the
+# area keeps its last approved values until a second admin approves with
+# `hackerpot changes approve <id>` or POST /changes/<id>/approve. A restart with a change
+# still pending starts with the approved values and says so in a warning. This section is
+# itself always protected: turning it off is a change like any other. The first start
+# with it on adopts the file as approved. See docs/operations/change-control.md.
+[change_control]
+enabled = false
+# The approved values, pending changes and recent decisions, written whole, mode 0600. It
+# holds the protected tables as this file writes them, so it is as sensitive as the file.
+# Missing at a start: the file's values are adopted (break-glass, recorded as change.baseline).
+state_path = "data/change-control.json"
+# auth (management keys, JWT, client certificates, dashboard sign-in and roles), blockpush,
+# privacy (pseudonymisation, tenants and every retention), rules, cluster, stores, oplog.
+areas = ["auth", "blockpush", "privacy", "rules", "cluster", "stores", "oplog"]
+# Approvals from people other than the proposer. A change nobody claimed with
+# `hackerpot changes claim <id> --note …` needs one more, since its author is unknown.
+approvers_min = 1
+# How long a change waits before it expires (the values stay held; the next reload asks again).
+pending_ttl = "7d"
+# After this long, hackerpot_change_pending_overdue counts it and the alert fires.
+alert_after = "24h"
+# Let a proposer approve their own change with a note, recorded as break-glass.
+break_glass = false
+
+# ── Time-limited access ──────────────────────────────────────────────────────
+# A management key or bearer-token subject with a narrow scope asks for more for a while
+# (`hackerpot access request --scope admin --for 30m --reason …`), another admin approves,
+# and the grant lapses on its own. Every request it lets through is an access.use entry in
+# the operator log naming the grant. Needs [management]. See docs/operations/change-control.md.
+[access]
+enabled = false
+# Requests and grants, so a grant made before a restart is still revocable and still expires.
+state_path = "data/access-grants.json"
+# Longest grant a request may ask for (1m to 24h).
+max_duration = "4h"
+# How long a request waits for approval before it lapses.
+request_ttl = "1h"
+# ── Restore drills ───────────────────────────────────────────────────────────
+# A backup nobody has restored is a hope. With enabled = true the service restores the
+# newest bundle in dir (written by `hackerpot backup create`) into a fresh scratch
+# directory on schedule, checks it (the operator log's chain, the hit count against the
+# manifest, every sealed line against the configured keys), starts an isolated copy of
+# itself on it (loopback ports, no sinks, no Redis, no cluster), times restore and
+# time-to-ready against rto_seconds and the bundle's age against rpo_seconds, records
+# backup.drill in the operator log and exports hackerpot_backup_drill_* metrics. Only
+# the cluster leader drills. `hackerpot backup drill` runs one now, with or without
+# enabled. See docs/operations/backup.md. Changing anything here needs a restart.
+[backup.drill]
+enabled = false
+# Where the bundles are; the newest *.jsonl / *.jsonl.gz with a backup header is drilled.
+dir = ""
+# Between scheduled drills: 0 (only on demand) or at least "1h".
+schedule = "7d"
+# Where scratch restores are made, each in a new directory removed afterwards. Empty: the
+# system temp directory. It holds the restored data, sealed as the store seals it.
+scratch = ""
+# Recovery time objective: restore plus time-to-ready must stay under it ("15m"). 0: unchecked.
+rto_seconds = 0
+# Recovery point objective: the drilled bundle must be younger than it ("1d"). 0: unchecked.
+rpo_seconds = 0
+# How long the isolated service may take to answer /ready (5 seconds to 1 hour).
+ready_timeout = "2m"
+
 # ── Cases ────────────────────────────────────────────────────────────────────
 # Explicit cases on top of triage: an analyst (or an assignment rule below) opens a case,
 # merges incidents and whole addresses or actors into it, splits them out again, links
@@ -2196,6 +2401,82 @@ max_per_hour = 30
 # tags = ["credentials"]
 # group_by = "source"
 # title = "Credential stuffing"
+
+# Two-way ticket sync (experimental): a case and its Jira issue or ServiceNow incident kept
+# in step. Status through the inbound/outbound tables, assignee through users, comments both
+# ways (marked, so nothing echoes), closure both ways, the link stored on the case. Changes
+# made here are pushed at once; changes made on the ticket arrive by webhook
+# (POST /cases/sync/jira or /cases/sync/servicenow on the management API, verified by
+# webhook_secret, refused outside webhook_window_seconds or as a repeat) or, where no webhook
+# can reach this process, by polling every poll_seconds (the cluster leader only). When both
+# sides changed a field, the later change wins; a ticket change that loses is a "conflict"
+# line on the case and our value is pushed back. Every applied change is on the case's
+# timeline and a cases.sync operator-log entry. Linking and opening on demand:
+# POST /cases/:id/tickets (tickets:sync). See docs/operations/cases.md#ticket-sync.
+[cases.sync]
+enabled = false
+poll_seconds = 0            # 0 (webhooks only), or 30 to 3600
+webhook_window_seconds = 300
+max_queue = 1000
+max_retries = 3
+
+# Its own project and account, separate from [jira].
+[cases.sync.jira]
+enabled = false
+# base_url = "https://acme.atlassian.net"
+# deployment = "cloud"      # or "datacenter" (REST v2, wiki markup)
+# email = "soc-bot@example.com"
+# api_token = "env:JIRA_SYNC_TOKEN"
+# pat = ""                  # Data Center personal access token, instead of email + api_token
+# project = "SOC"
+# issue_type = "Task"
+# labels = []
+# open_at = "high"          # open an issue by itself for open cases at or above; "off" by default
+# comments = true
+# webhook_auth = "hmac"     # "hmac" (a system webhook's X-Hub-Signature) or "jwt" (a Connect app)
+# webhook_secret = "env:JIRA_SYNC_WEBHOOK_SECRET"
+# timeout_ms = 10000
+# ca = ""
+# Jira status name → case status (these are the defaults).
+# [cases.sync.jira.inbound]
+# "To Do" = "new"
+# "In Progress" = "acknowledged"
+# "Done" = "resolved"
+# "Won't Do" = "false_positive"
+# Case status → transition name, or the status the transition leads to.
+# [cases.sync.jira.outbound]
+# new = "To Do"
+# acknowledged = "In Progress"
+# resolved = "Done"
+# Case owner → Jira account id (Cloud) or user name (Data Center). Others are left alone.
+# [cases.sync.jira.users]
+# alice = "5b10ac8d82e05b22cc7d4ef5"
+
+[cases.sync.servicenow]
+enabled = false
+# instance = "acme"
+# username = "hackerpot-sync"
+# password = "env:SERVICENOW_SYNC_PASSWORD"
+# client_id = ""            # OAuth client credentials, instead of username + password
+# client_secret = ""
+# table = "incident"
+# assignment_group = "SOC"
+# category = "security"
+# comment_field = "work_notes"   # or "comments"
+# close_code = "Resolved by caller"
+# open_at = "off"
+# webhook_secret = "env:SERVICENOW_SYNC_WEBHOOK_SECRET"
+# comments = true
+# timeout_ms = 10000
+# ca = ""                   # PEM CA bundle for a private instance
+# State code → case status (defaults: 1 new, 2 and 3 acknowledged, 6 and 7 resolved, 8 false_positive).
+# [cases.sync.servicenow.inbound]
+# "3" = "acknowledged"
+# Case status → state code (defaults: new 1, acknowledged 2, resolved 6, false_positive 8).
+# [cases.sync.servicenow.outbound]
+# resolved = "6"
+# [cases.sync.servicenow.users]
+# alice = "6816f79cc0a8016401c5a33be04be441"
 # ── Block push ───────────────────────────────────────────────────────────────
 # Experimental. Puts proven attackers on your own edge's blocklists: a Cloudflare list,
 # an AWS WAF IP set, an Azure WAF custom rule, or a feed your firewall polls from the
@@ -2319,6 +2600,97 @@ secret = ""
 # max_entries = 5000
 # max_calls_per_minute = 30
 
+# ── Legal holds ──────────────────────────────────────────────────────────────
+# Experimental. Keeps named hits (by address, time range, case, incident or query) out of
+# every retention pass, the archive tier's expiry, privacy erasure and rekey until the hold
+# is lifted or expires. Set and lifted with `hackerpot holds` or the admin-only /holds
+# routes; each change is a hold.set or hold.lift operator-log entry. See
+# docs/operations/legal-holds.md.
+[holds]
+enabled = false
+# The holds, as a 0600 JSON file. Every replica (and the CLI) must see the same file:
+# a running service re-reads it within 30 seconds.
+path = "data/holds.json"
+
+# ── Archive to object storage ────────────────────────────────────────────────
+# Experimental. Uploads each segment the file store rolls to S3 (or MinIO, Ceph, R2),
+# Google Cloud Storage or Azure Blob Storage: compressed, sealed under its own data key
+# when [store.file] encrypts, and recorded in a signed manifest chained to the one before.
+# Read back with `hackerpot archive list|verify|restore|replay`. Needs [store.file] with
+# max_bytes above 0. Changing it needs a restart. See docs/operations/archive.md.
+[archive]
+enabled = false
+# "s3", "gcs" or "azure"; the matching section below is used.
+provider = "s3"
+# Prepended to every key: <prefix><sensor>/objects/… and <prefix><sensor>/manifests/….
+prefix = "hackerpot/"
+# The PEM private key manifests are signed with (Ed25519, or ECDSA P-256/P-384; ECDSA only
+# in FIPS mode). Required when enabled; best as a secret reference.
+signing_key = ""
+# Further PEM public keys `archive verify` trusts: the halves of retired signing keys.
+verify_keys = []
+# Where the chain head and what was uploaded are kept. Empty: <[store.file] path>.archive.json.
+state_path = ""
+# Segments waiting for upload, at most; past it a segment waits for the next scan.
+max_queue = 1000
+# Attempts per segment before it is left for the next scan, with backoff from retry_base_ms
+# doubling up to 5 minutes.
+max_attempts = 8
+retry_base_ms = 2000
+# How often the store's segments are scanned for any not yet uploaded.
+scan_interval = 60
+# Segments the file store keeps past max_archives while they wait for upload. Past it a
+# segment is pruned unuploaded and counted in hackerpot_archive_lost_total.
+max_pending_segments = 50
+# Delete the local segment once its object and manifest are stored (never a held one).
+delete_local = false
+# Delete objects (never manifests) this long after upload, unless a hold covers them or
+# their write-once retention still runs. 0 keeps them; a bucket lifecycle rule is the
+# alternative, but it does not know about holds.
+expire_after = 0
+# Place the vendor's own legal hold on objects an active hold covers, and release it when
+# the hold is lifted. Needs [holds].
+object_legal_hold = false
+timeout_ms = 60000
+# The largest object read back.
+max_object_bytes = 1073741824
+# A PEM CA bundle for an endpoint behind a private CA (a self-hosted MinIO).
+ca_file = ""
+
+# Write-once retention on every object and manifest: S3 Object Lock, Cloud Storage object
+# retention or Azure immutability. The bucket or container must have it enabled. In
+# "compliance" mode nobody, root included, can delete an object before `retain` ends.
+[archive.write_once]
+enabled = false
+mode = "governance"
+retain = 0
+
+[archive.s3]
+bucket = ""
+# Empty with an endpoint: us-east-1.
+region = ""
+# A MinIO or other S3-compatible URL. Empty: AWS.
+endpoint = ""
+# https://endpoint/bucket/key rather than https://bucket.endpoint/key. MinIO wants it.
+path_style = false
+# Both or neither; neither uses the [secrets.aws] credential chain. Best as secret references.
+access_key_id = ""
+secret_access_key = ""
+
+[archive.gcs]
+# The token comes from [secrets.gcp]: a service account, or the metadata server.
+bucket = ""
+endpoint = "https://storage.googleapis.com"
+
+[archive.azure]
+account = ""
+container = ""
+# Empty: https://<account>.blob.core.windows.net.
+endpoint = ""
+# The storage account key (SharedKey signing), or a SAS token. Best as secret references.
+account_key = ""
+sas_token = ""
+
 # ── Rule packs ───────────────────────────────────────────────────────────────
 # Experimental. Signed packs of declarative detection rules, verified and loaded at
 # startup and on a SIGHUP that changes this section. A pack that fails verification
@@ -2330,6 +2702,77 @@ packs = []
 # P-256/P-384 (only ECDSA in FIPS mode).
 signers = []
 # Load packs with no signature. For a lab only.
+allow_unsigned = false
+
+# ── Response playbooks ───────────────────────────────────────────────────────
+# Experimental. Ordered steps kept as code (TOML files), started by recorded incidents
+# and run off the request path: look an address up, open or update a case, nominate a
+# block through [blockpush]'s own approval queue, page, comment on the incident, wait,
+# compare, POST a webhook. No step runs a command or code. Each step may wait for a named
+# person's approval. Read at startup; changing this section needs a restart.
+# `hackerpot playbooks validate` checks the files; `hackerpot playbooks test <file> --hit
+# <json>` is a dry run. See docs/responses/playbooks.md.
+[playbooks]
+enabled = false
+# Playbook files, or directories of .toml files.
+files = []
+# Where runs are kept between restarts (mode 0600). Empty: memory only. With [cluster]
+# on, runs and the trigger queue live in [store.redis] instead.
+state_path = ""
+# Runs started per minute across every playbook; the rest are dropped and counted.
+# max_runs_per_minute = 30
+# Runs advanced at once.
+# max_concurrent = 4
+# Unfinished runs held, and finished runs kept for the API.
+# max_active = 1000
+# max_runs = 1000
+# Incidents waiting to be matched.
+# max_queue = 1000
+# Approvals from distinct named people (management keys) before a gated step runs, and
+# how long a gated step waits before its run expires.
+# approvers_min = 1
+# approval_ttl = "24h"
+# Retry a step that was running when the process stopped, instead of marking its run
+# interrupted. Only for playbooks whose steps are safe to repeat.
+# resume_in_flight = false
+# Hosts (host or host:port) a webhook step may POST to. Empty: no webhook step loads.
+# webhook_hosts = ["hooks.example.com"]
+# Paging sinks a run is escalated to when a step with on_failure = "escalate" fails.
+# Each must be enabled.
+# escalation_paging = ["pagerduty"]
+# How often runs are started and advanced, ms.
+# tick_ms = 1000
+# ── Compliance evidence ──────────────────────────────────────────────────────
+# Experimental. The signed auditor evidence bundle: `hackerpot report evidence
+# --framework soc2|iso27001 --out bundle.tar.gz`, and with serve = true the
+# management route GET /compliance/evidence (scope admin). Each bundle is signed
+# with signing_key_file (a PEM private key: Ed25519, or ECDSA P-256/P-384 in FIPS
+# mode), else with hmac_secret. Changing it needs a restart. See
+# docs/operations/compliance.md#the-evidence-bundle.
+[compliance]
+signing_key_file = ""
+# HMAC-SHA256 key, at least 32 characters, or a secret reference (env:…, file:…).
+# The auditor needs the same key to verify; prefer signing_key_file.
+hmac_secret = ""
+# Where `hackerpot backup create` writes bundles, for the backup-recency evidence.
+backup_paths = []
+# The newest backup older than this fails the backup control; 0 does not check.
+max_backup_age = "7d"
+# A management key not renewed for this long fails the key-rotation control; 0 does not check.
+max_key_age = "90d"
+# Serve GET /compliance/evidence on the management API. Needs a signing key.
+serve = false
+# Deception kits: signed, versioned decoy pages, banners, fake shell files and honeytokens,
+# installed into a store and activated by version (`hackerpot kits`). Experimental. See
+# docs/detection/deception-kits.md.
+[kits]
+enabled = false
+# The store: installed versions and kits.json, the active set. Read again on every SIGHUP.
+dir = "data/kits"
+# PEM public keys (paths or inline PEM) whose kit signatures are trusted: Ed25519, or ECDSA
+# P-256/P-384 (only ECDSA in FIPS mode). Required when enabled, unless allow_unsigned.
+signers = []
+# Install and serve kits with no signature. For a lab only.
 allow_unsigned = false
 
 # ── Metrics only ─────────────────────────────────────────────────────────────

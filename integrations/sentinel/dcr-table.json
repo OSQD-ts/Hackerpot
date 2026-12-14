@@ -1,0 +1,316 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "HackerPot for Microsoft Sentinel: the HackerPot_CL custom table and the Data Collection Rule the [sentinel] sink sends to. Deploy into the workspace's resource group. A starting point: review retention and columns before production."
+  },
+  "parameters": {
+    "workspaceResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Resource id of the Log Analytics workspace Sentinel runs on."
+      }
+    },
+    "dataCollectionEndpointId": {
+      "type": "string",
+      "metadata": {
+        "description": "Resource id of the Data Collection Endpoint the sink posts to ([sentinel] endpoint is its logs ingestion URL)."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Region of the rule; the same as the workspace and the endpoint."
+      }
+    },
+    "dataCollectionRuleName": {
+      "type": "string",
+      "defaultValue": "dcr-hackerpot",
+      "metadata": {
+        "description": "Name of the Data Collection Rule."
+      }
+    },
+    "retentionInDays": {
+      "type": "int",
+      "defaultValue": 90,
+      "minValue": 4,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Interactive retention of HackerPot_CL."
+      }
+    }
+  },
+  "variables": {
+    "workspaceName": "[last(split(parameters('workspaceResourceId'), '/'))]",
+    "streamName": "Custom-HackerPot_CL"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2022-10-01",
+      "name": "[concat(variables('workspaceName'), '/HackerPot_CL')]",
+      "properties": {
+        "plan": "Analytics",
+        "retentionInDays": "[parameters('retentionInDays')]",
+        "schema": {
+          "name": "HackerPot_CL",
+          "columns": [
+            {
+              "name": "TimeGenerated",
+              "type": "datetime",
+              "description": "When the incident or operator-log entry happened."
+            },
+            {
+              "name": "Kind",
+              "type": "string",
+              "description": "\"hit\" for an incident, \"oplog\" for an operator-log entry."
+            },
+            {
+              "name": "IncidentId",
+              "type": "string",
+              "description": "The incident id."
+            },
+            {
+              "name": "SrcIp",
+              "type": "string",
+              "description": "The source address, its network, or its pseudonym token."
+            },
+            {
+              "name": "Method",
+              "type": "string",
+              "description": "The HTTP verb, or SSH, FTP, SMTP, TELNET for a protocol honeypot."
+            },
+            {
+              "name": "Path",
+              "type": "string",
+              "description": "The request path, or what a protocol honeypot recorded in its place. Attacker-written."
+            },
+            {
+              "name": "Protocol",
+              "type": "string",
+              "description": "http, ssh, ftp, smtp or telnet."
+            },
+            {
+              "name": "Detectors",
+              "type": "dynamic",
+              "description": "Detector ids that fired."
+            },
+            {
+              "name": "Reasons",
+              "type": "dynamic",
+              "description": "Each detection's one-line summary. Attacker-influenced."
+            },
+            {
+              "name": "Score",
+              "type": "int",
+              "description": "This request's points."
+            },
+            {
+              "name": "TotalScore",
+              "type": "int",
+              "description": "The source's running score after it."
+            },
+            {
+              "name": "Proof",
+              "type": "boolean",
+              "description": "A detection carried proof: a proof-guarded hit."
+            },
+            {
+              "name": "Fingerprint",
+              "type": "string",
+              "description": "The actor fingerprint."
+            },
+            {
+              "name": "HoneytokenId",
+              "type": "string",
+              "description": "The planted token that was used, when one was."
+            },
+            {
+              "name": "HoneytokenKind",
+              "type": "string",
+              "description": "Its kind."
+            },
+            {
+              "name": "Sensor",
+              "type": "string",
+              "description": "The sensor's name."
+            },
+            {
+              "name": "Site",
+              "type": "string",
+              "description": "The sensor's site."
+            },
+            {
+              "name": "Tenant",
+              "type": "string",
+              "description": "The sensor's tenant."
+            },
+            {
+              "name": "Action",
+              "type": "string",
+              "description": "Operator-log action, such as blockpush.push."
+            },
+            {
+              "name": "Actor",
+              "type": "string",
+              "description": "Operator-log actor."
+            },
+            {
+              "name": "Target",
+              "type": "string",
+              "description": "Operator-log target; for block push, the address or network."
+            },
+            {
+              "name": "Record",
+              "type": "dynamic",
+              "description": "The whole record in the sink's configured format."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "apiVersion": "2023-03-11",
+      "name": "[parameters('dataCollectionRuleName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces/tables', variables('workspaceName'), 'HackerPot_CL')]"
+      ],
+      "properties": {
+        "dataCollectionEndpointId": "[parameters('dataCollectionEndpointId')]",
+        "streamDeclarations": {
+          "Custom-HackerPot_CL": {
+            "columns": [
+              {
+                "name": "TimeGenerated",
+                "type": "datetime"
+              },
+              {
+                "name": "Kind",
+                "type": "string"
+              },
+              {
+                "name": "IncidentId",
+                "type": "string"
+              },
+              {
+                "name": "SrcIp",
+                "type": "string"
+              },
+              {
+                "name": "Method",
+                "type": "string"
+              },
+              {
+                "name": "Path",
+                "type": "string"
+              },
+              {
+                "name": "Protocol",
+                "type": "string"
+              },
+              {
+                "name": "Detectors",
+                "type": "dynamic"
+              },
+              {
+                "name": "Reasons",
+                "type": "dynamic"
+              },
+              {
+                "name": "Score",
+                "type": "int"
+              },
+              {
+                "name": "TotalScore",
+                "type": "int"
+              },
+              {
+                "name": "Proof",
+                "type": "boolean"
+              },
+              {
+                "name": "Fingerprint",
+                "type": "string"
+              },
+              {
+                "name": "HoneytokenId",
+                "type": "string"
+              },
+              {
+                "name": "HoneytokenKind",
+                "type": "string"
+              },
+              {
+                "name": "Sensor",
+                "type": "string"
+              },
+              {
+                "name": "Site",
+                "type": "string"
+              },
+              {
+                "name": "Tenant",
+                "type": "string"
+              },
+              {
+                "name": "Action",
+                "type": "string"
+              },
+              {
+                "name": "Actor",
+                "type": "string"
+              },
+              {
+                "name": "Target",
+                "type": "string"
+              },
+              {
+                "name": "Record",
+                "type": "dynamic"
+              }
+            ]
+          }
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "workspaceResourceId": "[parameters('workspaceResourceId')]",
+              "name": "workspace"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Custom-HackerPot_CL"
+            ],
+            "destinations": [
+              "workspace"
+            ],
+            "transformKql": "source",
+            "outputStream": "Custom-HackerPot_CL"
+          }
+        ]
+      }
+    }
+  ],
+  "outputs": {
+    "immutableId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Insights/dataCollectionRules', parameters('dataCollectionRuleName'))).immutableId]",
+      "metadata": {
+        "description": "[sentinel] dcr_immutable_id"
+      }
+    },
+    "streamName": {
+      "type": "string",
+      "value": "[variables('streamName')]",
+      "metadata": {
+        "description": "[sentinel] stream"
+      }
+    }
+  }
+}

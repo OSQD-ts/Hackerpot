@@ -180,6 +180,59 @@ describe("under a flood", () => {
     for (let i = 0; i < 40; i += 1) hub.publish(incident({ id: `i${i}`, ip: `203.0.113.${i}` }));
 
     expect(seen).toHaveLength(5);
+    expect(hub.suppressedCounts()).toEqual({ dedupe: 0, ceiling: 35 });
+  });
+
+  it("counts what dedupe and the ceiling held back, for hackerpot_notify_suppressed_total", () => {
+    const seen: NotifyEvent[] = [];
+    const hub = hubWith([collecting("syslog", seen)], { maxPerWindow: 3 });
+    for (let i = 0; i < 4; i += 1) hub.publish(incident({ id: `r${i}`, ip: "203.0.113.1" }));
+    for (let i = 0; i < 4; i += 1) hub.publish(incident({ id: `d${i}`, ip: `198.51.100.${i}` }));
+    expect(seen).toHaveLength(3);
+    expect(hub.suppressedCounts()).toEqual({ dedupe: 3, ceiling: 2 });
+  });
+
+  it("sends every incident to a log-shipping sink, past dedupe and the ceiling, while alerting sinks stay bounded", () => {
+    const pager: NotifyEvent[] = [];
+    const siem: NotifyEvent[] = [];
+    const clock = new ManualClock(START);
+    const hub = new NotificationHub({ clock, maxPerWindow: 3 });
+    hub.add(collecting("pagerduty", pager));
+    hub.add(collecting("splunk", siem), { unbounded: true });
+    for (let i = 0; i < 4; i += 1) hub.publish(incident({ id: `r${i}`, ip: "203.0.113.1" }));
+    for (let i = 0; i < 4; i += 1) hub.publish(incident({ id: `d${i}`, ip: `198.51.100.${i}` }));
+    expect(siem.map((event) => event.incident?.id)).toEqual(["r0", "r1", "r2", "r3", "d0", "d1", "d2", "d3"]);
+    expect(pager).toHaveLength(3);
+    // Counted for the alerting sink only; the window's summary goes to it, not to the record.
+    expect(hub.suppressedCounts()).toEqual({ dedupe: 3, ceiling: 2 });
+    clock.advance(61_000);
+    hub.publish(incident({ id: "next", ip: "198.51.100.200" }));
+    expect(pager.some((event) => event.error?.source === "notification-hub")).toBe(true);
+    expect(siem.some((event) => event.error?.source === "notification-hub")).toBe(false);
+    expect(siem.at(-1)?.incident?.id).toBe("next");
+  });
+
+  it("still filters for a log-shipping sink, withholds triage suppressions from it, and counts nothing without an alerting sink", () => {
+    const siem: NotifyEvent[] = [];
+    const hub = new NotificationHub({ clock: new ManualClock(START), maxPerWindow: 1, filter: { minScore: 5 } });
+    hub.add(collecting("kafka", siem), { unbounded: true });
+    for (let i = 0; i < 5; i += 1) hub.publish(incident({ id: `r${i}` }));
+    hub.publish(incident({ id: "low", totalScore: 1 }));
+    hub.publish(incident({ id: "quiet", alert: false }));
+    expect(siem.map((event) => event.incident?.id)).toEqual(["r0", "r1", "r2", "r3", "r4"]);
+    expect(hub.suppressedCounts()).toEqual({ dedupe: 0, ceiling: 0 });
+    expect(hub.withheld).toBe(1);
+  });
+
+  it("forgets that a sink was unbounded once it is removed", () => {
+    const seen: NotifyEvent[] = [];
+    const sink = collecting("syslog", seen);
+    const hub = new NotificationHub({ clock: new ManualClock(START) });
+    const remove = hub.add(sink, { unbounded: true });
+    remove();
+    hub.add(sink);
+    for (let i = 0; i < 3; i += 1) hub.publish(incident({ id: `r${i}` }));
+    expect(seen).toHaveLength(1);
   });
 
   it("says what the window hid, so a quiet channel is not mistaken for quiet traffic", () => {

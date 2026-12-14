@@ -5,6 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
 import { FAKE_MOTD, fakeShellOutput, shellUser } from "../shell.js";
 import { TelnetCodec } from "./codec.js";
+import { readOverlay, terminalText } from "../overlay.js";
 import type { TelnetFinding, TelnetHoneypotOptions, TelnetIncident } from "./types.js";
 
 const IDLE_MS = 60_000;
@@ -176,14 +177,20 @@ export class TelnetHoneypot {
     let afterCarriageReturn = false;
 
     const write = (text: string): void => void socket.write(text);
-    const prompt = (): string => `${shellUser(session.username)}@${this.hostname}:~# `;
+    // What a kit changes, read once: this connection keeps the fiction it opened with.
+    const overlay = readOverlay(this.opts.overlay);
+    const hostname = overlay.telnet?.hostname ?? overlay.shell?.hostname ?? this.hostname;
+    const banner = overlay.telnet?.banner ?? this.banner;
+    const motd = overlay.telnet?.motd !== undefined ? terminalText(overlay.telnet.motd) : FAKE_MOTD;
+    const files = overlay.shell?.files;
+    const prompt = (): string => `${shellUser(session.username)}@${hostname}:~# `;
 
     socket.setTimeout(IDLE_MS, () => socket.destroy());
 
     // Announce that we drive the echo and suppress go-ahead, exactly as telnetd does:
     // it is what lets us withhold the echo while a password is being typed.
     socket.write(TelnetCodec.greeting());
-    write(`\r\n${this.banner}\r\n\r\n${this.hostname} login: `);
+    write(`\r\n${banner}\r\n\r\n${hostname} login: `);
 
     const submit = (): void => {
       const value = line;
@@ -196,7 +203,7 @@ export class TelnetHoneypot {
       if (mode === "login") {
         write("\r\n");
         if (value.trim() === "") {
-          write(`${this.hostname} login: `);
+          write(`${hostname} login: `);
           return;
         }
         session.username = value.trim().slice(0, this.maxCommandLength);
@@ -214,7 +221,7 @@ export class TelnetHoneypot {
 
         if (this.interactive && attempts >= this.acceptOnAttempt) {
           mode = "shell";
-          write(`\r\n${FAKE_MOTD}\r\n\r\n${prompt()}`);
+          write(`\r\n${motd}\r\n\r\n${prompt()}`);
           return;
         }
         if (attempts >= this.maxAttempts) {
@@ -224,7 +231,7 @@ export class TelnetHoneypot {
         }
         // Real telnetd re-prompts, and each retry is another credential pair for us.
         mode = "login";
-        write(`\r\nLogin incorrect\r\n${this.hostname} login: `);
+        write(`\r\nLogin incorrect\r\n${hostname} login: `);
         return;
       }
 
@@ -239,7 +246,7 @@ export class TelnetHoneypot {
         return;
       }
       this.capture(command, session, ip);
-      write(fakeShellOutput(command, { hostname: this.hostname, user: shellUser(session.username) }) + prompt());
+      write(fakeShellOutput(command, { hostname, user: shellUser(session.username), ...(files !== undefined ? { files } : {}) }) + prompt());
       if (session.commands.length >= this.maxCommands) {
         this.emitSession(session, ip);
         socket.end();

@@ -101,6 +101,7 @@
     "fuzz": "tsx scripts/fuzz.ts",
     "fuzz:smoke": "tsx scripts/fuzz.ts --smoke --no-save",
     "load": "tsx scripts/load.ts",
+    "soak": "tsx scripts/soak.ts",
     "monitoring": "node scripts/monitoring.mjs",
     "demo": "tsx demo/server.ts",
     "demo:embedded": "tsx demo/embedded.ts",
@@ -147,10 +148,14 @@
     "ws": "^8.21.3"
   },
   "peerDependencies": {
-    "kafkajs": "^2.2.4"
+    "kafkajs": "^2.2.4",
+    "pg": "^8.13.0"
   },
   "peerDependenciesMeta": {
     "kafkajs": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     }
   },

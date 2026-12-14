@@ -38,6 +38,8 @@ const RESTART_REQUIRED: Array<{ key: string; select: (c: HackerpotConfig) => unk
   // The credentials are swapped in place (see RELOADABLE); everything else rebuilds the sink.
   { key: "splunk", select: ({ splunk: { token: _token, ...rest } }) => rest, why: "the Splunk sink and its queue are built at startup" },
   { key: "kafka", select: (c) => c.kafka, why: "the Kafka producer is connected at startup" },
+  { key: "sentinel", select: (c) => c.sentinel, why: "the Sentinel sink, its queue and its token are built at startup" },
+  { key: "chronicle", select: (c) => c.chronicle, why: "the Chronicle sink, its queue and its service-account key are read at startup" },
   { key: "otel", select: ({ otel: { headers: _headers, ...rest } }) => rest, why: "the OpenTelemetry exporter and its push timer are built at startup" },
   // Each holds open groups (what is paged, what is folded, what is due to resolve) and a
   // request queue; a rebuild would forget which alerts are open and page for all of them again.
@@ -69,11 +71,20 @@ const RESTART_REQUIRED: Array<{ key: string; select: (c: HackerpotConfig) => unk
   { key: "oplog", select: (c) => c.oplog, why: "the operator log is opened at startup, and its chain continues in one file" },
   { key: "security.fips", select: (c) => c.security.fips, why: "FIPS mode is checked and the TLS defaults narrowed once, before any listener binds" },
   { key: "triage", select: (c) => c.triage, why: "the triage store is opened and wrapped around the hit store at startup" },
-  { key: "cases", select: (c) => c.cases, why: "the case service, its rules and its target timer are built with the triage store at startup" },
+  { key: "cases", select: (c) => c.cases, why: "the case service, its rules, its target timer and ticket sync are built with the triage store at startup" },
   { key: "honeytokens", select: (c) => c.honeytokens, why: "the registry is opened at startup, and the detector and the management API share that one instance" },
   { key: "reputation", select: (c) => c.reputation, why: "the lookup service, its cache and its quotas are built at startup" },
   { key: "cluster", select: (c) => c.cluster, why: "the leader lease and the shared paging groups are set up at startup" },
+  { key: "backup.drill", select: (c) => c.backup.drill, why: "the drill timer is started at startup" },
   { key: "blockpush", select: (c) => c.blockpush, why: "the connectors, their lists' state and the approval queue are built at startup" },
+  { key: "playbooks", select: (c) => c.playbooks, why: "the playbooks are read and checked, and their runs' state loaded, at startup" },
+  { key: "compliance", select: (c) => c.compliance, why: "the evidence route and its signing key are set up with the management API at startup" },
+  // Reaching this list means the change was approved (or change control is off): the controller,
+  // its state file and the grant store are each opened once.
+  { key: "change_control", select: (c) => c.changeControl, why: "the change controller and its state file are opened at startup" },
+  { key: "access", select: (c) => c.access, why: "the grant store and its expiry timer are built at startup" },
+  // The store's active set reloads on every SIGHUP; where the store is and whom it trusts do not.
+  { key: "kits", select: (c) => c.kits, why: "the kit store and its trusted keys are opened at startup (the active set itself reloads on SIGHUP)" },
   {
     key: "detectors.crawler-verification.published_ranges",
     select: (c) => [c.detectors["crawler-verification"].publishedRanges, c.detectors["crawler-verification"].rangesRefreshHours],
@@ -156,4 +167,56 @@ export function planReload(running: HackerpotConfig, next: HackerpotConfig): Rel
   const applied = RELOADABLE.filter((s) => (s.when?.(running, next) ?? true) && stableKey(s.select(running)) !== stableKey(s.select(next))).map((s) => s.key);
   const requiresRestart = RESTART_REQUIRED.filter((s) => stableKey(s.select(running)) !== stableKey(s.select(next))).map((s) => ({ key: s.key, why: s.why }));
   return { applied, requiresRestart, unchanged: applied.length === 0 && requiresRestart.length === 0 };
+}
+
+/**
+ * Where a reload takes each part of the resolved configuration, by path as `hackerpot config`
+ * prints it (`management.apiKeys`, `webhooks[0].secret`): applied live, or not until a restart.
+ * The path form of `RELOADABLE` above, for `hackerpot config diff --live`, which compares two
+ * printed configurations rather than two parsed ones. The conditions some entries carry there
+ * (a credential moves alone only while the rest of its section is unchanged) are not repeated:
+ * the diff names every changed path, and the restart-only neighbour shows as one.
+ */
+const RELOADABLE_PATHS: readonly (string | RegExp)[] = [
+  "detectors",
+  "rules",
+  "engine.shadowDetectors",
+  "responses",
+  "policy",
+  "allowlist",
+  "intel.feeds",
+  "intel.refreshSeconds",
+  "intel.minScore",
+  "intel.apiKey",
+  "intel.ttlSeconds",
+  "intel.maxEntries",
+  "logging",
+  "serviceTokens",
+  "management.apiKeys",
+  "management.keys",
+  "splunk.token",
+  "otel.headers",
+  /^webhooks\[\d+\]\.(url|secret|headers)(\.|\[|$)/,
+  "dashboard.auth.token",
+  "dashboard.auth.password",
+  "dashboard.oidc.clientSecret",
+];
+
+/** Paths a reload neither applies nor refuses: where the file came from, and notes about it. */
+const NOT_SETTINGS = ["source", "deprecations"];
+
+/**
+ * Whether a change at this path is applied by a reload (`hot`), needs a restart (`restart`), or
+ * is not a setting at all (`none`).
+ * @experimental
+ */
+export function reloadClassOf(path: string): "hot" | "restart" | "none" {
+  const under = (prefix: string): boolean => path === prefix || path.startsWith(`${prefix}.`) || path.startsWith(`${prefix}[`);
+  if (NOT_SETTINGS.some(under)) return "none";
+  // A restart entry nested under a reloadable section wins: `intel.enabled` is not `intel.feeds`.
+  if (RELOADABLE_PATHS.some((entry) => (typeof entry === "string" ? under(entry) : entry.test(path)))) {
+    if (path.startsWith("detectors.crawler-verification.publishedRanges") || path.startsWith("detectors.crawler-verification.rangesRefreshHours")) return "restart";
+    return "hot";
+  }
+  return "restart";
 }

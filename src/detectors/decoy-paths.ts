@@ -22,8 +22,21 @@ export interface DecoyPath {
   score: number;
   /** Response action id to run when this decoy is hit. */
   respondWith?: string;
-  /** Payload handed to the response action — e.g. the fake file body to serve. */
-  payload?: { status?: number; contentType?: string; body?: string; location?: string };
+  /**
+   * Payload handed to the response action — e.g. the fake file body to serve. `headers` are
+   * extra response headers `decoy-content` sets (a deception kit's routes use them).
+   */
+  payload?: { status?: number; contentType?: string; body?: string; location?: string; headers?: Record<string, string> };
+  /**
+   * Labels carried into the detection's metadata, for routing and search. Set by deception kits.
+   * @experimental
+   */
+  labels?: string[];
+  /**
+   * The deception kit (`name@version`) this decoy came from, carried into the detection's metadata.
+   * @experimental
+   */
+  kit?: string;
 }
 
 /**
@@ -251,7 +264,7 @@ export function decoyPathDetector(decoys: DecoyPath[] = defaultDecoyPaths): Dete
         detector: "decoy-path",
         summary: decoy.description,
         score: decoy.score,
-        metadata: { decoyId: decoy.id, payload: decoy.payload },
+        metadata: { decoyId: decoy.id, payload: decoy.payload, ...(decoy.labels !== undefined && decoy.labels.length > 0 ? { labels: decoy.labels } : {}), ...(decoy.kit !== undefined ? { kit: decoy.kit } : {}) },
       };
       if (decoy.respondWith) detection.respondWith = decoy.respondWith;
       return detection;

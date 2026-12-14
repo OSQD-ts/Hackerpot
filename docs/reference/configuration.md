@@ -77,6 +77,8 @@ detector quietly switched off.
 | [`[syslog]`](#syslog) | forwarding to a SIEM | no |
 | [`[splunk]`](#splunk) | Splunk HTTP Event Collector | no |
 | [`[kafka]`](#kafka) | a Kafka topic (needs the optional `kafkajs`) | no |
+| [`[sentinel]`](#sentinel) | Microsoft Sentinel through the Logs Ingestion API | no |
+| [`[chronicle]`](#chronicle) | Google SecOps (Chronicle) ingestion | no |
 | [`[otel]`](#otel) | OpenTelemetry logs, metrics and traces over OTLP/HTTP | no |
 | [`[pagerduty]`, `[opsgenie]`, `[servicenow]`, `[jira]`](#paging-and-ticketing) | paging and ticketing, one alert per attack | no |
 | [`[management]`](#management) | the operator API and webhooks | keys only |
@@ -89,6 +91,9 @@ detector quietly switched off.
 | [`[cases]`](#cases) | explicit cases, response-time targets, escalation and assignment rules | no |
 | [`[secrets]`](#secrets) | where secret references are read from | no |
 | [`[residency]`](#residency) | the region data must stay in | no |
+| [`[playbooks]`](#playbooks) | response playbooks, run off the request path | no |
+| [`[kits]`](#kits) | deception kits: where the store is and whose signatures are trusted | no (the store's active set does) |
+| [`[backup.drill]`](#backupdrill) | scheduled restore drills against an RTO and RPO | no |
 
 ---
 
@@ -411,6 +416,53 @@ With no durable store enabled, `[store.memory]` is used. Enable several and they
 | `retention` | `"0"` | delete documents older than this; `"0"` is off |
 | `ilm` | `false` | install an ILM policy `<index>-retention` instead of sweeping with `_delete_by_query`; needs `retention` and `manage_ilm` |
 
+### `[store.postgres]`
+
+*Experimental.* Needs the optional package `pg` installed beside hackerpot. See
+[stores](../operations/stores.md#postgresstore).
+### `[store.clickhouse]`
+
+Experimental. See [stores](../operations/stores.md#clickhousestore).
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `url` is set | |
+| `url` | `""` | `postgres://` or `postgresql://`; setting it enables the store. May be a [secret reference](#secret-references) |
+| `password` | `""` | kept out of the URL so it can be a reference of its own |
+| `schema` | `"public"` | must exist; lowercase letters, digits and `_`, at most 40 |
+| `table` | `"hackerpot_hits"` | the partitioned table; `<table>_migrations` and `<table>_settings` sit beside it. Same rule as `schema` |
+| `partition` | `"day"` | or `"month"`; fixed when the table is created, and a later change is reported and ignored |
+| `migrate_on_start` | `true` | apply pending migrations at startup under an advisory lock; `false` leaves it to `hackerpot store migrate` |
+| `pool_size` | `10` | `≥ 1` |
+| `statement_timeout_ms` | `5000` | the server's `statement_timeout`; the client gives up a second later |
+| `connect_timeout_ms` | `5000` | |
+| `tls` | `false` | TLS to the server; `sslmode` in the URL works too |
+| `tls_ca` | `""` | a PEM CA bundle, read at startup. Only with `tls` |
+| `tls_verify` | `true` | check the certificate and host name; `false` is for a lab. Only with `tls` |
+| `max_hits` | `1000` | rows a read returns, 1 to 10 000 |
+| `batch_size` | `100` | rows per `INSERT`, 1 to 1000 |
+| `flush_ms` | `1000` | longest a hit waits for its batch |
+| `max_queued` | `10000` | hits waiting to be written; past it new ones are dropped and counted. `≥ batch_size` |
+| `score_refresh` | `"30s"` | how long a cached per-address score is used before it is read again in the background |
+| `max_score_entries` | `100000` | addresses whose score is cached |
+| `retention` | `"0"` | drop partitions wholly older than this (so up to one partition longer); with `[sensor] tenant`, delete that tenant's older rows instead. `"0"` is off |
+| `url` | `""` | the HTTP interface, http(s); setting it enables the store. May be a secret reference |
+| `database` | `"default"` | a plain identifier; created if missing |
+| `table` | `"hackerpot_hits"` | a plain identifier; `{tenant}` is replaced by `[sensor] tenant` |
+| `username`, `password` | `""` | basic auth; `password` needs `username` and may be a secret reference |
+| `timeout_ms` | `10000` | per request, and the server's `max_execution_time` |
+| `score_timeout_ms` | `1000` | the score lookup on the request path; at most `timeout_ms` |
+| `score_cache_ms` | `5000` | reuse an address's score this long, with later hits added; `0` off |
+| `max_hits` | `1000` | rows a read returns, 1–10000 |
+| `batch_size` | `1000` | rows per insert |
+| `flush_interval_ms` | `1000` | how often the buffer is sent when no batch filled first |
+| `max_buffered` | `10000` | rows waiting before hits are dropped; from `batch_size` to 1,000,000 |
+| `async_insert` | `false` | the server's own insert buffering |
+| `engine` | `"MergeTree"` | or `"ReplicatedMergeTree"` |
+| `cluster` | `""` | run the DDL and deletes `ON CLUSTER` this name |
+| `retention` | `"0"` | the tables' TTL; `"0"` removes it. A tenant's own retention needs `{tenant}` in `table` |
+| `erase_mode` | `"lightweight"` | `DELETE FROM`; `"mutation"` uses `ALTER TABLE … DELETE`. Both asynchronous on disk |
+
 ## `[privacy]`
 
 Off by default. See [privacy and data governance](../operations/privacy.md).
@@ -680,7 +732,7 @@ See [alert sinks](../operations/alert-sinks.md#syslog-and-siem).
 
 ## SIEM sinks
 
-`[splunk]`, `[kafka]` and `[otel]` share these keys, each with the defaults shown in its own
+`[splunk]`, `[kafka]`, `[sentinel]`, `[chronicle]` and `[otel]` share these keys, each with the defaults shown in its own
 table where they differ. See [alert sinks](../operations/alert-sinks.md#splunk-http-event-collector).
 
 | Key | Default | |
@@ -724,6 +776,44 @@ table where they differ. See [alert sinks](../operations/alert-sinks.md#splunk-h
 | `[kafka.ssl]` `enabled` | `false` | |
 | `[kafka.ssl]` `ca` | `""` | PEM CA bundle path |
 | `[kafka.ssl]` `reject_unauthorized` | `true` | |
+
+### `[sentinel]`
+
+[Microsoft Sentinel](../operations/alert-sinks.md#microsoft-sentinel) through the Azure Monitor
+Logs Ingestion API, authenticated with Entra ID client credentials. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `endpoint` is set | |
+| `endpoint` | `""` | the data collection endpoint's logs ingestion URL (`https://….ingest.monitor.azure.com`) |
+| `dcr_immutable_id` | `""` | the data collection rule's immutable id, `dcr-` and 32 hex digits |
+| `stream` | `"Custom-HackerPot_CL"` | the rule's input stream |
+| `tenant_id` | `""` | the Entra ID directory (tenant) id |
+| `client_id` | `""` | the app registration's client id |
+| `client_secret` | `""` | required when enabled; prefer `SENTINEL_CLIENT_SECRET` |
+| `authority_url` | `"https://login.microsoftonline.com"` | another cloud's login host (sovereign clouds) |
+| `scope` | `"https://monitor.azure.com/.default"` | the token scope |
+| `batch_size` | `200` | rows per request; a request is also cut at 1 MB |
+| `flush_ms` | `5000` | |
+
+### `[chronicle]`
+
+[Google SecOps (Chronicle)](../operations/alert-sinks.md#google-secops-chronicle) ingestion with a
+service account. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `true` when `customer_id` is set | |
+| `customer_id` | `""` | the Chronicle customer id, a UUID |
+| `region` | `"us"` | picks the regional ingestion host: `us`, `europe`, `europe-west2`, `europe-west3`, `europe-west6`, `europe-west9`, `europe-west12`, `asia-southeast1`, `asia-south1`, `asia-northeast1`, `australia-southeast1`, `me-central2`, `me-west1`, `northamerica-northeast2` |
+| `endpoint` | `""` | overrides the regional host |
+| `credentials_file` | `""` | the service account's JSON key file |
+| `client_email`, `private_key` | `""` | the key inline instead of the file; prefer `CHRONICLE_PRIVATE_KEY` |
+| `mode` | `"udm"` | `"udm"` sends UDM events; `"unstructured"` sends raw log lines for a parser |
+| `log_type` | `""` | required with `"unstructured"`: an upper-case log type such as `"HACKERPOT"` |
+| `namespace` | `""` | the asset namespace stamped on each event |
+| `batch_size` | `200` | events per request; a request is also cut at 1 MB |
+| `flush_ms` | `5000` | |
 
 ### `[otel]`
 
@@ -1160,6 +1250,50 @@ lease and runs the once-only jobs, and the paging sinks keep their groups in Red
 | `lease_ms` | `15000` | how long the lease lasts without renewal, `1000` to `300000`; a crashed leader is replaced within `lease_ms + renew_ms` |
 | `renew_ms` | `5000` | how often the leader renews and the others poll; at least `200` and at most half of `lease_ms` |
 | `replica_id` | `""` | this replica's name in the lease and in log lines; empty uses the host name, process id and a random suffix. `HACKERPOT_REPLICA_ID` overrides it |
+## `[change_control]`
+
+[Change control](../operations/change-control.md): a reload or a start whose file changes a
+protected area keeps that area's approved values until a second admin approves. Off by default.
+Experimental. The section is itself always protected, and changing it needs a restart once approved.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | hold changes to the protected areas for approval |
+| `state_path` | `"data/change-control.json"` | the approved values, pending changes and recent decisions; written whole, mode 0600. Must not be empty |
+| `areas` | every area | `auth`, `blockpush`, `privacy`, `rules`, `cluster`, `stores`, `oplog`; see [protected areas](../operations/change-control.md#protected-areas) |
+| `approvers_min` | `1` | approvals from people other than the proposer, `1` to `5`; one more while a change is unclaimed |
+| `pending_ttl` | `"7d"` | how long a change waits before it expires; at least a minute |
+| `alert_after` | `"24h"` | after this long a pending change counts in `hackerpot_change_pending_overdue` |
+| `break_glass` | `false` | let a proposer approve their own change, with a note, recorded as break-glass |
+
+## `[access]`
+
+[Time-limited access](../operations/change-control.md#time-limited-access): elevation of a
+management identity's scopes, approved by another admin, expiring on its own. Off by default; needs
+`[management]`. Experimental. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | serve `/access/grants` and honour approved grants |
+| `state_path` | `"data/access-grants.json"` | requests and grants, mode 0600. Must not be empty |
+| `max_duration` | `"4h"` | longest grant a request may ask for, `1m` to `24h` |
+| `request_ttl` | `"1h"` | how long a request waits for approval, `1m` to `7d` |
+## `[backup.drill]`
+
+[Restore drills](../operations/backup.md#automated-restore-drills): the newest bundle restored into a
+scratch directory, an isolated service started on it, checked and timed. Off by default;
+`hackerpot backup drill` runs one on demand either way. Experimental. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | drill on `schedule` in the service, on the cluster leader only; needs `dir` |
+| `dir` | `""` | where bundles are; the newest `*.jsonl` / `*.jsonl.gz` with a backup header is drilled |
+| `schedule` | `"7d"` | between scheduled drills; `0` only on demand (and then `enabled` is refused), otherwise at least `"1h"` |
+| `scratch` | `""` | where each scratch restore is made, in a new directory removed afterwards; empty is the system temp directory |
+| `rto_seconds` | `0` | recovery time objective: restore plus time-to-ready must stay under it; a duration such as `"15m"`; `0` is not checked |
+| `rpo_seconds` | `0` | recovery point objective: the drilled bundle must be younger than it; `0` is not checked |
+| `ready_timeout` | `"2m"` | how long the isolated service may take to answer `/ready`; 5 seconds to 1 hour |
+
 ## `[cases]`
 
 [Case management](../operations/cases.md): explicit cases kept in the triage store, with
@@ -1195,6 +1329,61 @@ Who is told about a breach, once per breach.
 | `timeout_ms` | `10000` | per attempt, `100` to `120000`; three attempts |
 | `paging` | `[]` | paging sinks by name: `pagerduty`, `opsgenie`, `servicenow`, `jira`; each must be enabled |
 | `max_per_hour` | `30` | escalations per hour across every case, `0` to `10000`; past it a breach is recorded and counted, not sent |
+
+### `[cases.sync]`
+
+[Ticket sync](../operations/cases.md#ticket-sync): keeps a case and a Jira issue or ServiceNow
+record in step both ways. Needs `[cases] enabled`. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | at least one of the systems below must be enabled too |
+| `poll_seconds` | `0` | poll for changes this often, `30` to `3600`; `0` relies on webhooks alone. Only the cluster leader polls |
+| `webhook_window_seconds` | `300` | a webhook whose timestamp is further than this from now is refused, `30` to `3600` |
+| `max_queue` | `1000` | pushes waiting at most, `1` to `100000`; past it a push is dropped and counted |
+| `max_retries` | `3` | attempts per push, `1` to `10` |
+
+### `[cases.sync.jira]` and `[cases.sync.servicenow]`
+
+Keys both share:
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `open_at` | `"off"` | open a ticket for a case once its severity reaches this (`low` … `critical`); `"off"` links only by hand |
+| `comments` | `true` | carry comments both ways |
+| `webhook_secret` | `""` | verifies inbound webhooks; at least 16 characters; may be a secret reference. Required when `poll_seconds = 0` |
+| `users` | `{}` | case owner → remote user (Jira account id or ServiceNow `sys_id`), one remote user per owner |
+| `timeout_ms` | `10000` | per request, `100` to `120000` |
+| `ca` | `""` | PEM CA bundle path |
+| `inbound` | the stock workflow | remote status → case status |
+| `outbound` | the stock workflow | case status → remote status |
+
+`[cases.sync.jira]`:
+
+| Key | Default | |
+| --- | --- | --- |
+| `base_url` | `""` | required when enabled |
+| `deployment` | `"cloud"` | `"cloud"` (REST v3) or `"datacenter"` (REST v2) |
+| `email`, `api_token` | `""` | Cloud credentials |
+| `pat` | `""` | a Data Center personal access token instead |
+| `project` | `""` | the project key new issues go to |
+| `issue_type` | `"Task"` | |
+| `labels` | `[]` | added to `hackerpot` and `hackerpot-case-<id>` |
+| `webhook_auth` | `"hmac"` | `"hmac"` (`X-Hub-Signature`) or `"jwt"` (a Connect app's HS256 token) |
+
+`[cases.sync.servicenow]`:
+
+| Key | Default | |
+| --- | --- | --- |
+| `instance` | `""` | the instance name or its URL; required when enabled |
+| `username`, `password` | `""` | basic auth |
+| `client_id`, `client_secret` | `""` | OAuth client credentials instead |
+| `table` | `"incident"` | |
+| `assignment_group` | `""` | |
+| `category` | `"security"` | |
+| `comment_field` | `"work_notes"` | `"work_notes"` or `"comments"` |
+| `close_code` | `"Resolved by caller"` | sent with a resolved or closed state |
 
 ### `[[cases.rules]]`
 
@@ -1282,7 +1471,8 @@ See [data residency](../operations/residency.md).
 | `region` | `""` | a short lower-case region name: `eu`, `uk`, `ch`, `us`, `ca`, `au`, `jp`… Empty is off |
 | `allowed_hosts` | `[]` | hosts, or `.suffix`es, declared to be in `region` |
 | `hosts` | `{}` | host or `.suffix` → region, such as `{ "acme.atlassian.net" = "eu" }`; the most specific entry wins, and it wins over what a host name says |
-| `exceptions` | `[]` | sections allowed to send outside the region on purpose, warned about instead of refused: `store.redis`, `store.elastic`, `store.file.kms`, `syslog`, `splunk`, `kafka`, `otel`, `webhooks`, `management.webhooks`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `reputation.abuseipdb`, `reputation.greynoise`, `blockpush.cloudflare`, `blockpush.aws`, `blockpush.azure`, `secrets.vault`, `secrets.aws`, `secrets.gcp`, `secrets.azure` |
+| `exceptions` | `[]` | sections allowed to send outside the region on purpose, warned about instead of refused: `store.redis`, `store.elastic`, `store.clickhouse`, `store.file.kms`, `syslog`, `splunk`, `kafka`, `otel`, `webhooks`, `management.webhooks`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `reputation.abuseipdb`, `reputation.greynoise`, `blockpush.cloudflare`, `blockpush.aws`, `blockpush.azure`, `secrets.vault`, `secrets.aws`, `secrets.gcp`, `secrets.azure` |
+| `exceptions` | `[]` | sections allowed to send outside the region on purpose, warned about instead of refused: `store.redis`, `store.elastic`, `store.file.kms`, `syslog`, `splunk`, `kafka`, `otel`, `webhooks`, `management.webhooks`, `pagerduty`, `opsgenie`, `servicenow`, `jira`, `reputation.abuseipdb`, `reputation.greynoise`, `blockpush.cloudflare`, `blockpush.aws`, `blockpush.azure`, `archive.s3`, `archive.gcs`, `archive.azure`, `secrets.vault`, `secrets.aws`, `secrets.gcp`, `secrets.azure` |
 | `tenant_regions` | `{}` | tenant → region, replacing `region` on a sensor whose `[sensor] tenant` is listed |
 | `private_is_local` | `true` | loopback, private and link-local addresses count as in the region |
 
@@ -1357,6 +1547,76 @@ The policy keys (`dry_run`, `require_proof`, `min_score`, `ttl`, `max_entries`,
 | `enabled` | `false` | serves `GET /blockpush/edl.txt` (scope `edl:read`); needs `[management]` |
 | `secret` | `""` | HMAC-SHA256 key for `X-Hackerpot-Signature`; at least 14 bytes in FIPS mode |
 
+## `[holds]`
+
+[Legal holds](../operations/legal-holds.md): named hits kept out of retention, the archive tier's
+expiry, erasure and rekey. Experimental, off by default.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | turns on `/holds` (admin only), `hackerpot holds`, and the hold checks in every store |
+| `path` | `"data/holds.json"` | the holds, a 0600 JSON file shared by the service and the CLI; re-read every 30 seconds. Required when enabled |
+
+## `[archive]`
+
+The [archive tier](../operations/archive.md): the file store's rolled segments uploaded to object
+storage, each with a signed, chained manifest. Experimental, off by default. Needs `[store.file]`
+with `max_bytes` above 0. Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | |
+| `provider` | `"s3"` | `"s3"` (and S3-compatible), `"gcs"` or `"azure"` |
+| `prefix` | `"hackerpot/"` | prepended to every key; letters, digits, `.`, `_`, `-`, `/`, ending in `/` |
+| `signing_key` | `""` | PEM private key the manifests are signed with: Ed25519, ECDSA P-256 or P-384 (ECDSA only in FIPS mode). Required when enabled; a secret reference is best |
+| `verify_keys` | `[]` | further PEM public keys `archive verify` trusts, at most 16 |
+| `state_path` | `""` | the chain head and what was uploaded; empty is `<[store.file] path>.archive.json`. Without it the head is read back from the bucket |
+| `max_queue` | `1000` | segments queued for upload, 1–100000; past it a segment waits for the next scan |
+| `max_attempts` | `8` | attempts per segment, 1–50 |
+| `retry_base_ms` | `2000` | first backoff, doubling to at most 5 minutes; 100–600000 |
+| `scan_interval` | `60` | seconds (or `"1m"`) between scans for segments not yet uploaded; 5 seconds to 1 day |
+| `max_pending_segments` | `50` | segments kept past `max_archives` while they wait; past it they are pruned and counted lost |
+| `delete_local` | `false` | delete a segment once uploaded, unless held |
+| `expire_after` | `0` | seconds after upload an object (never a manifest) is deleted, unless held or under write-once retention; 0 keeps them. Not shorter than `[archive.write_once] retain` |
+| `object_legal_hold` | `false` | place and release the vendor's legal hold on objects an active hold covers; needs `[holds]` |
+| `timeout_ms` | `60000` | per request, 1000–600000 |
+| `max_object_bytes` | `1073741824` | the largest object read back, 1 MiB to 4 GiB |
+| `ca_file` | `""` | PEM CA bundle for an endpoint behind a private CA |
+
+### `[archive.write_once]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | S3 Object Lock, Cloud Storage object retention or Azure immutability on every object and manifest; the bucket must have it enabled |
+| `mode` | `"governance"` | or `"compliance"`: nobody can shorten it, the account's root included |
+| `retain` | `0` | seconds (or `"365d"`); at least 1 day when enabled |
+
+### `[archive.s3]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `bucket` | `""` | required with `provider = "s3"` |
+| `region` | `""` | falls back to `[secrets.aws] region`, then `AWS_REGION`, then `us-east-1` with an `endpoint` |
+| `endpoint` | `""` | a MinIO or other S3-compatible URL; empty is AWS |
+| `path_style` | `false` | `https://endpoint/bucket/key`; MinIO wants it |
+| `access_key_id`, `secret_access_key` | `""` | both or neither; neither uses the [`[secrets.aws]`](#secretsaws) credential chain |
+
+### `[archive.gcs]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `bucket` | `""` | required with `provider = "gcs"`; the token comes from [`[secrets.gcp]`](#secretsgcp) |
+| `endpoint` | `"https://storage.googleapis.com"` | |
+
+### `[archive.azure]`
+
+| Key | Default | |
+| --- | --- | --- |
+| `account`, `container` | `""` | required with `provider = "azure"` |
+| `endpoint` | `""` | empty is `https://<account>.blob.core.windows.net` |
+| `account_key` | `""` | base64 storage account key, for SharedKey signing |
+| `sas_token` | `""` | a SAS token instead of the key; one of the two is required |
+
 ## `[rules]`
 
 [Rule packs](../detection/rules-as-code.md): signed, declarative detection rules loaded at startup.
@@ -1367,6 +1627,55 @@ Experimental. Reloads on `SIGHUP`.
 | `packs` | `[]` | pack directories or `.tar`/`.tgz` files, at most 32 |
 | `signers` | `[]` | trusted PEM public keys, as paths or inline PEM: Ed25519, ECDSA P-256 or P-384 (ECDSA only in FIPS mode). Required when `packs` is set, unless `allow_unsigned` |
 | `allow_unsigned` | `false` | load packs with no signature; for a lab |
+
+## `[playbooks]`
+
+[Response playbooks](../responses/playbooks.md): ordered steps kept as TOML files, started by
+recorded incidents and run off the request path. Experimental. Off by default; changing the section
+needs a restart. Every step a playbook names is checked against this configuration at startup (a
+case step needs `[cases]`, a page step an enabled sink, a webhook step a host in `webhook_hosts`).
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | enabled with no `files` is an error |
+| `files` | `[]` | playbook files, or directories of `.toml` files, at most 64 |
+| `state_path` | `""` | where runs are kept between restarts (mode 0600); empty is memory only. With `[cluster]` on, runs live in `[store.redis]` instead |
+| `max_runs_per_minute` | `30` | runs started per minute across every playbook, 1 to 6000; the rest are dropped and counted |
+| `max_concurrent` | `4` | runs advanced at once, 1 to 64 |
+| `max_active` | `1000` | unfinished runs held, 1 to 10000 |
+| `max_runs` | `1000` | finished runs kept for the API, 10 to 100000 |
+| `max_queue` | `1000` | incidents waiting to be matched, 1 to 100000 |
+| `approvers_min` | `1` | approvals from distinct named keys before a gated step runs, 1 to 10 |
+| `approval_ttl` | `"24h"` | how long a gated step waits before its run expires, 60 s to 30 days |
+| `resume_in_flight` | `false` | retry a step that was running when the process stopped, instead of marking its run `interrupted` |
+| `webhook_hosts` | `[]` | hosts (`host` or `host:port`) a webhook step may POST to; empty loads no webhook step |
+| `escalation_paging` | `[]` | paging sinks a run is escalated to when a step with `on_failure = "escalate"` fails; each must be enabled |
+| `tick_ms` | `1000` | how often runs are started and advanced, 100 to 60000 |
+## `[compliance]`
+
+The signed [auditor evidence bundle](../operations/compliance.md#the-evidence-bundle). Experimental.
+Changing it needs a restart.
+
+| Key | Default | |
+| --- | --- | --- |
+| `signing_key_file` | `""` | PEM private key that signs each bundle: Ed25519, or ECDSA P-256/P-384 (ECDSA only in FIPS mode) |
+| `hmac_secret` | `""` | HMAC-SHA256 key used when `signing_key_file` is empty; at least 32 characters, or a secret reference. The auditor needs the same key to verify |
+| `backup_paths` | `[]` | backup bundle files or directories, read for backup recency; at most 32 |
+| `max_backup_age` | `"7d"` | the newest backup older than this fails the backup control; `0` does not check |
+| `max_key_age` | `"90d"` | a management key not added or re-keyed for this long fails the key-rotation control; `0` does not check |
+| `serve` | `false` | serve `GET /compliance/evidence` (scope `admin`) on the management API; needs `[management] enabled` and a signing key |
+## `[kits]`
+
+[Deception kits](../detection/deception-kits.md): signed, versioned decoy content, installed into a
+store and activated by version. Experimental. The section itself needs a restart; the store's active
+set is read again on every `SIGHUP`.
+
+| Key | Default | |
+| --- | --- | --- |
+| `enabled` | `false` | serve the store's active kits and answer the `/kits` routes |
+| `dir` | `"data/kits"` | the store: one directory per installed version, and `kits.json` with the active set and history |
+| `signers` | `[]` | trusted PEM public keys, as paths or inline PEM: Ed25519, ECDSA P-256 or P-384 (ECDSA only in FIPS mode). Required when `enabled`, unless `allow_unsigned` |
+| `allow_unsigned` | `false` | install and serve kits with no signature; for a lab |
 
 ## Deprecated keys
 

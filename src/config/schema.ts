@@ -59,18 +59,26 @@ import { parseFileKey } from "../stores/cipher.js";
 import { MAX_PREVIOUS_PSEUDONYM_KEYS, MIN_PSEUDONYM_KEY_LENGTH } from "../privacy/pseudonym.js";
 import { TRIAGE_LIMITS } from "../triage/types.js";
 import { parseCases, type CasesConfig } from "./cases.js";
+import { parseClickHouseStore, type ClickHouseStoreConfig } from "./clickhouse.js";
 import { MAX_SENSOR_ID_CHARS, sensorNameProblem, sensorTagsProblem } from "../sensor.js";
 import { parseJira, parseOpsgenie, parsePagerDuty, parseServiceNow } from "./paging.js";
 import type { JiraConfig, OpsgenieConfig, PagerDutyConfig, ServiceNowConfig } from "./paging.js";
 import { tenantListProblem, tenantNameProblem } from "../tenancy.js";
 import { applyConfigDeprecations, type ConfigDeprecation } from "./deprecations.js";
 import { isIndirectSecret } from "../secrets/refs.js";
+import { CHRONICLE_REGIONS } from "../notify/chronicle.js";
 import { parseKmsReference } from "../secrets/kms.js";
 import { defaultResidencyConfig, REGION_NAME, RESIDENCY_SECTIONS, type ResidencyConfig } from "../residency.js";
 import { defaultSecretsConfig, type SecretsConfig } from "../secrets/types.js";
 import { parseCluster, type ClusterConfig } from "./cluster.js";
+import { parseBackup, type BackupConfig } from "./backup.js";
 import { parseBlockPush, type BlockPushConfig } from "./blockpush.js";
+import { parseAccess, parseChangeControl, type AccessConfig, type ChangeControlConfig } from "./change-control.js";
+import { archiveConfigProblem, parseArchive, parseHolds, type ArchiveConfig, type HoldsConfig } from "./archive.js";
 import { parseRulesSection } from "./rules.js";
+import { parsePlaybooksSection, type PlaybooksConfig } from "./playbooks.js";
+import { parseComplianceSection, type ComplianceConfig } from "./compliance.js";
+import { parseKitsSection, type KitsConfig } from "./kits.js";
 import type { RulesConfig } from "../rules/pack.js";
 import { MAX_HONEYTOKENS } from "../honeytokens/registry.js";
 import { MAX_REPUTATION_CACHE, MAX_REPUTATION_SCORE_BUMP } from "../reputation/index.js";
@@ -320,6 +328,39 @@ export interface ElasticStoreConfig {
   ilm: boolean;
 }
 
+/** `[store.postgres]`: hits in a time-partitioned PostgreSQL table (needs the optional `pg` package). @experimental */
+export interface PostgresStoreConfig {
+  enabled: boolean;
+  /** `postgres://user@host:5432/db`; may be a secret reference. */
+  url: string;
+  /** Kept out of the URL so it can be a reference of its own. */
+  password: string;
+  schema: string;
+  table: string;
+  /** Partition size, fixed when the table is created. */
+  partition: "day" | "month";
+  poolSize: number;
+  statementTimeoutMs: number;
+  connectTimeoutMs: number;
+  /** TLS to the server. */
+  tls: boolean;
+  /** A PEM CA bundle to trust, read at startup. */
+  tlsCa: string;
+  /** Check the server's certificate and name. Off only for a lab. */
+  tlsVerify: boolean;
+  maxHits: number;
+  batchSize: number;
+  flushMs: number;
+  maxQueued: number;
+  /** Run pending migrations at startup, under an advisory lock. */
+  migrateOnStart: boolean;
+  /** Seconds a cached per-address score is trusted before it is read again in the background. */
+  scoreRefreshSeconds: number;
+  maxScoreEntries: number;
+  /** Seconds a row is kept; whole partitions past it are dropped. 0 keeps everything. */
+  retentionSeconds: number;
+}
+
 export interface MemoryStoreConfig {
   /** Retained hits — the store keeps the most recent N. Scores are kept separately. */
   maxHits: number;
@@ -411,6 +452,9 @@ export interface StoreConfig {
   file: FileStoreConfig;
   redis: RedisStoreConfig;
   elastic: ElasticStoreConfig;
+  postgres: PostgresStoreConfig;
+  /** @experimental */
+  clickhouse: ClickHouseStoreConfig;
 }
 
 export interface EnforcerConfig {
@@ -714,6 +758,38 @@ export interface SplunkConfig extends SiemSinkCommonConfig {
   host: string;
   /** Path to a PEM CA bundle to trust. Empty uses the system store. */
   ca: string;
+}
+
+/** `[sentinel]`: Microsoft Sentinel through the Logs Ingestion API. @experimental */
+export interface SentinelConfig extends SiemSinkCommonConfig {
+  /** The data collection endpoint's logs ingestion URL. */
+  endpoint: string;
+  /** The data collection rule's immutable id, `dcr-…`. */
+  dcrImmutableId: string;
+  stream: string;
+  /** Entra ID directory (tenant) id. */
+  tenantId: string;
+  clientId: string;
+  /** `SENTINEL_CLIENT_SECRET` overrides it. */
+  clientSecret: string;
+  authorityUrl: string;
+  scope: string;
+}
+
+/** `[chronicle]`: Google SecOps (Chronicle) through the ingestion API. @experimental */
+export interface ChronicleConfig extends SiemSinkCommonConfig {
+  customerId: string;
+  region: string;
+  /** Overrides the regional endpoint. */
+  endpoint: string;
+  /** Path to the service account's JSON key file. */
+  credentialsFile: string;
+  /** Or the account inline: its email and PEM key. `CHRONICLE_PRIVATE_KEY` overrides the key. */
+  clientEmail: string;
+  privateKey: string;
+  mode: "udm" | "unstructured";
+  logType: string;
+  namespace: string;
 }
 
 export interface KafkaConfig extends SiemSinkCommonConfig {
@@ -1126,6 +1202,10 @@ export interface HackerpotConfig {
   splunk: SplunkConfig;
   /** Produce incidents to a Kafka topic (needs the optional `kafkajs` package). */
   kafka: KafkaConfig;
+  /** Send incidents to Microsoft Sentinel. */
+  sentinel: SentinelConfig;
+  /** Send incidents to Google SecOps (Chronicle). */
+  chronicle: ChronicleConfig;
   /** Export incidents and metrics over OTLP/HTTP JSON. */
   otel: OtelConfig;
   /** Page through PagerDuty's Events API v2. */
@@ -1153,8 +1233,18 @@ export interface HackerpotConfig {
   residency: ResidencyConfig;
   /** Pushing proven attackers to the operator's own defences: Cloudflare, AWS WAF, Azure WAF, an EDL feed. Off by default. */
   blockpush: BlockPushConfig;
+  /** Uploading the file store's rolled segments to S3, Cloud Storage or Azure Blob, sealed and signed. Off by default. @experimental */
+  archive: ArchiveConfig;
+  /** Legal holds over captured hits: kept from retention and erasure until lifted. Off by default. @experimental */
+  holds: HoldsConfig;
   /** Signed rule packs of declarative detectors, loaded at startup. */
   rules: RulesConfig;
+  /** Response playbooks: ordered steps started by incidents, run off the request path. Off by default. @experimental */
+  playbooks: PlaybooksConfig;
+  /** The auditor evidence bundle: its signing key, backup and key-age evidence, and the management route. @experimental */
+  compliance: ComplianceConfig;
+  /** Deception kits: signed, versioned decoy content, activated from a store on disk. Off by default. @experimental */
+  kits: KitsConfig;
   /** Incident triage: status, owner, comments, and suppressions. Off by default. */
   triage: TriageConfig;
   /** Explicit cases, response-time targets and assignment rules, kept in the triage store. Off by default. @experimental */
@@ -1165,6 +1255,12 @@ export interface HackerpotConfig {
   security: SecurityConfig;
   /** Several replicas sharing `[store.redis]`: the leader lease and shared paging groups. Off by default. */
   cluster: ClusterConfig;
+  /** Four-eyes approval for the risky parts of this file. Off by default. @experimental */
+  changeControl: ChangeControlConfig;
+  /** Time-limited elevation of a management identity's scopes. Off by default. @experimental */
+  access: AccessConfig;
+  /** Restore drills: `[backup.drill]`. Off by default. @experimental */
+  backup: BackupConfig;
   /** Deprecated keys the file used, already rewritten to their replacements. Logged at startup. */
   deprecations: ConfigDeprecation[];
 }
@@ -1936,6 +2032,58 @@ function parseSplunk(section: Section): SplunkConfig {
   return config;
 }
 
+function parseSentinel(section: Section): SentinelConfig {
+  const endpoint = section.string("endpoint", "");
+  const config: SentinelConfig = {
+    ...parseSiemCommon(section, endpoint !== "", { batchSize: 200, flushMs: 5000 }),
+    endpoint,
+    dcrImmutableId: section.string("dcr_immutable_id", ""),
+    stream: section.string("stream", "Custom-HackerPot_CL"),
+    tenantId: section.string("tenant_id", ""),
+    clientId: section.string("client_id", ""),
+    clientSecret: section.string("client_secret", ""),
+    authorityUrl: section.string("authority_url", "https://login.microsoftonline.com"),
+    scope: section.string("scope", "https://monitor.azure.com/.default"),
+  };
+  if (config.enabled) {
+    if (!/^https?:\/\//i.test(config.endpoint) && !isIndirectSecret(config.endpoint)) section.fail("endpoint", "is required: the data collection endpoint's logs ingestion URL, https://…ingest.monitor.azure.com");
+    if (!/^dcr-[0-9a-f]{32}$/i.test(config.dcrImmutableId)) section.fail("dcr_immutable_id", `must be the rule's immutable id, "dcr-" and 32 hex digits, got "${config.dcrImmutableId.slice(0, 64)}"`);
+    if (!/^[A-Za-z0-9.-]{1,128}$/.test(config.tenantId)) section.fail("tenant_id", "is required: the Entra ID directory (tenant) id");
+    if (config.clientId === "") section.fail("client_id", "is required: the app registration's client id");
+  }
+  if (!/^(Custom|Microsoft)-[A-Za-z0-9_]{1,200}$/.test(config.stream)) section.fail("stream", `must be a DCR stream name such as "Custom-HackerPot_CL", got "${config.stream.slice(0, 64)}"`);
+  if (!/^https:\/\//i.test(config.authorityUrl)) section.fail("authority_url", "must be an https URL");
+  // The secret is checked after the environment is applied (SENTINEL_CLIENT_SECRET), in env.ts.
+  section.done();
+  return config;
+}
+
+function parseChronicle(section: Section): ChronicleConfig {
+  const customerId = section.string("customer_id", "");
+  const config: ChronicleConfig = {
+    ...parseSiemCommon(section, customerId !== "", { batchSize: 200, flushMs: 5000 }),
+    customerId,
+    region: section.string("region", "us"),
+    endpoint: section.string("endpoint", ""),
+    credentialsFile: section.string("credentials_file", ""),
+    clientEmail: section.string("client_email", ""),
+    privateKey: section.string("private_key", ""),
+    mode: section.enum("mode", ["udm", "unstructured"] as const, "udm"),
+    logType: section.string("log_type", ""),
+    namespace: section.string("namespace", ""),
+  };
+  if (config.enabled) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(config.customerId)) section.fail("customer_id", "must be the Chronicle customer id, a UUID");
+    if (config.endpoint === "" && !(CHRONICLE_REGIONS as readonly string[]).includes(config.region)) section.fail("region", `must be one of ${CHRONICLE_REGIONS.join(", ")}, got "${config.region}"`);
+    if (config.endpoint !== "" && !/^https?:\/\//i.test(config.endpoint)) section.fail("endpoint", "must be an http(s) URL");
+    if (config.mode === "unstructured" && !/^[A-Z0-9_]{1,64}$/.test(config.logType)) section.fail("log_type", 'is required with mode = "unstructured": an upper-case log type such as "HACKERPOT"');
+  }
+  if (config.credentialsFile !== "" && (config.clientEmail !== "" || config.privateKey !== "")) section.fail("credentials_file", "give credentials_file, or client_email and private_key, not both");
+  // The key is checked after the environment is applied (CHRONICLE_PRIVATE_KEY), in env.ts.
+  section.done();
+  return config;
+}
+
 function parseKafka(section: Section): KafkaConfig {
   const brokers = section.stringArray("brokers", []);
   const sasl = section.section("sasl");
@@ -2601,6 +2749,51 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     }
   }
   elasticSection.done();
+
+  const postgresSection = child(store, "postgres");
+  const postgresUrl = postgresSection.string("url", "");
+  const postgresConfig: PostgresStoreConfig = {
+    enabled: postgresSection.boolean("enabled", postgresUrl !== ""),
+    url: postgresUrl,
+    password: postgresSection.string("password", ""),
+    schema: postgresSection.string("schema", "public"),
+    table: postgresSection.string("table", "hackerpot_hits"),
+    partition: postgresSection.enum("partition", ["day", "month"] as const, "day"),
+    poolSize: postgresSection.integer("pool_size", 10),
+    statementTimeoutMs: postgresSection.integer("statement_timeout_ms", 5_000),
+    connectTimeoutMs: postgresSection.integer("connect_timeout_ms", 5_000),
+    tls: postgresSection.boolean("tls", false),
+    tlsCa: postgresSection.string("tls_ca", ""),
+    tlsVerify: postgresSection.boolean("tls_verify", true),
+    maxHits: postgresSection.integer("max_hits", 1_000),
+    batchSize: postgresSection.integer("batch_size", 100),
+    flushMs: postgresSection.integer("flush_ms", 1_000),
+    maxQueued: postgresSection.integer("max_queued", 10_000),
+    migrateOnStart: postgresSection.boolean("migrate_on_start", true),
+    scoreRefreshSeconds: postgresSection.duration("score_refresh", 30),
+    maxScoreEntries: postgresSection.integer("max_score_entries", 100_000),
+    retentionSeconds: postgresSection.duration("retention", 0),
+  };
+  if (postgresConfig.enabled) {
+    if (postgresConfig.url === "") postgresSection.fail("url", "is required when the postgres store is enabled");
+    // A reference is checked once it is resolved (see config/secrets.ts).
+    else if (!/^postgres(?:ql)?:\/\//i.test(postgresConfig.url) && !isIndirectSecret(postgresConfig.url)) postgresSection.fail("url", `must be a postgres:// or postgresql:// URL, got "${postgresConfig.url.replace(/\/\/[^@/]*@/, "//…@")}"`);
+  }
+  for (const key of ["schema", "table"] as const) {
+    if (!/^[a-z_][a-z0-9_]{0,39}$/.test(postgresConfig[key])) postgresSection.fail(key, "must be lowercase letters, digits and _, starting with a letter or _, at most 40 characters: it is a SQL identifier, checked rather than escaped");
+  }
+  if (postgresConfig.poolSize < 1) postgresSection.fail("pool_size", "must be at least 1");
+  if (postgresConfig.statementTimeoutMs < 1) postgresSection.fail("statement_timeout_ms", "must be at least 1");
+  if (postgresConfig.connectTimeoutMs < 1) postgresSection.fail("connect_timeout_ms", "must be at least 1");
+  if (postgresConfig.maxHits < 1 || postgresConfig.maxHits > 10_000) postgresSection.fail("max_hits", "must be between 1 and 10000");
+  if (postgresConfig.batchSize < 1 || postgresConfig.batchSize > 1_000) postgresSection.fail("batch_size", "must be between 1 and 1000");
+  if (postgresConfig.flushMs < 1) postgresSection.fail("flush_ms", "must be at least 1");
+  if (postgresConfig.maxQueued < postgresConfig.batchSize) postgresSection.fail("max_queued", `(${postgresConfig.maxQueued}) must be at least batch_size (${postgresConfig.batchSize}), or a batch can never fill`);
+  if (postgresConfig.scoreRefreshSeconds < 1) postgresSection.fail("score_refresh", "must be at least one second");
+  if (postgresConfig.maxScoreEntries < 1) postgresSection.fail("max_score_entries", "must be greater than 0");
+  if (!postgresConfig.tls && (postgresConfig.tlsCa !== "" || !postgresConfig.tlsVerify)) postgresSection.fail(postgresConfig.tlsCa !== "" ? "tls_ca" : "tls_verify", "is set but tls is false, so it would not be used; set tls = true");
+  postgresSection.done();
+  const clickhouseConfig = parseClickHouseStore(child(store, "clickhouse"));
   store.done();
 
   const privacy = parsePrivacy(root.section("privacy"));
@@ -2766,6 +2959,8 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   const syslog = parseSyslog(root.section("syslog"));
   const splunk = parseSplunk(root.section("splunk"));
   const kafka = parseKafka(root.section("kafka"));
+  const sentinel = parseSentinel(root.section("sentinel"));
+  const chronicle = parseChronicle(root.section("chronicle"));
   const otel = parseOtel(root.section("otel"));
   const pagerduty = parsePagerDuty(root.section("pagerduty"));
   const opsgenie = parseOpsgenie(root.section("opsgenie"));
@@ -2792,8 +2987,17 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   const honeytokens = parseHoneytokenRegistry(root.section("honeytokens"), redisConfig.enabled);
   const reputation = parseReputation(root.section("reputation"));
   const cluster = parseCluster(root.section("cluster"), redisConfig.enabled);
+  const backup = parseBackup(root.section("backup"));
   const blockpush = parseBlockPush(root.section("blockpush"));
+  const archive = parseArchive(root.section("archive"));
+  const holds = parseHolds(root.section("holds"));
   const rulePacks = parseRulesSection(root.section("rules"));
+  const playbooks = parsePlaybooksSection(root.section("playbooks"));
+  const compliance = parseComplianceSection(root.section("compliance"));
+  if (compliance.serve && !management.enabled) throw new ConfigError(`${source}: [compliance] serve needs [management] enabled = true; the bundle is served on the management API`);
+  const changeControl = parseChangeControl(root.section("change_control"));
+  const access = parseAccess(root.section("access"));
+  const kits = parseKitsSection(root.section("kits"));
 
   root.done();
 
@@ -2816,6 +3020,8 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
   if (management.enabled) claim(management.port, "[management]");
   if (dashboard.enabled) claim(dashboard.port, "[dashboard]");
   if (metrics.enabled) claim(metrics.port, "[metrics]");
+  const archiveProblem = archiveConfigProblem({ archive, holds, store: { file: fileConfig } } as unknown as HackerpotConfig);
+  if (archiveProblem !== undefined) throw new ConfigError(`${source}: ${archiveProblem}`);
 
   return {
     source,
@@ -2828,7 +3034,7 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     actors,
     markers,
     webhooks: topLevelWebhooks,
-    store: { memory: memoryConfig, file: fileConfig, redis: redisConfig, elastic: elasticConfig },
+    store: { memory: memoryConfig, file: fileConfig, redis: redisConfig, elastic: elasticConfig, postgres: postgresConfig, clickhouse: clickhouseConfig },
     privacy,
     blocklist: blocklistConfig,
     intel,
@@ -2845,6 +3051,8 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     syslog,
     splunk,
     kafka,
+    sentinel,
+    chronicle,
     otel,
     pagerduty,
     opsgenie,
@@ -2864,8 +3072,16 @@ export function parseConfig(raw: Record<string, unknown>, source: string): Hacke
     honeytokens,
     reputation,
     cluster,
+    backup,
     blockpush,
+    archive,
+    holds,
     rules: rulePacks,
+    playbooks,
+    compliance,
+    changeControl,
+    access,
+    kits,
   };
 }
 
@@ -2938,6 +3154,7 @@ export function tenantSettingsProblem(config: HackerpotConfig): string | undefin
   if (config.sensor.tenant !== "") return undefined;
   if (config.store.redis.enabled && config.store.redis.tenantNamespacing) return "[store.redis] tenant_namespacing: needs [sensor] tenant (or SENSOR_TENANT); without one there is no tenant to put in the key prefix";
   if (config.store.file.enabled && config.store.file.path.includes("{tenant}")) return "[store.file] path: holds {tenant} but [sensor] tenant (or SENSOR_TENANT) is not set";
+  if (config.store.clickhouse.enabled && config.store.clickhouse.table.includes("{tenant}")) return "[store.clickhouse] table: holds {tenant} but [sensor] tenant (or SENSOR_TENANT) is not set";
   if (config.store.file.kmsPerTenant) return "[store.file] kms_per_tenant: needs [sensor] tenant (or SENSOR_TENANT); without one there is no tenant to keep a data key for";
   return undefined;
 }

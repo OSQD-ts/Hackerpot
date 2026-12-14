@@ -17,7 +17,14 @@
  * registry, triage records and suppressions, the policy history, the operator log and every
  * file it rotated, the Redis keys under the store's prefix, and, with `--hits`, the file store's
  * live file and archives (and the hit and score keys in Redis). Elasticsearch is left to its
- * snapshot API, which does this better than any client can.
+ * snapshot API and PostgreSQL to pg_dump, each of which does this better than any client can.
+ *
+ * The state files of the other features are parts too, each only when its feature is on and
+ * keeps its state in a file: the score checkpoint (with `--hits`, since it pairs with the live
+ * segment), block push, the deception kit store (every file under `[kits] dir`), playbook runs,
+ * legal holds, change control, access grants, the archive tier, a file-backed SCIM directory and
+ * the wrapped data keys. These are written whole, not by line: `{"p":<part>,"d":<base64>}` (a
+ * kit file adds `"n":<path relative to the kit store>`), so a restored file is the same bytes.
  *
  * Lines sealed with the store key are written *opened*: a backup that needed the key in force
  * on the day it was taken would stop opening after the next rotation. Instead the whole bundle
@@ -35,10 +42,11 @@
  * hash and count, and the operator log's chain, and reports what it would replace. With `--yes`
  * it writes each part beside its target first, re-sealed with the store key in force now, and
  * only then moves the existing file aside (`<file>.pre-restore-<time>`, never deleted) and the
- * new one into place.
+ * new one into place. The kit store is restored as a directory, moved aside whole the same way;
+ * the wrapped data keys are merged rather than replaced (see {@link mergeDataKeys}).
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
@@ -55,7 +63,7 @@ import { KeyService, type WrappedDataKey } from "./secrets/kms.js";
 import { configHash } from "./sensor.js";
 import { listArchives } from "./stores/archive.js";
 import { fileKeyId, RecordCipher } from "./stores/cipher.js";
-import { dataKeyContext, unwrapDataKey } from "./stores/data-keys.js";
+import { DATA_KEY_FILE_FORMAT, dataKeyContext, dataKeyFilePath, MAX_DATA_KEYS, readDataKeyFile, unwrapDataKey, type DataKeyEntry, type DataKeyFile } from "./stores/data-keys.js";
 import { forEachLine } from "./stores/rewrite.js";
 import { VERSION } from "./version.js";
 
@@ -82,12 +90,29 @@ export const MAX_BACKUP_REDIS_BYTES = 256 * 1024 * 1024;
 const MAX_RECORD_CHARS = 64 * 1024 * 1024;
 
 /**
+ * Largest state file one backup copies, and the most files of the kit store. Past either the
+ * backup is refused rather than cut short, like the Redis limits.
+ * @experimental
+ */
+export const MAX_BACKUP_STATE_BYTES = 32 * 1024 * 1024;
+const MAX_BACKUP_KIT_FILES = 10_000;
+
+/**
+ * The state files a bundle can hold, each copied whole.
+ * @experimental
+ */
+export type BackupStatePart = "scores" | "blockpush" | "kits" | "playbooks" | "holds" | "change-control" | "access" | "archive" | "scim" | "data-keys";
+
+/**
  * The parts a bundle can hold.
  * @experimental
  */
-export type BackupPart = "honeytokens" | "triage" | "policy-history" | "oplog" | "hits" | "redis";
+export type BackupPart = "honeytokens" | "triage" | "policy-history" | "oplog" | "hits" | "redis" | BackupStatePart;
 
-const FILE_PARTS: ReadonlyArray<Exclude<BackupPart, "redis">> = ["honeytokens", "triage", "policy-history", "oplog", "hits"];
+type LinePart = "honeytokens" | "triage" | "policy-history" | "oplog" | "hits";
+const FILE_PARTS: readonly LinePart[] = ["honeytokens", "triage", "policy-history", "oplog", "hits"];
+const STATE_PARTS: readonly BackupStatePart[] = ["scores", "blockpush", "kits", "playbooks", "holds", "change-control", "access", "archive", "scim", "data-keys"];
+const isStatePart = (part: string): part is BackupStatePart => (STATE_PARTS as readonly string[]).includes(part);
 
 /**
  * The header line. Nothing in it is secret: a wrapped key is useless without what wrapped it.
@@ -128,8 +153,15 @@ export interface BackupManifest {
 }
 
 interface FileRecord {
-  p: Exclude<BackupPart, "redis">;
+  p: LinePart;
   f: string;
+  d: string;
+}
+interface StateRecord {
+  p: BackupStatePart;
+  /** A kit store file's path relative to `[kits] dir`; absent for the single-file parts. */
+  n?: string;
+  /** The whole file, base64. */
   d: string;
 }
 interface RedisRecord {
@@ -138,7 +170,7 @@ interface RedisRecord {
   t: number;
   d: string;
 }
-type BackupRecord = FileRecord | RedisRecord | BackupManifest;
+type BackupRecord = FileRecord | StateRecord | RedisRecord | BackupManifest;
 
 /** @experimental */
 export interface BackupOptions {
@@ -172,6 +204,69 @@ export interface BackupResult {
   path: string;
   header: BackupHeader;
   manifest: BackupManifest;
+}
+
+/**
+ * Where each state part lives in this config, or undefined when its feature is off or does not
+ * keep its state in a file here. `kits` is the store's directory.
+ */
+function stateTargets(config: HackerpotConfig): Partial<Record<BackupStatePart, string>> {
+  const out: Partial<Record<BackupStatePart, string>> = {};
+  const hits = config.store.file.enabled ? effectiveFilePath(config) : "";
+  // `<path>.scores.json`, as stores/file.ts names its checkpoint.
+  if (hits !== "") out.scores = `${hits}.scores.json`;
+  if (config.blockpush.enabled && config.blockpush.statePath !== "") out.blockpush = config.blockpush.statePath;
+  if (config.kits.enabled && config.kits.dir !== "") out.kits = config.kits.dir;
+  if (config.playbooks.enabled && config.playbooks.statePath !== "") out.playbooks = config.playbooks.statePath;
+  if (config.holds.enabled && config.holds.path !== "") out.holds = config.holds.path;
+  if (config.changeControl.enabled && config.changeControl.statePath !== "") out["change-control"] = config.changeControl.statePath;
+  if (config.access.enabled && config.access.statePath !== "") out.access = config.access.statePath;
+  // archiveStatePath (archive/build.ts), without pulling the providers in.
+  if (config.archive.enabled && (config.archive.statePath !== "" || hits !== "")) out.archive = config.archive.statePath !== "" ? config.archive.statePath : `${hits}.archive.json`;
+  if (config.dashboard.scim.enabled && config.dashboard.scim.store === "file" && config.dashboard.scim.path !== "") out.scim = config.dashboard.scim.path;
+  if (config.store.file.kms !== "") {
+    try {
+      out["data-keys"] = dataKeyFilePath(config);
+    } catch {
+      // Neither kms_key_file nor path: the store refuses to start, so there is nothing to copy.
+    }
+  }
+  return out;
+}
+
+/** The kit store's files, relative to it, sorted: what `readPackSource` would read, plus `kits.json`. */
+function kitFiles(dir: string): Array<{ path: string; rel: string }> {
+  const out: Array<{ path: string; rel: string }> = [];
+  const walk = (at: string, prefix: string): void => {
+    for (const name of readdirSync(at).sort()) {
+      // Dot entries are staging directories and hidden files; `.tmp` a write in progress.
+      if (name.startsWith(".") || name.endsWith(".tmp")) continue;
+      const path = join(at, name);
+      const rel = prefix === "" ? name : `${prefix}/${name}`;
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) walk(path, rel);
+      else if (stat.isFile()) {
+        if (!safeRelative(rel)) throw new ConfigError(`backup create: kit store file "${rel}" has a name a bundle cannot carry safely`);
+        out.push({ path, rel });
+        if (out.length > MAX_BACKUP_KIT_FILES) throw new ConfigError(`backup create: the kit store "${dir}" holds more than ${MAX_BACKUP_KIT_FILES} files`);
+      }
+    }
+  };
+  if (existsSync(dir)) walk(dir, "");
+  return out;
+}
+
+/** A state file, whole, as base64. */
+function readState(part: BackupStatePart, path: string): string {
+  const size = statSync(path).size;
+  if (size > MAX_BACKUP_STATE_BYTES) throw new ConfigError(`backup create: ${part} file "${path}" is larger than ${MAX_BACKUP_STATE_BYTES} bytes`);
+  return readFileSync(path).toString("base64");
+}
+
+/** A kit store path from a bundle: relative, no `..`, no dot entries, nothing but plain names. */
+function safeRelative(rel: unknown): rel is string {
+  if (typeof rel !== "string" || rel.length === 0 || rel.length > 1024) return false;
+  return rel.split("/").every((segment) => /^[A-Za-z0-9_@+=,~ -][A-Za-z0-9._@+=,~ -]{0,254}$/.test(segment) && !segment.includes(".."));
 }
 
 /** Where each file part lives in this config, or undefined when it is not file-backed here. */
@@ -299,9 +394,30 @@ export async function createBackup(config: HackerpotConfig, out: string, options
         if (!check.ok) note(`oplog: the chain does not verify (${check.problem}); it is backed up as it is, and restore will say so`);
       }
     }
+    const states = stateTargets(config);
+    for (const part of STATE_PARTS) {
+      const target = states[part];
+      // The checkpoint and the live segment are one history: the scores travel with the hits.
+      if (target === undefined || (part === "scores" && !options.hits)) continue;
+      if (part === "kits") {
+        for (const { path, rel } of kitFiles(target)) await emit({ p: part, n: rel, d: readState(part, path) });
+        continue;
+      }
+      if (!existsSync(target)) continue;
+      await emit({ p: part, d: readState(part, target) });
+      if (part === "change-control" && cipher === undefined) note("change-control: its state holds the approved values of protected areas, secrets included, and this bundle is not encrypted; keep it somewhere access-controlled");
+    }
     if (config.store.elastic.enabled && options.hits) {
       manifest.skipped.push({ part: "elastic", reason: "Elasticsearch is backed up with its snapshot API" });
       note("Elasticsearch: not in this bundle; take a snapshot with the cluster's snapshot API (docs/operations/backup.md)");
+    }
+    if (config.store.postgres.enabled && options.hits) {
+      manifest.skipped.push({ part: "postgres", reason: "PostgreSQL is backed up with pg_dump" });
+      note("PostgreSQL: not in this bundle; back the hits table up with pg_dump (docs/operations/backup.md)");
+    }
+    if (config.store.clickhouse.enabled && options.hits) {
+      manifest.skipped.push({ part: "clickhouse", reason: "ClickHouse is backed up with BACKUP TABLE" });
+      note("ClickHouse: not in this bundle; back the table up with ClickHouse's BACKUP TABLE (docs/operations/backup.md)");
     }
     if (config.store.redis.enabled) {
       if (!redis) {
@@ -411,6 +527,11 @@ export interface RestoreOptions {
   keys?: KeyService;
   note?: (message: string) => void;
   now?: () => Date;
+  /**
+   * The config hash the bundle is compared with. Defaults to this config's; a drill restores the
+   * production config into scratch paths, so it passes the production hash.
+   */
+  configHash?: string;
 }
 
 /**
@@ -449,6 +570,33 @@ async function eachLine(path: string, onLine: (line: string, index: number) => P
     lines.close();
     stream.destroy();
   }
+}
+
+/**
+ * A bundle's header, or undefined when the file is not a backup bundle (or cannot be read). Reads
+ * the first line only, so finding the newest bundle in a directory stays cheap.
+ * @experimental
+ */
+export async function readBackupHeader(path: string): Promise<BackupHeader | undefined> {
+  let header: BackupHeader | undefined;
+  try {
+    const stream = input(path);
+    const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
+    try {
+      for await (const line of lines) {
+        if (line.length > MAX_RECORD_CHARS) break;
+        const parsed = JSON.parse(line) as BackupHeader;
+        if (parsed?.format === BACKUP_FORMAT && typeof parsed.created === "string") header = parsed;
+        break;
+      }
+    } finally {
+      lines.close();
+      stream.destroy();
+    }
+  } catch {
+    return undefined;
+  }
+  return header;
 }
 
 /** The bundle's cipher, from its header: the key service, or the store key (current or old). */
@@ -519,8 +667,12 @@ export async function restoreBackup(config: HackerpotConfig, path: string, optio
       manifest = record;
       return;
     }
-    if (!(FILE_PARTS as readonly string[]).includes(record.p) && record.p !== "redis") throw new ConfigError(`backup restore: line ${index} names an unknown part "${String(record.p)}"`);
-    if (record.p !== "redis" && !safeSuffix((record as FileRecord).f)) throw new ConfigError(`backup restore: line ${index} names an unsafe file suffix`);
+    if (!(FILE_PARTS as readonly string[]).includes(record.p) && record.p !== "redis" && !isStatePart(record.p)) throw new ConfigError(`backup restore: line ${index} names an unknown part "${String(record.p)}"`);
+    if (isStatePart(record.p)) {
+      const state = record as StateRecord;
+      if (typeof state.d !== "string") throw new ConfigError(`backup restore: line ${index} holds no file`);
+      if (record.p === "kits" ? !safeRelative(state.n) : state.n !== undefined) throw new ConfigError(`backup restore: line ${index} names an unsafe file path`);
+    } else if (record.p !== "redis" && !safeSuffix((record as FileRecord).f)) throw new ConfigError(`backup restore: line ${index} names an unsafe file suffix`);
     const entry = hashes.get(record.p) ?? { records: 0, hash: sha() };
     entry.records += 1;
     entry.hash.update(`${JSON.stringify(record)}\n`);
@@ -544,6 +696,7 @@ export async function restoreBackup(config: HackerpotConfig, path: string, optio
     if (!want || !got) throw new ConfigError(`backup restore: part ${part} is ${want ? "missing from the bundle" : "not in the manifest"}`);
     const digest = got.hash.digest("hex");
     if (want.records !== got.records || want.sha256 !== digest) throw new ConfigError(`backup restore: part ${part} does not match the manifest (${got.records} of ${want.records} records, hash ${digest === want.sha256 ? "matches" : "differs"})`);
+    if (isStatePart(part) && part !== "kits" && got.records !== 1) throw new ConfigError(`backup restore: part ${part} holds ${got.records} files where one is kept`);
   }
   if (chainProblem !== undefined) {
     // A chain recorded as broken when it was backed up is restored as it was, with a warning:
@@ -551,10 +704,10 @@ export async function restoreBackup(config: HackerpotConfig, path: string, optio
     if (found.oplog?.ok !== false) throw new ConfigError(`backup restore: the operator log in the bundle does not verify (${chainProblem}); it verified when backed up, so the bundle was altered`);
     note(`oplog: the chain does not verify (${chainProblem}), as it did not when backed up; restored as it is`);
   }
-  if (header.configHash !== configHash(config)) note("the bundle was taken under a different configuration (config hash differs); check the targets below before restoring");
+  if (header.configHash !== (options.configHash ?? configHash(config))) note("the bundle was taken under a different configuration (config hash differs); check the targets below before restoring");
 
   // What would be written where.
-  const targets = fileTargets(config);
+  const targets = { ...fileTargets(config), ...stateTargets(config) };
   const report: RestoreReport = { header, manifest: found, verified: true, parts: [], movedAside: [], dryRun: !options.yes };
   let redis = options.redis;
   let ownRedis: Redis | undefined;
@@ -590,6 +743,12 @@ async function restoreInto(config: HackerpotConfig, path: string, options: Resto
       continue;
     }
     const live = targets[part];
+    if (isStatePart(part)) {
+      const nonEmpty = live !== undefined && existsSync(live) && (part === "kits" ? readdirSync(live).length > 0 : statSync(live).size > 0);
+      const why = live === undefined ? "off or not file-backed in this configuration; skipped" : part === "data-keys" && nonEmpty ? "merged: this installation's keys stay as they are, the bundle's are added as retired entries" : undefined;
+      report.parts.push({ part, records, target: live, nonEmpty, restored: false, ...(why !== undefined ? { note: why } : {}) });
+      continue;
+    }
     const nonEmpty = live !== undefined && partFiles(part, live).some((f) => existsSync(f.path) && statSync(f.path).size > 0);
     report.parts.push({ part, records, target: live, nonEmpty, restored: false, ...(live === undefined ? { note: `not file-backed in this configuration; skipped` } : {}) });
   }
@@ -613,6 +772,27 @@ async function restoreInto(config: HackerpotConfig, path: string, options: Resto
     }
     return entry.stream;
   };
+  // State files are written whole beside their target; the kit store into a directory beside it.
+  const stagedState = new Map<string, { temp: string; dir: boolean }>();
+  const stageState = (record: StateRecord, target: string): void => {
+    const data = Buffer.from(record.d, "base64");
+    if (record.p === "kits") {
+      let entry = stagedState.get(target);
+      if (!entry) {
+        entry = { temp: `${target}.restore-${process.pid}-${randomBytes(4).toString("hex")}.tmp`, dir: true };
+        mkdirSync(entry.temp, { recursive: true });
+        stagedState.set(target, entry);
+      }
+      const out = join(entry.temp, record.n!);
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, data, { mode: 0o644 });
+      return;
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    const temp = `${target}.restore-${process.pid}.tmp`;
+    writeFileSync(temp, record.p === "data-keys" ? mergeDataKeys(target, data) : data, { mode: 0o600 });
+    stagedState.set(target, { temp, dir: false });
+  };
   const sealedParts = new Set<BackupPart>(["honeytokens", "triage", "hits"]);
   const redisWrites: RedisRecord[] = [];
   let redisCount = 0;
@@ -631,8 +811,13 @@ async function restoreInto(config: HackerpotConfig, path: string, options: Resto
       }
       const live = targets[record.p];
       if (live === undefined) return;
-      const text = sealedParts.has(record.p) && storeCipher ? storeCipher.seal(record.d) : record.d;
-      const out = stage(targetOf(record.p, live, record.f));
+      if (isStatePart(record.p)) {
+        stageState(record as StateRecord, live);
+        return;
+      }
+      const fileRecord = record as FileRecord;
+      const text = sealedParts.has(fileRecord.p) && storeCipher ? storeCipher.seal(fileRecord.d) : fileRecord.d;
+      const out = stage(targetOf(fileRecord.p, live, fileRecord.f));
       if (!out.write(`${text}\n`)) await new Promise<void>((resolve) => out.once("drain", () => resolve()));
     });
     if (redis && redisWrites.length > 0) redisCount += await applyRedis(redis, redisWrites.splice(0));
@@ -645,6 +830,8 @@ async function restoreInto(config: HackerpotConfig, path: string, options: Resto
       entry.file.destroy();
       if (existsSync(entry.temp)) unlinkSync(entry.temp);
     }
+    // Only what this call staged; the targets are untouched until everything is staged.
+    for (const entry of stagedState.values()) if (existsSync(entry.temp)) rmSync(entry.temp, { recursive: true, force: true });
     throw err;
   }
   // Everything staged: move each existing file (and every rotated sibling of a part being
@@ -657,7 +844,16 @@ async function restoreInto(config: HackerpotConfig, path: string, options: Resto
       continue;
     }
     if (part.target === undefined) continue;
-    for (const { path: existing } of partFiles(part.part, part.target)) {
+    if (isStatePart(part.part)) {
+      if (existsSync(part.target)) {
+        const aside = `${part.target}.pre-restore-${stamp}`;
+        renameSync(part.target, aside);
+        report.movedAside.push(aside);
+      }
+      part.restored = stagedState.has(part.target);
+      continue;
+    }
+    for (const { path: existing } of partFiles(part.part as LinePart, part.target)) {
       if (!existsSync(existing)) continue;
       const aside = `${existing}.pre-restore-${stamp}`;
       renameSync(existing, aside);
@@ -666,7 +862,35 @@ async function restoreInto(config: HackerpotConfig, path: string, options: Resto
     part.restored = true;
   }
   for (const [target, entry] of staged) renameSync(entry.temp, target);
+  for (const [target, entry] of stagedState) renameSync(entry.temp, target);
   return report;
+}
+
+/**
+ * The data-key file to put back. Restored lines are re-sealed with the data key this
+ * installation has now, so its own file must survive the restore: the bundle's entries are
+ * added beside its own, a `current` one marked `retired` where this tenant already has one.
+ * That keeps the original sealed files (a moved-aside segment, a volume snapshot) readable here.
+ * With no file at the target, the bundle's is put back as it was.
+ */
+function mergeDataKeys(target: string, bundled: Buffer): Buffer {
+  let theirs: DataKeyFile;
+  try {
+    theirs = JSON.parse(bundled.toString("utf8")) as DataKeyFile;
+  } catch {
+    throw new ConfigError("backup restore: the bundle's data-key file is not JSON");
+  }
+  if (theirs?.format !== DATA_KEY_FILE_FORMAT || !Array.isArray(theirs.keys)) throw new ConfigError(`backup restore: the bundle's data-key file is not a ${DATA_KEY_FILE_FORMAT} file`);
+  const ours = readDataKeyFile(target);
+  if (ours === undefined) return bundled;
+  const name = (entry: DataKeyEntry): string => `${entry.tenant}\u0000${entry.id}`;
+  const have = new Set(ours.keys.map(name));
+  const current = new Set(ours.keys.filter((entry) => entry.state === "current").map((entry) => entry.tenant));
+  const added = theirs.keys.filter((entry) => !have.has(name(entry))).map((entry): DataKeyEntry => (entry.state === "current" && current.has(entry.tenant) ? { ...entry, state: "retired" } : entry));
+  if (added.length === 0) return readFileSync(target);
+  const keys = [...ours.keys, ...added];
+  if (keys.length > MAX_DATA_KEYS) throw new ConfigError(`backup restore: merging the bundle's data keys into "${target}" would hold more than ${MAX_DATA_KEYS} keys; finish a pending hackerpot store rekey first`);
+  return Buffer.from(`${JSON.stringify({ format: DATA_KEY_FILE_FORMAT, keys } satisfies DataKeyFile, null, 2)}\n`);
 }
 
 async function applyRedis(redis: BackupRedis, records: RedisRecord[]): Promise<number> {

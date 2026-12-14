@@ -133,6 +133,7 @@ function validateResolved(config: HackerpotConfig, sites: readonly SecretSite[])
     if (top === "markers" && last === "secret" && value.length < MIN_MARKER_SECRET_LENGTH) fail(`must be at least ${MIN_MARKER_SECRET_LENGTH} characters from a random source`);
     if (top === "serviceTokens" && value.length < MIN_SERVICE_TOKEN_LENGTH) fail(`must be at least ${MIN_SERVICE_TOKEN_LENGTH} characters from a random source`);
     if (last === "url" && (top === "webhooks" || top === "splunk" || (top === "management" && second === "webhooks")) && !/^https?:\/\//i.test(value)) fail("must resolve to an http(s) URL");
+    if (top === "store" && second === "postgres" && third === "url" && !/^postgres(?:ql)?:\/\//i.test(value)) fail("must resolve to a postgres:// or postgresql:// URL");
   }
 }
 

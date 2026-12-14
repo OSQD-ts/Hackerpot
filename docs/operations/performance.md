@@ -1,7 +1,7 @@
 # Performance
 
-What one HackerPot process sustained in a load test, how to run it yourself, and how to size and
-limit a deployment.
+What one HackerPot process sustained in a load test, what three replicas on one Redis did in short
+soak runs, how to run both yourself, and how to size and limit a deployment.
 
 ← [Documentation](../index.md) · [Operations](index.md)
 
@@ -100,6 +100,73 @@ requests. The [performance guard](../testing/index.md) measures the same thing w
 `npm run bench:guard` has a traced clean request and a traced probe, both inside the untraced
 budgets.
 
+## Several replicas sharing Redis
+
+`npm run soak` ([soak testing](../testing/soak.md)) runs several replicas on one Redis with
+`[cluster]` on, behind a round-robin balancer inside the harness, at a fixed rate with a mix of
+benign and corpus attack traffic, decoy-probe canaries, FTP/SMTP/telnet sessions, management API
+reads and dashboard queries (by weight 55 / 20 / 4 / 7 / 7 / 7), and records latency, memory,
+event-loop delay, descriptors, store and sink losses and leadership per interval.
+
+> **Short runs only.** These are runs of 90 to 150 seconds on a shared laptop, not soaks. They show
+> what a cluster does in its first minutes, not whether it holds for a day: memory slopes over two
+> minutes are reported by the harness but deliberately not judged. Run the long version below
+> before relying on any of this.
+
+**Machine.** Intel Core Ultra 9 185H (22 logical cores), 30 GB, Linux 7.0, Node 22.22.1; three
+replicas run from source through `tsx`, a private `redis-server` 7, the harness on the same machine
+under `nice -n 10`. Other jobs were running throughout, with a load average between 10 and 35 on 22
+cores. `[store.redis] max_hits = 5000`, the soak's 3 s lease renewed every second, 5 s warm-up,
+2026-12-14.
+
+| Run | Rate | Benign p50 / p95 / p99 | Attack p99 | Protocol p99 | Management / dashboard p99 | Errors | Peak RSS per replica | Worst event-loop p99 | Canaries lost from the store | Leader handover |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 90 s, leader killed at 36 s | 40 req/s | 3.9 / 6.4 / 13.1 ms | 25 ms | 91 ms | 54 / 31 ms | 0 of 3,600 | 168–172 MB | 36 ms | 0 of 140 | 3.0 s |
+| 150 s, leader killed at 60 s, machine busy | 200 req/s | 5.0 / 555 / 1,040 ms | 1,160 ms | 1,047 ms | 856 / 988 ms | 34 of 30,000 | 301–321 MB | 396 ms | 0 of 1,148 | 3.1 s |
+| the same run, the 45 s before the kill | 200 req/s | 3.0 / 27–45 / 85–87 ms (all traffic) | | | | 0 | 174–191 MB | 45 ms | 0 | |
+| 90 s, no chaos | 400 req/s | 2.8 / 69 / 167 ms | 96 ms | 225 ms | 168 / 203 ms | 0 of 36,000 | 277–349 MB | 76 ms | 0 of 1,515 | |
+
+What to read from it:
+
+- **No hit was lost from the store**, in any run, including a leader killed with SIGKILL: every canary
+  a replica answered was in Redis. The store write is awaited before the response, so the only
+  incidents a crash can lose are those of requests the client never got an answer to.
+- **One leader at a time, and a handover inside its window.** No poll ever saw two leaders, and after
+  each SIGKILL a new leader was seen 3.0 to 3.1 s later, inside the soak lease's `lease_ms + renew_ms`
+  of 4 s. With the production defaults (15 s, 5 s) that window is 20 s.
+- **The 200 req/s run** went through a burst of load from other jobs on the machine (the load average
+  passed 30) at the moment the killed replica was restarting and compiling under `tsx`: its latency
+  tail is the machine's, as the 45 s before the kill show. Its 34 errors were connection resets on
+  reused keep-alive sockets; the harness now retries such a request once and counts it, as a load
+  balancer does.
+- **Latency grows with the retained log.** In the 400 req/s run the Redis hit log reached `max_hits`
+  at about 60 s, and interval p99 rose from 87 ms in the first 15 s to 168 ms by 75 s. The management
+  `/stats` and the dashboard's statistics read the whole retained log per call, so their cost scales
+  with `max_hits`. Size `max_hits` to what you read, not only to what Redis can hold, and confirm
+  with a long run.
+- **Memory** rose from about 200 to 280–350 MB per replica over these minutes, while the hit log
+  filled and the heaps warmed. Whether it levels off is what the hours-long run is for.
+- **The SIEM sink received every canary at 40 req/s, and few at 200 or 400.** The notification hub
+  in front of every sink passes at most 200 events a minute per replica
+  ([by design](alert-sinks.md#the-bounds-that-keep-alerting-from-becoming-the-outage)); the rest is
+  now counted in `hackerpot_notify_suppressed_total`, added after these runs found the loss
+  invisible on `/metrics`. Since then the SIEM and log-shipping sinks are no longer behind that
+  ceiling ([alert sinks](alert-sinks.md#the-bounds-that-keep-alerting-from-becoming-the-outage)):
+  they receive every incident, and only their own queue bounds what they drop.
+
+To reproduce, and to run the soak this table is not:
+
+```bash
+nice -n 10 npm run soak -- --replicas 3 --minutes 1.5 --rate 40 --chaos     # the first row
+nice -n 10 npm run soak -- --replicas 3 --minutes 1.5 --rate 400            # the last row
+nice -n 10 npm run soak -- --replicas 3 --hours 8 --rate 200 --chaos --out ./soak-8h   # a real soak
+```
+
+The long run judges the memory slope (after 30 minutes), p99 per kind, the error rate, unexplained
+losses, one leader at a time and event-loop delay against
+[`scripts/soak-limits.json`](../../scripts/soak-limits.json), and writes `soak-report.md` and
+`soak-report.json` after every interval.
+
 ## Sizing and limits
 
 Starting points, to be checked against your own `npm run load`:
@@ -123,3 +190,4 @@ while traffic does not, something on the request path got slower, which is exact
 - [Alerts](alerts.md) — the rules and dashboards that watch a running deployment
 - [Alert sinks](alert-sinks.md#traces) — what tracing records
 - [Kubernetes](../integration/kubernetes.md) — resource requests, replicas and Redis in the chart
+- [Soak testing](../testing/soak.md) — several replicas on one Redis, for hours

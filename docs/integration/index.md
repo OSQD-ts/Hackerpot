@@ -41,6 +41,7 @@ one Redis store so one address has one score.
 | [Kubernetes](kubernetes.md) | The Helm chart and plain manifests: probes, separated Services, a NetworkPolicy. |
 | [The Kubernetes operator](operator.md) | Sensors, policies and honeytokens as custom resources, reconciled through the management API. |
 | [The typed client](client.md) | `@osqd/hackerpot/client`: every management route as a typed method, with paging, retries and the live feed. |
+| [Detection content](detection-content.md) | Sentinel analytics rules and Chronicle YARA-L rules over what the SIEM sinks send: starting points to tune. |
 
 ## Related
 

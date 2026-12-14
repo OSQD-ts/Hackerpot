@@ -154,6 +154,12 @@ export const MAX_APPROVERS = 10;
 export const MAX_PENDING_PROPOSALS = 20;
 
 /**
+ * The format marker a later version may write as the history file's first line. This version
+ * does not write it, but skips it on load, so a file that carries it still opens after a rollback.
+ */
+export const POLICY_HISTORY_FORMAT = "hackerpot-policy-history/1";
+
+/**
  * A new proposal id. Random rather than sequential: replicas create them without asking each other.
  * @experimental
  */
@@ -279,6 +285,7 @@ export class FilePolicyHistory extends MemoryPolicyHistory {
         continue;
       }
       const { type, ...rest } = record;
+      if (type === "format" && rest["format"] === POLICY_HISTORY_FORMAT) continue;
       if (type === "version" && typeof rest["seq"] === "number" && typeof rest["hash"] === "string" && typeof rest["spec"] === "object" && rest["spec"] !== null) {
         const version = rest as unknown as PolicyVersion;
         this.list.push(version);

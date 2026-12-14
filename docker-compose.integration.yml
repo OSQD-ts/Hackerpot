@@ -27,6 +27,22 @@ services:
       timeout: 3s
       retries: 30
 
+  # The Postgres store's suite. Trust auth on loopback only; each test makes a table of its own.
+  postgres:
+    image: postgres:17.7-alpine
+    environment:
+      POSTGRES_USER: hackerpot
+      POSTGRES_DB: hackerpot
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:15432:5432"
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hackerpot", "-d", "hackerpot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   # Security on, as a production cluster has it: the suite creates its own API keys with the
   # elastic superuser and runs the store under a key scoped to its test indices, so a privilege
   # the store needs and the documentation does not list fails here. HTTP TLS is off: what is

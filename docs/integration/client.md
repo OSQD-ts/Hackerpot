@@ -60,13 +60,21 @@ timeout, and an instant (epoch ms or a `Date`) after which the call gives up, re
 | `oplog(query)`, `sensor()`, `misp({ minScore })` | `/oplog`, `/sensor`, `/misp/event.json` |
 | `triage.list`, `.get`, `.update`, `.comment`, `.bulk` | [triage](../operations/triage.md#management-api); a target is `{ incident: id }` or `{ case: "ip:…" }` |
 | `cases.list`, `.get`, `.create`, `.update`, `.comment`, `.merge`, `.split`, `.link`, `.bulk`, `.breaches` | [explicit cases](../operations/cases.md); each answers the case with `sla`, where its response-time targets stand. Experimental |
+| `cases.linkTicket`, `.unlinkTicket`, `.sync`, `.pollSync` | [ticket sync](../operations/cases.md#ticket-sync): open a Jira issue or ServiceNow record for a case (or link an existing one by key), stop syncing it, read each system's counters, poll now. Needs the `tickets:sync` scope. Experimental |
 | `suppressions.list`, `.create`, `.remove` | `/suppressions` |
 | `blockPush.status`, `.entries`, `.pending`, `.nominate`, `.approve`, `.reject`, `.unblock`, `.feed` | [block push](../responses/block-push.md); `feed()` reads the EDL as lines. Experimental |
+| `playbooks.list`, `.runs`, `.run`, `.approve`, `.reject`, `.cancel` | [response playbooks](../responses/playbooks.md); a decision forwarded to the leader by another replica resolves `undefined`. Experimental |
+| `kits.list`, `.active`, `.activate`, `.rollback`, `.deactivate` | [deception kits](../detection/deception-kits.md); admin. `activate` and the others answer the `name@version` list now served. Experimental |
 | `policy.versions`, `.version`, `.diff`, `.proposals`, `.proposal` | the [policy's history](../responses/policy-changes.md) |
 | `policy.propose(draft)`, `policy.rollback(id, reason)` | `{ kind: "applied", version, unchanged }` or `{ kind: "proposed", proposal }` when four-eyes approval is on |
 | `policy.approve(id, note)`, `policy.reject(id, note)` | the decision; approving your own proposal is a 403 |
+| `changes.list`, `.get`, `.claim(id, note)`, `.approve(id, note, { breakGlass })`, `.reject(id, note)` | [change control](../operations/change-control.md) over protected configuration areas. Experimental |
+| `access.list`, `.get`, `.request(scope, duration, reason)`, `.approve`, `.reject`, `.revoke` | [time-limited access](../operations/change-control.md#time-limited-access); `request` needs only a key, deciding needs `admin`. Experimental |
+| `effectiveConfig()` | `/config/effective`: the running configuration, credentials redacted. Experimental |
 | `honeytokens.list`, `.get`, `.plant(request)`, `.retire(id)` | the [honeytoken registry](../detection/honeytoken-registry.md); `plant` answers the material, once |
+| `compliance.evidence({ framework, from, to })` | the signed [evidence bundle](../operations/compliance.md#the-evidence-bundle): `{ bytes, sha256 }`, the `.tar.gz` and its SHA-256; check it with `verifyEvidenceBundle`. Needs `admin`. Experimental |
 | `privacy.export(ip, { by })`, `privacy.erase(ip, { by })` | [data-subject requests](../operations/management-api.md#privacy-routes) |
+| `holds.list({ state })`, `.get(id)`, `.set(request)`, `.lift(id, reason)` | [legal holds](../operations/legal-holds.md#managing-holds) (`admin`); `set` answers the hold with its id. Experimental |
 | `stream()` | the [live feed](../operations/management-api.md#websocket-the-live-feed) |
 
 ## Errors

@@ -9,6 +9,7 @@ import { ScoreLedger } from "./scores.js";
 import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import { redactIncident } from "../management/redact.js";
+import type { HoldCheck } from "../holds/index.js";
 
 /** Read granularity for the streaming readers. */
 const CHUNK_BYTES = 1024 * 1024;
@@ -78,6 +79,23 @@ export interface FileStoreOptions {
    * @experimental
    */
   annotations?: boolean;
+  /**
+   * Legal holds: an archive holding a record an active hold covers is never pruned (by count or
+   * by age), and an erasure keeps held lines and says so. See `src/holds/index.ts`.
+   * @experimental
+   */
+  holds?: HoldCheck;
+  /**
+   * Asked before an archive is pruned, after the holds: true keeps it. The object-storage tier
+   * keeps a segment it has not uploaded yet.
+   * @experimental
+   */
+  retainArchive?: (segment: string) => boolean;
+  /**
+   * Told about each archive once it is rolled and compressed: the object-storage tier queues it.
+   * @experimental
+   */
+  onArchived?: (segment: string) => void;
 }
 
 /** An annotation line, as `FileStore.annotate` writes it and its readers merge it. */
@@ -134,6 +152,9 @@ export class FileStore implements HitStore {
   /** Lines skipped because they are encrypted and no configured key opens them. */
   undecryptable = 0;
   private readonly annotations: boolean;
+  private readonly holds: HoldCheck | undefined;
+  /** Which archives held a held record, for the active holds as they were: `<hold ids>` → segment → held. */
+  private heldSegments: { key: string; segments: Map<string, boolean> } = { key: "", segments: new Map() };
 
   constructor(options: FileStoreOptions) {
     this.path = options.path;
@@ -145,6 +166,7 @@ export class FileStore implements HitStore {
     this.includeHeaders = options.includeHeaders ?? true;
     this.includeBody = options.includeBody ?? true;
     this.annotations = options.annotations ?? false;
+    this.holds = options.holds;
     this.cipher = options.encryption && (options.encryption.key !== undefined || (options.encryption.oldKeys?.length ?? 0) > 0) ? new RecordCipher(options.encryption) : undefined;
     mkdirSync(dirname(this.path), { recursive: true });
     this.checkpointPath = `${this.path}.scores.json`;
@@ -160,6 +182,9 @@ export class FileStore implements HitStore {
       compress: options.compressArchives ?? true,
     };
     if (options.onError) writerOptions.onError = options.onError;
+    const retainArchive = options.retainArchive;
+    if (this.holds || retainArchive) writerOptions.retain = async (segment) => (retainArchive?.(segment) ?? false) || (await this.segmentHeld(segment));
+    if (options.onArchived) writerOptions.onArchived = options.onArchived;
     this.writer = new RotatingJsonlWriter(writerOptions);
   }
 
@@ -194,6 +219,32 @@ export class FileStore implements HitStore {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Whether an archive holds a record an active hold covers. Read once per archive while the same
+   * holds are active: a pruning pass asks about the same old archives at every roll. A line no
+   * configured key opens cannot be matched, and does not keep its archive.
+   * @experimental
+   */
+  async segmentHeld(segment: string): Promise<boolean> {
+    const holds = this.holds;
+    if (!holds?.hasActive()) return false;
+    const key = holds.active().map((hold) => hold.id).join(",");
+    if (this.heldSegments.key !== key) this.heldSegments = { key, segments: new Map() };
+    const known = this.heldSegments.segments.get(segment);
+    if (known !== undefined) return known;
+    let held = false;
+    await forEachLine(segment, (line) => {
+      const record = this.parseRecord(line);
+      if (record !== undefined && "hit" in record && holds.isHeld(record.hit)) {
+        held = true;
+        return false;
+      }
+      return undefined;
+    });
+    this.heldSegments.segments.set(segment, held);
+    return held;
   }
 
   /** Compressed archives rolled off the live file, newest first. */
@@ -554,6 +605,7 @@ export class FileStore implements HitStore {
     const report: SubjectErasure = { store: "file", removed: 0, scores: 0, files: 0 };
     const errors: string[] = [];
     let unreadable = 0;
+    let held = 0;
     // Ids of the hits removed so far, oldest segment first, so an annotation written after its
     // hit (in the same segment or a later one) is removed too.
     const erasedIds = new Set<string>();
@@ -573,6 +625,12 @@ export class FileStore implements HitStore {
               const annotation = annotationOf(parsed);
               if (annotation !== undefined) return erasedIds.has(annotation.annotates) ? undefined : line;
               if (parsed.ip !== ip) return line;
+              // Defence in depth: `SubjectRequests` refuses an erasure that reaches held data
+              // before it gets here, and a direct caller still never removes a held line.
+              if (this.holds?.isHeld(upgradeHit(parsed))) {
+                held += 1;
+                return line;
+              }
               if (typeof parsed.id === "string" && erasedIds.size < MAX_SUBJECT_EXPORT) erasedIds.add(parsed.id);
               return undefined;
             } catch {
@@ -602,6 +660,7 @@ export class FileStore implements HitStore {
       errors.push(`${this.checkpointPath}: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (unreadable > 0) errors.push(`${unreadable} encrypted line(s) could not be opened with the configured keys and were kept`);
+    if (held > 0) errors.push(`${held} record(s) under a legal hold were kept`);
     if (errors.length > 0) report.errors = errors;
     return [report];
   }

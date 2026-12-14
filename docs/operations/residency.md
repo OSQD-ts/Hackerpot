@@ -26,12 +26,14 @@ Every place this process sends data, when that part is enabled:
 
 | Section | Endpoint |
 | --- | --- |
-| `store.redis`, `store.elastic` | the Redis URL, the Elasticsearch node |
+| `store.redis`, `store.elastic`, `store.postgres` | the Redis URL, the Elasticsearch node, the Postgres URL's host |
+| `store.redis`, `store.elastic`, `store.clickhouse` | the Redis URL, the Elasticsearch node, the ClickHouse URL (ClickHouse Cloud hosts name their region) |
 | `syslog`, `splunk`, `kafka`, `otel` | the collector, HEC URL, each broker, the OTLP endpoint |
 | `webhooks`, `management.webhooks` | each URL |
 | `pagerduty`, `opsgenie`, `servicenow`, `jira` | the Events API, the Opsgenie API (by `region` or `url`), the instance, the site |
 | `reputation.abuseipdb`, `reputation.greynoise` | their APIs |
 | `blockpush.cloudflare`, `blockpush.aws`, `blockpush.azure` | the [block push](../responses/block-push.md) connectors' API endpoints (AWS WAF from its region); the EDL feed sends nothing |
+| `archive.s3`, `archive.gcs`, `archive.azure` | the [archive](archive.md) bucket's endpoint: `s3.<region>.amazonaws.com` (or the configured endpoint), the Cloud Storage endpoint, the Azure account's blob endpoint |
 | `store.file.kms` | the key service endpoint, and the key's own location (an AWS ARN's region, a Cloud KMS key's location) |
 | `secrets.vault`, `secrets.aws`, `secrets.gcp`, `secrets.azure` | the providers a secret reference actually uses |
 
@@ -63,7 +65,7 @@ In order, the first that answers wins:
    NAT, link-local and IPv6 unique-local addresses, and `localhost`, count as in the region. They
    are your network, which you deployed. Turn this off when a private address can be a tunnel to
    somewhere else.
-4. **What the name says**: AWS regional and VPC endpoints (`kms.eu-central-1.amazonaws.com`), Google
+4. **What the name says**: AWS regional, VPC and RDS endpoints (`kms.eu-central-1.amazonaws.com`, `db.abc123.eu-central-1.rds.amazonaws.com`), Google
    regional endpoints (`cloudkms.europe-west3.rep.googleapis.com`), Elastic Cloud deployments
    (`….eu-west-1.aws.found.io`), `api.eu.opsgenie.com`, `events.eu.pagerduty.com`. Their US
    counterparts are placed in `us`, and AbuseIPDB and GreyNoise, which serve from the US only, too.

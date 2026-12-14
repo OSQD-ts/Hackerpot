@@ -1,3 +1,4 @@
+import type { ProtocolOverlay } from "../overlay.js";
 import type { Tracer } from "../../notify/trace.js";
 import type { HitStore, HoneypotHit } from "../../types.js";
 import type { SensorStamp } from "../../sensor.js";
@@ -39,6 +40,11 @@ export interface FtpHoneypotOptions {
   host?: string;
   /** Greeting banner shown after the 220 code. A realistic one draws more interaction. */
   banner?: string;
+  /**
+   * The active deception kits' overlay, read when a connection opens. See `ProtocolOverlay`.
+   * @experimental
+   */
+  overlay?: () => ProtocolOverlay | undefined;
   /** Close the connection after this many credential attempts. Default 6. */
   maxAuthAttempts?: number;
   /**

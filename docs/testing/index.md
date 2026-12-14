@@ -62,6 +62,16 @@ For contributors, `npm test` runs the Vitest suites, including:
 against real Redis, Elasticsearch, Kafka, Keycloak, an OpenTelemetry Collector, syslog-ng and a kind
 cluster, kept out of `npm test` because it needs Docker.
 
+Further out, each opt-in and skipped (saying why) when its tool or account is missing:
+
+| | Answers | Page |
+| --- | --- | --- |
+| `npm run soak` | Do several replicas on one Redis stay healthy for hours: memory, descriptors, lost hits, one leader? | [Soak testing](soak.md) |
+| `deploy/operator/it.sh` | Does the operator reconcile a sensor to a ready pod in a real cluster, and clean up after it? | [The operator in kind](kubernetes-operator.md) |
+| `scripts/arm64-it.sh` | Does the arm64 image start, pass its healthcheck and keep its hardening? | [The arm64 image](arm64.md) |
+| `scripts/provenance-dry-run.sh` | Do keyless signing, SLSA provenance and npm provenance work, before a release depends on them? | [The provenance dry run](provenance-dry-run.md) |
+| `tests/integration/vendors/` | Do the Cloudflare, AWS WAF, Azure WAF, PagerDuty and authentik integrations work against the real services? | [Vendor test accounts](vendor-suites.md) |
+
 `npm run fuzz` runs the [fuzzer](fuzzing.md) for longer: hostile input against the honeypot's own
 parsers, emulators and formatters, seeded so any finding replays. It runs nightly in CI.
 
@@ -74,4 +84,5 @@ loads it as ESM, CommonJS and a command. See [CONTRIBUTING.md](../../CONTRIBUTIN
 - [The command line](cli.md) · [Replaying your logs](replay.md) · [The corpus](corpus.md)
 - [Integration tests](integration.md) — the same components against real backends and a cluster
 - [Fuzzing](fuzzing.md) — the parsers and emulators under hostile input
+- [Soak testing](soak.md) · [The operator in kind](kubernetes-operator.md) · [The arm64 image](arm64.md) · [The provenance dry run](provenance-dry-run.md) · [Vendor test accounts](vendor-suites.md)
 - [Shadow mode](../detection/shadow-mode.md)

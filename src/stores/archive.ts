@@ -38,6 +38,20 @@ export interface RotatingJsonlWriterOptions {
   onRotate?: () => void | Promise<void>;
   /** Reported rotation/compression/pruning failures. Writing continues regardless. */
   onError?: (error: Error) => void;
+  /**
+   * Asked before an archived segment is pruned; true keeps it. A legal hold over a record in it,
+   * or a segment the object-storage tier has not uploaded yet. A rejection keeps it too: a
+   * segment is deleted only on a definite no. Kept segments do not count towards `maxArchives`
+   * for the others, so a held segment never pushes a newer one out.
+   * @experimental
+   */
+  retain?: (segment: string) => boolean | Promise<boolean>;
+  /**
+   * Told about each segment once it is rolled and compressed, before pruning: the object-storage
+   * tier queues it for upload. Never awaited, and a throw is reported, not raised.
+   * @experimental
+   */
+  onArchived?: (segment: string) => void;
 }
 
 interface Waiter {
@@ -92,6 +106,8 @@ export class RotatingJsonlWriter {
   private readonly onRotate: (() => void | Promise<void>) | undefined;
   private readonly onDurable: ((count: number) => void) | undefined;
   private readonly onDrop: ((count: number) => void) | undefined;
+  private readonly retain: ((segment: string) => boolean | Promise<boolean>) | undefined;
+  private readonly onArchived: ((segment: string) => void) | undefined;
 
   private handle: FileHandle | undefined;
   private liveBytes = 0;
@@ -115,6 +131,8 @@ export class RotatingJsonlWriter {
     this.onRotate = options.onRotate;
     this.onDurable = options.onDurable;
     this.onDrop = options.onDrop;
+    this.retain = options.retain;
+    this.onArchived = options.onArchived;
     mkdirSync(dirname(this.path), { recursive: true });
     this.liveBytes = existsSync(this.path) ? statSync(this.path).size : 0;
   }
@@ -252,8 +270,13 @@ export class RotatingJsonlWriter {
       this.handle = await open(this.path, "a");
       // Checkpoint derived state while the live segment is empty — see `onRotate`.
       await this.onRotate?.();
-      if (this.compress) await this.gzip(rolled);
-      this.prune();
+      const archived = this.compress ? await this.gzip(rolled) : rolled;
+      try {
+        this.onArchived?.(archived);
+      } catch (err) {
+        this.onError?.(err instanceof Error ? err : new Error(String(err)));
+      }
+      await this.prune();
     } catch (err) {
       this.onError?.(err instanceof Error ? err : new Error(String(err)));
       this.liveBytes = 0;
@@ -288,25 +311,38 @@ export class RotatingJsonlWriter {
     return candidate;
   }
 
-  private async gzip(source: string): Promise<void> {
+  private async gzip(source: string): Promise<string> {
     const target = `${source}.gz`;
     await pipeline(createReadStream(source), createGzip(), createWriteStream(target));
     unlinkSync(source);
+    return target;
   }
 
-  /** Enforces `maxArchives` and `maxAgeMs`, oldest first. */
-  private prune(): void {
+  /** True when `retain` says to keep the segment; a failing check keeps it too. */
+  private async kept(file: string): Promise<boolean> {
+    if (!this.retain) return false;
+    try {
+      return await this.retain(file);
+    } catch (err) {
+      this.onError?.(err instanceof Error ? err : new Error(String(err)));
+      return true;
+    }
+  }
+
+  /** Enforces `maxArchives` and `maxAgeMs`, oldest first, keeping what `retain` asks for. */
+  private async prune(): Promise<void> {
     let archives = this.archives(); // newest first
     if (this.maxAgeMs > 0) {
       const cutoff = Date.now() - this.maxAgeMs;
-      archives = archives.filter((file) => {
-        if (statSync(file).mtimeMs >= cutoff) return true;
-        unlinkSync(file);
-        return false;
-      });
+      const fresh: string[] = [];
+      for (const file of archives) {
+        if (statSync(file).mtimeMs >= cutoff) fresh.push(file);
+        else if (!(await this.kept(file))) unlinkSync(file);
+      }
+      archives = fresh;
     }
     if (this.maxArchives > 0) {
-      for (const file of archives.slice(this.maxArchives)) unlinkSync(file);
+      for (const file of archives.slice(this.maxArchives)) if (!(await this.kept(file))) unlinkSync(file);
     }
   }
 }

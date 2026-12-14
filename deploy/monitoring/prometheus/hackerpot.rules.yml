@@ -130,6 +130,15 @@ groups:
           summary: "Management key {{ $labels.key }} on {{ $labels.instance }} has expired"
           description: "The key is past its date and every request with it is refused. Remove it from the configuration once nothing uses it."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotmanagementkeyexpired"
+      - alert: HackerpotChangePendingTooLong
+        expr: "hackerpot_change_pending_overdue > 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A configuration change on {{ $labels.instance }} has waited past [change_control] alert_after"
+          description: "The config file changes a protected area (keys, block push, privacy, stores…) and nobody has approved or rejected it. The node runs the last approved values and its file says otherwise; decide it with hackerpot changes approve or reject."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotchangependingtoolong"
   - name: hackerpot.storage
     rules:
       - alert: HackerpotStoreErrors
@@ -141,6 +150,15 @@ groups:
           summary: "Store errors on {{ $labels.instance }}"
           description: "Store operations failed in the last 10 minutes: hits may not be recorded and scores read as zero. Detection keeps running; the record of it does not."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotstoreerrors"
+      - alert: HackerpotStoreDropping
+        expr: "sum by (instance, store, reason) (increase(hackerpot_store_dropped_total[15m])) > 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Store {{ $labels.store }} on {{ $labels.instance }} is dropping hits ({{ $labels.reason }})"
+          description: "A queued store dropped hits in the last 15 minutes: queue_full means writes cannot keep up or the database is down, failed means batches failed every retry, rejected means the database refused a row itself."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotstoredropping"
       - alert: HackerpotRetentionSweepFailing
         expr: "increase(hackerpot_retention_sweep_failures_total[1h]) > 3"
         for: 0m
@@ -159,6 +177,15 @@ groups:
           summary: "The operator log on {{ $labels.instance }} cannot be written"
           description: "Operator actions are happening without being recorded: the audit trail has a gap. Usually a full disk or a changed permission."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotoperatorlogwriteerrors"
+      - alert: HackerpotKitLoadFailing
+        expr: "increase(hackerpot_kit_load_failures_total[15m]) > 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A deception kit was refused on {{ $labels.instance }}"
+          description: "A kit in the store's active set failed verification or validation. The version already running, if any, is still served; the one the store names is not. The kit-load-failed log line and the kit.load operator-log entry say why."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotkitloadfailing"
       - alert: HackerpotOperatorLogAnchorFailing
         expr: "increase(hackerpot_oplog_anchors_total{outcome=\"failed\"}[3h]) > 2"
         for: 0m
@@ -168,6 +195,24 @@ groups:
           summary: "The operator log on {{ $labels.instance }} is not being anchored"
           description: "Time-stamp requests to the [oplog.anchor] authority keep failing. The chain is still written; what is missing is the outside proof that would show it rewritten or cut short."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotoperatorloganchorfailing"
+      - alert: HackerpotArchiveLagging
+        expr: "hackerpot_archive_lag_seconds > 3600"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The archive tier on {{ $labels.instance }} is falling behind"
+          description: "A rolled segment has waited more than an hour to be uploaded to object storage. Segments are kept on disk while they wait, up to max_pending_segments; past that the file store prunes them and the archive loses them."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotarchivelagging"
+      - alert: HackerpotArchiveLosingSegments
+        expr: "increase(hackerpot_archive_lost_total[1h]) > 0"
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The archive tier on {{ $labels.instance }} lost segments"
+          description: "The file store pruned segments that were never uploaded: the archive has a gap. Uploads have been failing for long enough that max_pending_segments ran out."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotarchivelosingsegments"
   - name: hackerpot.cluster
     rules:
       - alert: HackerpotClusterNoLeader
@@ -206,6 +251,33 @@ groups:
           summary: "A case breach could not be escalated to {{ $labels.target }}"
           description: "A case missed its response-time target and the escalation webhook or paging sink failed. The breach is recorded on the case and is not escalated again, so somebody has to look at the case queue."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotcaseescalationfailing"
+      - alert: HackerpotPlaybookFailing
+        expr: "sum by (instance, playbook) (increase(hackerpot_playbook_runs_total{outcome=~\"failed|escalated|interrupted\"}[1h])) >= 3"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Playbook {{ $labels.playbook }} failed 3 or more times in an hour"
+          description: "Runs of a response playbook keep ending failed, escalated or interrupted: a step's target (a webhook, a paging sink, block push, the case store) is refusing or timing out, so the response the playbook stands for is not happening."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotplaybookfailing"
+      - alert: HackerpotCaseSyncFailing
+        expr: "increase(hackerpot_case_sync_operations_total{outcome=\"failed\"}[30m]) > 0 and on (instance, system) increase(hackerpot_case_sync_operations_total{outcome=\"ok\"}[30m]) == 0"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ticket sync with {{ $labels.system }} is failing"
+          description: "Every exchange with the ticketing system failed for half an hour: cases and their tickets are drifting apart. Changes made on either side are applied once it answers again; polling catches up from its last good window."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotcasesyncfailing"
+      - alert: HackerpotCaseSyncLagging
+        expr: "hackerpot_case_sync_lag_seconds > 900"
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ticket changes from {{ $labels.system }} reach HackerPot late"
+          description: "The last ticket change applied was more than 15 minutes old when it arrived. Webhooks are probably not reaching the management API, and polling is slow or off."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotcasesynclagging"
   - name: hackerpot.fleet
     rules:
       - alert: HackerpotVersionSkew
@@ -226,3 +298,341 @@ groups:
           summary: "Sensors in site {{ $labels.site }} are running different configurations"
           description: "Sensors in one site are expected to share a configuration, and their config hashes have differed for 30 minutes. One of them was edited, or missed a deploy."
           runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotconfigdrift"
+  - name: hackerpot.backup
+    rules:
+      - alert: HackerpotBackupDrillFailing
+        expr: "hackerpot_backup_drill_success{job=~\".*hackerpot.*\"} == 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The last restore drill on {{ $labels.instance }} failed"
+          description: "The newest backup bundle did not restore, verify or start cleanly in its scratch drill. Until a drill passes there is no evidence the backups can be restored; the backup.drill entry in the operator log names the check that failed."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotbackupdrillfailing"
+      - alert: HackerpotBackupDrillOverdue
+        expr: "time() - max by (job) (hackerpot_backup_drill_last_run_timestamp_seconds{job=~\".*hackerpot.*\"}) > 2 * max by (job) (hackerpot_backup_drill_interval_seconds{job=~\".*hackerpot.*\"}) or (max by (job) (hackerpot_backup_drill_interval_seconds{job=~\".*hackerpot.*\"}) > 0 unless max by (job) (hackerpot_backup_drill_last_run_timestamp_seconds{job=~\".*hackerpot.*\"}))"
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No restore drill has run for twice the drill schedule"
+          description: "[backup.drill] is on but no replica has drilled for two intervals, or none has drilled at all. Usually no replica holds the cluster lease, the leader keeps restarting before its first drill, or a drill hangs."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotbackupdrilloverdue"
+      - alert: HackerpotBackupDrillRtoMissed
+        expr: "hackerpot_backup_drill_recovery_seconds{job=~\".*hackerpot.*\"} > hackerpot_backup_drill_rto_target_seconds{job=~\".*hackerpot.*\"} and hackerpot_backup_drill_rto_target_seconds{job=~\".*hackerpot.*\"} > 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The last restore drill on {{ $labels.instance }} missed its recovery time objective"
+          description: "Restore plus time-to-ready took longer than [backup.drill] rto_seconds. A real recovery would take at least as long, before anybody has noticed the outage."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotbackupdrillrtomissed"
+      - alert: HackerpotBackupDrillRpoMissed
+        expr: "hackerpot_backup_drill_backup_age_seconds{job=~\".*hackerpot.*\"} > hackerpot_backup_drill_rpo_target_seconds{job=~\".*hackerpot.*\"} and hackerpot_backup_drill_rpo_target_seconds{job=~\".*hackerpot.*\"} > 0"
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The newest backup on {{ $labels.instance }} is older than the recovery point objective"
+          description: "The bundle the last drill found was older than [backup.drill] rpo_seconds: the backup job has stopped, or writes somewhere the drill does not look. A restore now would lose more than the objective allows."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/alerts.md#hackerpotbackupdrillrpomissed"
+  - name: hackerpot.slo.records
+    rules:
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "(sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\",outcome=\"failed\"}[5m]))) / (sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\"}[5m])))"
+        labels:
+          slo: "webhook-delivery"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "(sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\",outcome=\"failed\"}[30m]))) / (sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\"}[30m])))"
+        labels:
+          slo: "webhook-delivery"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "(sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\",outcome=\"failed\"}[1h]))) / (sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\"}[1h])))"
+        labels:
+          slo: "webhook-delivery"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "(sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\",outcome=\"failed\"}[6h]))) / (sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\"}[6h])))"
+        labels:
+          slo: "webhook-delivery"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "(sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\",outcome=\"failed\"}[3d]))) / (sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\"}[3d])))"
+        labels:
+          slo: "webhook-delivery"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "(sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\",outcome=\"failed\"}[30d]))) / (sum by (job) (increase(hackerpot_alert_deliveries_total{job=~\".*hackerpot.*\",channel=\"webhook\"}[30d])))"
+        labels:
+          slo: "webhook-delivery"
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "(sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[5m]))) / (sum by (job) (increase(hackerpot_sink_sent_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\"}[5m])) + sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[5m])))"
+        labels:
+          slo: "paging-delivery"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "(sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[30m]))) / (sum by (job) (increase(hackerpot_sink_sent_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\"}[30m])) + sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[30m])))"
+        labels:
+          slo: "paging-delivery"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "(sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[1h]))) / (sum by (job) (increase(hackerpot_sink_sent_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\"}[1h])) + sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[1h])))"
+        labels:
+          slo: "paging-delivery"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "(sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[6h]))) / (sum by (job) (increase(hackerpot_sink_sent_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\"}[6h])) + sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[6h])))"
+        labels:
+          slo: "paging-delivery"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "(sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[3d]))) / (sum by (job) (increase(hackerpot_sink_sent_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\"}[3d])) + sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[3d])))"
+        labels:
+          slo: "paging-delivery"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "(sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[30d]))) / (sum by (job) (increase(hackerpot_sink_sent_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\"}[30d])) + sum by (job) (increase(hackerpot_sink_dropped_total{job=~\".*hackerpot.*\",sink=~\"pagerduty|opsgenie|servicenow|jira\",reason=~\"failed|queue_full\"}[30d])))"
+        labels:
+          slo: "paging-delivery"
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "(sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[5m])) - sum by (job) (increase(hackerpot_alert_delivery_seconds_bucket{job=~\".*hackerpot.*\",le=\"60\"}[5m]))) / (sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[5m])))"
+        labels:
+          slo: "alert-latency"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "(sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[30m])) - sum by (job) (increase(hackerpot_alert_delivery_seconds_bucket{job=~\".*hackerpot.*\",le=\"60\"}[30m]))) / (sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[30m])))"
+        labels:
+          slo: "alert-latency"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "(sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[1h])) - sum by (job) (increase(hackerpot_alert_delivery_seconds_bucket{job=~\".*hackerpot.*\",le=\"60\"}[1h]))) / (sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[1h])))"
+        labels:
+          slo: "alert-latency"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "(sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[6h])) - sum by (job) (increase(hackerpot_alert_delivery_seconds_bucket{job=~\".*hackerpot.*\",le=\"60\"}[6h]))) / (sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[6h])))"
+        labels:
+          slo: "alert-latency"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "(sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[3d])) - sum by (job) (increase(hackerpot_alert_delivery_seconds_bucket{job=~\".*hackerpot.*\",le=\"60\"}[3d]))) / (sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[3d])))"
+        labels:
+          slo: "alert-latency"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "(sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[30d])) - sum by (job) (increase(hackerpot_alert_delivery_seconds_bucket{job=~\".*hackerpot.*\",le=\"60\"}[30d]))) / (sum by (job) (increase(hackerpot_alert_delivery_seconds_count{job=~\".*hackerpot.*\"}[30d])))"
+        labels:
+          slo: "alert-latency"
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "(sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[5m])) - sum by (job) (increase(hackerpot_store_write_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.25\"}[5m]))) / (sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[5m])))"
+        labels:
+          slo: "ingest-latency"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "(sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[30m])) - sum by (job) (increase(hackerpot_store_write_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.25\"}[30m]))) / (sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[30m])))"
+        labels:
+          slo: "ingest-latency"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "(sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[1h])) - sum by (job) (increase(hackerpot_store_write_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.25\"}[1h]))) / (sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[1h])))"
+        labels:
+          slo: "ingest-latency"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "(sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[6h])) - sum by (job) (increase(hackerpot_store_write_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.25\"}[6h]))) / (sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[6h])))"
+        labels:
+          slo: "ingest-latency"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "(sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[3d])) - sum by (job) (increase(hackerpot_store_write_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.25\"}[3d]))) / (sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[3d])))"
+        labels:
+          slo: "ingest-latency"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "(sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[30d])) - sum by (job) (increase(hackerpot_store_write_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.25\"}[30d]))) / (sum by (job) (increase(hackerpot_store_write_duration_seconds_count{job=~\".*hackerpot.*\"}[30d])))"
+        labels:
+          slo: "ingest-latency"
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\",code=\"5xx\"}[5m]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[5m])))"
+        labels:
+          slo: "management-availability"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\",code=\"5xx\"}[30m]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[30m])))"
+        labels:
+          slo: "management-availability"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\",code=\"5xx\"}[1h]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[1h])))"
+        labels:
+          slo: "management-availability"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\",code=\"5xx\"}[6h]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[6h])))"
+        labels:
+          slo: "management-availability"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\",code=\"5xx\"}[3d]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[3d])))"
+        labels:
+          slo: "management-availability"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\",code=\"5xx\"}[30d]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[30d])))"
+        labels:
+          slo: "management-availability"
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[5m])) - sum by (job) (increase(hackerpot_management_request_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.5\"}[5m]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[5m])))"
+        labels:
+          slo: "management-latency"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[30m])) - sum by (job) (increase(hackerpot_management_request_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.5\"}[30m]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[30m])))"
+        labels:
+          slo: "management-latency"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[1h])) - sum by (job) (increase(hackerpot_management_request_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.5\"}[1h]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[1h])))"
+        labels:
+          slo: "management-latency"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[6h])) - sum by (job) (increase(hackerpot_management_request_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.5\"}[6h]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[6h])))"
+        labels:
+          slo: "management-latency"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[3d])) - sum by (job) (increase(hackerpot_management_request_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.5\"}[3d]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[3d])))"
+        labels:
+          slo: "management-latency"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "(sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[30d])) - sum by (job) (increase(hackerpot_management_request_duration_seconds_bucket{job=~\".*hackerpot.*\",le=\"0.5\"}[30d]))) / (sum by (job) (increase(hackerpot_management_request_duration_seconds_count{job=~\".*hackerpot.*\"}[30d])))"
+        labels:
+          slo: "management-latency"
+      - record: hackerpot:sensor_up_and_ready
+        expr: "max by (job, instance) (up{job=~\".*hackerpot.*\"}) * on (job, instance) (max by (job, instance) (hackerpot_ready{job=~\".*hackerpot.*\"}) or max by (job, instance) (up{job=~\".*hackerpot.*\"}) * 0)"
+      - record: hackerpot:slo_error_ratio:rate5m
+        expr: "1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[5m]))"
+        labels:
+          slo: "sensor-freshness"
+      - record: hackerpot:slo_error_ratio:rate30m
+        expr: "1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[30m]))"
+        labels:
+          slo: "sensor-freshness"
+      - record: hackerpot:slo_error_ratio:rate1h
+        expr: "1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[1h]))"
+        labels:
+          slo: "sensor-freshness"
+      - record: hackerpot:slo_error_ratio:rate6h
+        expr: "1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[6h]))"
+        labels:
+          slo: "sensor-freshness"
+      - record: hackerpot:slo_error_ratio:rate3d
+        expr: "1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[3d]))"
+        labels:
+          slo: "sensor-freshness"
+      - record: hackerpot:slo_error_ratio:rate30d
+        expr: "1 - avg by (job) (avg_over_time(hackerpot:sensor_up_and_ready[30d]))"
+        labels:
+          slo: "sensor-freshness"
+  - name: hackerpot.slo.alerts
+    rules:
+      - alert: HackerpotSloWebhookDeliveryFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"webhook-delivery\"} > 0.072 and hackerpot:slo_error_ratio:rate5m{slo=\"webhook-delivery\"} > 0.072"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Webhook delivery is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Webhook delivery (objective 99.5% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#webhook-delivery"
+      - alert: HackerpotSloWebhookDeliverySlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"webhook-delivery\"} > 0.03 and hackerpot:slo_error_ratio:rate30m{slo=\"webhook-delivery\"} > 0.03"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhook delivery is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Webhook delivery (objective 99.5% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#webhook-delivery"
+      - alert: HackerpotSloPagingDeliveryFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"paging-delivery\"} > 0.0144 and hackerpot:slo_error_ratio:rate5m{slo=\"paging-delivery\"} > 0.0144"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Paging delivery is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Paging delivery (objective 99.9% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#paging-delivery"
+      - alert: HackerpotSloPagingDeliverySlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"paging-delivery\"} > 0.006 and hackerpot:slo_error_ratio:rate30m{slo=\"paging-delivery\"} > 0.006"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Paging delivery is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Paging delivery (objective 99.9% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#paging-delivery"
+      - alert: HackerpotSloAlertLatencyFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"alert-latency\"} > 0.144 and hackerpot:slo_error_ratio:rate5m{slo=\"alert-latency\"} > 0.144"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alert latency is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Alert latency (objective 99.0% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#alert-latency"
+      - alert: HackerpotSloAlertLatencySlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"alert-latency\"} > 0.06 and hackerpot:slo_error_ratio:rate30m{slo=\"alert-latency\"} > 0.06"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alert latency is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Alert latency (objective 99.0% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#alert-latency"
+      - alert: HackerpotSloIngestLatencyFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"ingest-latency\"} > 0.144 and hackerpot:slo_error_ratio:rate5m{slo=\"ingest-latency\"} > 0.144"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ingest latency is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Ingest latency (objective 99.0% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#ingest-latency"
+      - alert: HackerpotSloIngestLatencySlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"ingest-latency\"} > 0.06 and hackerpot:slo_error_ratio:rate30m{slo=\"ingest-latency\"} > 0.06"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingest latency is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Ingest latency (objective 99.0% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#ingest-latency"
+      - alert: HackerpotSloManagementAvailabilityFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"management-availability\"} > 0.0144 and hackerpot:slo_error_ratio:rate5m{slo=\"management-availability\"} > 0.0144"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Management API availability is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Management API availability (objective 99.9% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#management-availability"
+      - alert: HackerpotSloManagementAvailabilitySlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"management-availability\"} > 0.006 and hackerpot:slo_error_ratio:rate30m{slo=\"management-availability\"} > 0.006"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Management API availability is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Management API availability (objective 99.9% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#management-availability"
+      - alert: HackerpotSloManagementLatencyFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"management-latency\"} > 0.144 and hackerpot:slo_error_ratio:rate5m{slo=\"management-latency\"} > 0.144"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Management API latency is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Management API latency (objective 99.0% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#management-latency"
+      - alert: HackerpotSloManagementLatencySlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"management-latency\"} > 0.06 and hackerpot:slo_error_ratio:rate30m{slo=\"management-latency\"} > 0.06"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Management API latency is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Management API latency (objective 99.0% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#management-latency"
+      - alert: HackerpotSloSensorFreshnessFastBurn
+        expr: "hackerpot:slo_error_ratio:rate1h{slo=\"sensor-freshness\"} > 0.072 and hackerpot:slo_error_ratio:rate5m{slo=\"sensor-freshness\"} > 0.072"
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sensor freshness is burning its error budget 14.4x too fast on {{ $labels.job }}"
+          description: "Sensor freshness (objective 99.5% over 30 days) has failed more than 14.4 times its allowance over both the last 1h and 5m: at this rate it spends 2% of the 30-day error budget in an hour."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#sensor-freshness"
+      - alert: HackerpotSloSensorFreshnessSlowBurn
+        expr: "hackerpot:slo_error_ratio:rate6h{slo=\"sensor-freshness\"} > 0.03 and hackerpot:slo_error_ratio:rate30m{slo=\"sensor-freshness\"} > 0.03"
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sensor freshness is burning its error budget 6x too fast on {{ $labels.job }}"
+          description: "Sensor freshness (objective 99.5% over 30 days) has failed more than 6 times its allowance over both the last 6h and 30m: at this rate it spends 5% of the 30-day error budget in six hours."
+          runbook_url: "https://github.com/OSQD-ts/Hackerpot/blob/main/docs/operations/slo.md#sensor-freshness"

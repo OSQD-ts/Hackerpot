@@ -20,7 +20,9 @@ import { SecretResolver } from "./config/secrets.js";
 import { KeyService } from "./secrets/kms.js";
 import { pruneRetiredDataKeys, rotateDataKey } from "./stores/data-keys.js";
 import type { HackerpotConfig } from "./config/schema.js";
-import { SubjectError, SubjectRequests } from "./privacy/subjects.js";
+import { SubjectError, SubjectHoldError, SubjectRequests } from "./privacy/subjects.js";
+import { createHolds } from "./archive/build.js";
+import { isPseudonym } from "./privacy/pseudonym.js";
 import { RecordCipher } from "./stores/cipher.js";
 import { listArchives } from "./stores/archive.js";
 import { forEachLine, rewriteSegment } from "./stores/rewrite.js";
@@ -28,6 +30,8 @@ import { buildRekeyMapping, collectTokens, MAX_REKEY_CANDIDATES, MAX_REKEY_TOKEN
 import { canonicalAddress } from "./privacy/pseudonym.js";
 import type { RedisStore } from "./stores/redis.js";
 import type { ElasticStore } from "./stores/elastic.js";
+import type { PostgresStore } from "./stores/postgres.js";
+import type { HoneypotHit } from "./types.js";
 
 export const PRIVACY_USAGE = `privacy commands
   hackerpot privacy pseudonym <ip>       The token [privacy] key gives this address
@@ -42,7 +46,11 @@ export const STORE_USAGE = `store commands
   hackerpot store rekey [--plain]        Re-seal the file store, its archives, the triage file and
                                          the honeytoken registry file under the current key; with
                                          [store.file] kms, under a new data key first
-                                         (--plain: write every line unencrypted)`;
+                                         (--plain: write every line unencrypted)
+  hackerpot store migrate                Apply the [store.postgres] schema migrations this version needs
+                                         (under an advisory lock: safe beside running replicas)
+  hackerpot store status                 The [store.postgres] migrations applied and pending, and its
+                                         partitions; exits 1 while any is pending`;
 
 interface Io {
   out: (text: string) => void;
@@ -96,12 +104,15 @@ export async function privacyCommand(config: HackerpotConfig, argv: string[], io
 /** The configured stores, opened for one request and always closed. */
 async function withStores<T>(config: HackerpotConfig, io: Io, run: (requests: SubjectRequests) => Promise<T>): Promise<T> {
   const onError = (error: Error): void => io.err(`hackerpot: store: ${error.message}\n`);
-  const built = createStore(config, onError);
-  if (!config.store.file.enabled && !config.store.redis.enabled && !config.store.elastic.enabled) {
+  // Legal holds: an erasure that reaches held records is refused, as the service refuses it.
+  const holds = createHolds(config, { pseudonymizer: buildPseudonymizer(config) });
+  const built = createStore(config, onError, holds ? { holds } : {});
+  await built.start?.();
+  if (!config.store.file.enabled && !config.store.redis.enabled && !config.store.elastic.enabled && !config.store.postgres.enabled && !config.store.clickhouse.enabled) {
     io.err("note: no persistent store is configured; a memory store lives only inside the running service, so use its management API (GET/DELETE /privacy/subjects/:ip)\n");
   }
   try {
-    const requests = new SubjectRequests({ store: built.store, pseudonymizer: built.privacy?.pseudonymizer, onPrivacyAction: (event) => io.err(`${JSON.stringify({ kind: "privacy", ...event })}\n`) });
+    const requests = new SubjectRequests({ store: built.store, pseudonymizer: built.privacy?.pseudonymizer, holds, onPrivacyAction: (event) => io.err(`${JSON.stringify({ kind: "privacy", ...event })}\n`) });
     return await run(requests);
   } finally {
     await built.close();
@@ -127,7 +138,16 @@ async function eraseSubject(config: HackerpotConfig, address: string, yes: boole
       io.err(`would erase ${total} record(s) from ${preview.stores.map((part) => `${part.store} (${part.hits.length})`).join(", ") || "no store"}, plus the address's scores.\nRe-run with --yes to erase. Stop the service first when the file store is configured, or use the running service's management API instead.\n`);
       return 1;
     }
-    const report = await requests.erase(address, { by: "cli" });
+    let report: Awaited<ReturnType<SubjectRequests["erase"]>>;
+    try {
+      report = await requests.erase(address, { by: "cli" });
+    } catch (err) {
+      if (err instanceof SubjectHoldError) {
+        io.err(`privacy erase: ${err.message}\n`);
+        return 1;
+      }
+      throw err;
+    }
     io.out(`${JSON.stringify(report, null, 2)}\n`);
     io.err("note: this erased the stores only; a running service still holds the address in memory until it restarts or the management API's erasure is used\n");
     return report.errors.length > 0 ? 1 : 0;
@@ -188,7 +208,7 @@ async function rekeyCommand(config: HackerpotConfig, argv: string[], io: Io): Pr
 
   // One backend at a time, unwrapped (no pseudonymiser in front, no retention sweep), so what is
   // read and written is exactly what is stored.
-  const only = (which: "redis" | "elastic"): HackerpotConfig => ({
+  const only = (which: "redis" | "elastic" | "postgres"): HackerpotConfig => ({
     ...config,
     privacy: { ...config.privacy, pseudonymize: false },
     store: {
@@ -196,12 +216,22 @@ async function rekeyCommand(config: HackerpotConfig, argv: string[], io: Io): Pr
       file: { ...config.store.file, enabled: false },
       redis: { ...config.store.redis, enabled: which === "redis", retentionSeconds: 0 },
       elastic: { ...config.store.elastic, enabled: which === "elastic", retentionSeconds: 0 },
+      postgres: { ...config.store.postgres, enabled: which === "postgres", retentionSeconds: 0 },
+      clickhouse: { ...config.store.clickhouse, enabled: false },
     },
   });
   const onError = (error: Error): void => io.err(`hackerpot: store: ${error.message}\n`);
   const found = new Set<string>();
   const report: Record<string, unknown> = {};
-  const opened: Array<{ name: "redis" | "elastic"; store: RedisStore | ElasticStore; close: () => Promise<void> }> = [];
+  // Legal holds: a token on a held record is not moved anywhere (a held record is never
+  // rewritten), and neither is a token a hold names. Hits held by a time range, case or query are
+  // found by reading the file store; Redis and Elasticsearch are not read hit by hit, so while
+  // such a hold is active their tokens are left alone.
+  const holds = createHolds(config, { pseudonymizer });
+  const heldTokens = new Set<string>();
+  for (const hold of holds?.active() ?? []) for (const value of [...(hold.ips ?? []), ...(hold.caseMembers?.ips ?? [])]) if (isPseudonym(value)) heldTokens.add(value);
+  const broadHold = (holds?.active() ?? []).some((hold) => hold.ips === undefined);
+  const opened: Array<{ name: "redis" | "elastic" | "postgres"; store: RedisStore | ElasticStore | PostgresStore; close: () => Promise<void> }> = [];
   try {
     const cipher = config.store.file.enabled ? (() => {
       const encryption = fileEncryption(config);
@@ -211,17 +241,33 @@ async function rekeyCommand(config: HackerpotConfig, argv: string[], io: Io): Pr
     for (const segment of segments) {
       await forEachLine(segment, (line) => {
         const text = cipher ? cipher.open(line) : line;
-        if (text !== undefined) collectTokens(text, found, MAX_REKEY_TOKENS);
+        if (text !== undefined) {
+          collectTokens(text, found, MAX_REKEY_TOKENS);
+          if (holds?.hasActive()) {
+            try {
+              if (holds.isHeld(JSON.parse(text) as HoneypotHit)) collectTokens(text, heldTokens, MAX_REKEY_TOKENS);
+            } catch {
+              // Not a record: nothing a hold can match.
+            }
+          }
+        }
         return found.size < MAX_REKEY_TOKENS ? undefined : false;
       });
     }
-    for (const name of ["redis", "elastic"] as const) {
+    for (const name of ["redis", "elastic", "postgres"] as const) {
       if (!config.store[name].enabled) continue;
       const built = createStore(only(name), onError);
-      opened.push({ name, store: built.store as RedisStore | ElasticStore, close: built.close });
-      for (const token of await (built.store as RedisStore | ElasticStore).pseudonymTokens(MAX_REKEY_TOKENS - found.size)) found.add(token);
+      await built.start?.();
+      opened.push({ name, store: built.store as RedisStore | ElasticStore | PostgresStore, close: built.close });
+      for (const token of await (built.store as RedisStore | ElasticStore | PostgresStore).pseudonymTokens(MAX_REKEY_TOKENS - found.size)) found.add(token);
     }
     const plan = buildRekeyMapping(found, pseudonymizer, list.addresses);
+    let heldKept = 0;
+    for (const token of heldTokens) if (plan.mapping.delete(token)) heldKept += 1;
+    if (heldKept > 0) {
+      report["held"] = heldKept;
+      io.err(`note: ${heldKept} token(s) on records under a legal hold are not moved\n`);
+    }
     Object.assign(report, { keyId: pseudonymizer.keyId, previousKeyIds: pseudonymizer.previous.map((p) => p.keyId), tokens: found.size, movable: plan.mapping.size, notMoved: plan.unmapped, candidates: plan.candidates });
     if (found.size >= MAX_REKEY_TOKENS) io.err(`note: stopped collecting at ${MAX_REKEY_TOKENS} tokens; run again after this pass to reach the rest\n`);
     if (plan.truncated) io.err(`note: stopped trying candidates at ${MAX_REKEY_CANDIDATES}; some kept networks were not enumerated\n`);
@@ -245,7 +291,14 @@ async function rekeyCommand(config: HackerpotConfig, argv: string[], io: Io): Pr
       }
       report["file"] = { lines: changed };
     }
-    for (const { name, store } of opened) report[name] = await store.remapPseudonyms(plan.mapping);
+    for (const { name, store } of opened) {
+      if (broadHold) {
+        report[name] = { skipped: "a legal hold that names no address is active; lift it, or rekey after it ends" };
+        io.err(`note: ${name} was not rekeyed: a legal hold by time range, case or query is active, and its held records cannot be told apart there\n`);
+        continue;
+      }
+      report[name] = await store.remapPseudonyms(plan.mapping);
+    }
     io.out(`${JSON.stringify(report, null, 2)}\n`);
     io.err(`moved ${plan.mapping.size} token(s) to key ${pseudonymizer.keyId}. Keep previous_keys until the tokens that could not be moved have aged out, or accept that their history is split from now on.\n`);
     return 0;
@@ -341,6 +394,24 @@ export async function storeCommand(config: HackerpotConfig, argv: string[], io: 
       }
     }
     return unreadable > 0 ? 1 : 0;
+  }
+  if (verb === "migrate" || verb === "status") {
+    if (rest.length > 0) throw new ConfigError(`store ${verb}: unexpected argument "${rest[0]}"`);
+    if (!config.store.postgres.enabled) throw new ConfigError(`store ${verb}: no [store.postgres] is configured; the other stores need no migrations`);
+    // Only the Postgres store, without its retention sweep: this command changes the schema and nothing else.
+    const built = createStore({ ...config, privacy: { ...config.privacy, pseudonymize: false }, store: { ...config.store, file: { ...config.store.file, enabled: false }, redis: { ...config.store.redis, enabled: false }, elastic: { ...config.store.elastic, enabled: false }, postgres: { ...config.store.postgres, retentionSeconds: 0, migrateOnStart: false } } }, (error) => io.err(`hackerpot: store: ${error.message}\n`));
+    try {
+      // Started without migrating on its own: `status` must change nothing.
+      await built.start?.();
+      const store = built.postgres!;
+      const status = verb === "migrate" ? await store.migrate() : await store.migrationStatus();
+      io.out(`${JSON.stringify(status, null, 2)}\n`);
+      if (verb === "migrate") io.err(`${status.table}: ${status.ran.length > 0 ? `applied migration(s) ${status.ran.join(", ")}` : "already up to date"}; schema version ${status.applied[status.applied.length - 1] ?? 0}\n`);
+      else io.err(`${status.table}: ${status.pending.length > 0 ? `migration(s) ${status.pending.join(", ")} pending; run \`hackerpot store migrate\`` : "up to date"}\n`);
+      return verb === "status" && status.pending.length > 0 ? 1 : 0;
+    } finally {
+      await built.close();
+    }
   }
   io.err(`${verb === undefined ? "store: expects a command" : `store: unknown command "${verb}"`}\n\n${STORE_USAGE}\n`);
   return 1;

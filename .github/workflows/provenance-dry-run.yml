@@ -1,0 +1,148 @@
+name: Provenance dry run
+
+# The release's signing and provenance steps, end to end, on a fork, without a release.
+#
+# publish.yml signs and attests only after a version has reached npm, so its keyless cosign
+# signature, its CycloneDX attestation and its SLSA Build Level 3 provenance first run for real on
+# the commit that needs them. This runs the same three steps (the same actions, the same
+# slsa-github-generator tag) against a throwaway image in the fork owner's own GHCR namespace,
+# `ghcr.io/<owner>/hackerpot-dry-run:<run id>`, and then verifies all of it the way a user would:
+# `cosign verify` and `cosign verify-attestation` against this workflow's identity, and
+# `slsa-verifier verify-image` against this repository.
+#
+# It does not touch publish.yml, docker.yml, npm, the release tags or the real image, and it
+# refuses to run in the upstream repository, so a dry-run image can never land beside a release.
+# What it does leave: the throwaway image and its signatures in the fork's GHCR, and entries in
+# the public Rekor transparency log naming the fork's workflow. Delete the package afterwards if
+# you like. scripts/provenance-dry-run.sh dispatches it (and publish.yml's own npm dry run) from
+# a laptop and checks the results; docs/testing/provenance-dry-run.md says what to look for.
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build (the release builds linux/amd64,linux/arm64; amd64 alone is quicker)"
+        type: string
+        default: linux/amd64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provenance-dry-run
+  cancel-in-progress: false
+
+jobs:
+  image:
+    # Case-insensitive, as every expression comparison is: never in the upstream repository.
+    if: github.repository != 'OSQD-ts/Hackerpot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/hackerpot-dry-run" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Commit time
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      # As publish.yml builds the release image: SBOM, mode=max provenance, the commit time.
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ inputs.platforms }}
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          outputs: type=image,push=true,rewrite-timestamp=true
+          tags: ${{ steps.name.outputs.image }}:dry-run-${{ github.run_id }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+      - name: CycloneDX SBOM of the pushed image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.name.outputs.image }}@${{ steps.push.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      # The same two commands publish.yml runs: keyless, through this workflow's OIDC token.
+      - name: Sign the image and attest its SBOM
+        env:
+          REF: ${{ steps.name.outputs.image }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate image.cdx.json "$REF"
+
+  # The same reusable workflow and tag as publish.yml's provenance job.
+  provenance:
+    needs: image
+    permissions:
+      actions: read
+      id-token: write
+      packages: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0
+    with:
+      image: ${{ needs.image.outputs.image }}
+      digest: ${{ needs.image.outputs.digest }}
+      registry-username: ${{ github.actor }}
+    secrets:
+      registry-password: ${{ secrets.GITHUB_TOKEN }}
+
+  # What a user runs (docs/operations/supply-chain.md), against what the two jobs above made.
+  verify:
+    needs: [image, provenance]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      REF: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+      - name: Install slsa-verifier
+        uses: slsa-framework/slsa-verifier/actions/installer@v2.7.1
+      - name: The signature names this workflow
+        run: |
+          cosign verify "$REF" \
+            --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > signature.json
+          echo "cosign verify: $(node -e 'console.log(require("./signature.json").length)') signature(s) for $REF" >> "$GITHUB_STEP_SUMMARY"
+      - name: The SBOM attestation verifies
+        run: |
+          cosign verify-attestation "$REF" --type cyclonedx \
+            --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "cosign verify-attestation --type cyclonedx: ok" >> "$GITHUB_STEP_SUMMARY"
+      - name: The SLSA provenance verifies against this repository
+        run: |
+          slsa-verifier verify-image "$REF" --source-uri "github.com/${{ github.repository }}" --print-provenance > provenance.json
+          node -e '
+            const p = require("./provenance.json");
+            const builder = p.predicate?.runDetails?.builder?.id ?? p.predicate?.builder?.id ?? "";
+            if (!builder.includes("slsa-framework/slsa-github-generator")) { console.error("unexpected builder " + builder); process.exit(1); }
+            console.log("builder " + builder);
+          ' >> "$GITHUB_STEP_SUMMARY"
+          echo "slsa-verifier verify-image: ok" >> "$GITHUB_STEP_SUMMARY"

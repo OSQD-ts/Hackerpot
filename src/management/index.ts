@@ -24,6 +24,9 @@ export { listIncidents, getIncident, computeStats, computeIoc, computeSessions, 
 export type { IncidentQuery, StatsSummary, IocEntry, AttackSession, ActorGroup } from "./rest.js";
 export { DURATION_BUCKETS_MS, IncidentCounters, SCORE_BUCKETS, renderMetrics } from "./metrics.js";
 export type { EngineCounters } from "./metrics.js";
+// The counters behind HackerPot's own service-level indicators (docs/operations/slo.md).
+export { DELIVERY_BUCKETS_SECONDS, REQUEST_BUCKETS_SECONDS, STORE_WRITE_BUCKETS_SECONDS, ServiceLevelCounters, renderServiceLevels } from "./service-levels.js";
+export type { AlertChannel, ServiceLevelSnapshot } from "./service-levels.js";
 export { REDACTED, isSecretHeader, redactIncident } from "./redact.js";
 export type { Incident, ManagementConfig, WebhookConfig } from "./types.js";
 export type { ClientAuthMode, ListenerTlsOptions, ManagementTlsOptions } from "./types.js";

@@ -442,6 +442,17 @@ function applySiemSinkEnv(config: HackerpotConfig, env: NodeJS.ProcessEnv): void
     throw new ConfigError("[splunk] token: is required when the Splunk sink is enabled; set it in the file or, better, in SPLUNK_HEC_TOKEN");
   }
 
+  const sentinelSecret = read(env, "SENTINEL_CLIENT_SECRET");
+  if (sentinelSecret !== undefined) config.sentinel.clientSecret = sentinelSecret;
+  if (config.sentinel.enabled && config.sentinel.clientSecret === "") {
+    throw new ConfigError("[sentinel] client_secret: is required when the Sentinel sink is enabled; set it in the file or, better, in SENTINEL_CLIENT_SECRET");
+  }
+  const chronicleKey = read(env, "CHRONICLE_PRIVATE_KEY");
+  if (chronicleKey !== undefined) config.chronicle.privateKey = chronicleKey.replace(/\\n/g, "\n");
+  if (config.chronicle.enabled && config.chronicle.credentialsFile === "" && (config.chronicle.clientEmail === "" || config.chronicle.privateKey === "")) {
+    throw new ConfigError("[chronicle] credentials_file: the service account is required when the Chronicle sink is enabled: credentials_file, or client_email with private_key (or CHRONICLE_PRIVATE_KEY)");
+  }
+
   const kafkaPassword = read(env, "KAFKA_SASL_PASSWORD");
   if (kafkaPassword !== undefined) config.kafka.sasl.password = kafkaPassword;
   const kafkaBrokers = read(env, "KAFKA_BROKERS");

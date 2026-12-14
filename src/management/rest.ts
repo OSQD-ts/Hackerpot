@@ -107,6 +107,10 @@ export async function getIncident(store: HitStore, id: string): Promise<Incident
 }
 
 export async function computeStats(store: HitStore): Promise<StatsSummary> {
+  // A store that aggregates itself (ClickHouse) answers over everything it holds; the rest, and
+  // one that cannot answer right now, are summarised from `list()` here.
+  const summarized = store.summarize ? await store.summarize() : undefined;
+  if (summarized !== undefined) return summarized;
   const all = await store.list();
   const byDetector: Record<string, number> = {};
   const byResponse: Record<string, number> = {};

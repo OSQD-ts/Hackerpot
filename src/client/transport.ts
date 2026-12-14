@@ -40,6 +40,8 @@ export interface TransportResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
   body: string;
+  /** The answer's bytes, for a binary body. */
+  raw: Buffer;
 }
 
 /** Why a request produced no HTTP answer. */
@@ -91,7 +93,8 @@ export function send(request: TransportRequest): Promise<TransportResponse> {
         if (settled) return;
         settled = true;
         cleanup();
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") });
+        const raw = Buffer.concat(chunks);
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: raw.toString("utf8"), raw });
       });
       res.on("error", (error) => fail(new TransportError(error.message, "network")));
     });

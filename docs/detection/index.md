@@ -120,4 +120,5 @@ synchronous except `crawler-verification`.
 - [The honeytoken registry](honeytoken-registry.md) — planting, tracking and retiring tokens across your own systems
 - [Shadow mode](shadow-mode.md) — trial a detector before it counts
 - [Rules as code](rules-as-code.md) — Sigma export and signed rule packs
+- [Deception kits](deception-kits.md) — signed, versioned decoy pages, banners, fake shell files and honeytokens, rolled out like rule packs
 - [Writing a detector](writing-a-detector.md)

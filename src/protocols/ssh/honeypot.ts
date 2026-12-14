@@ -9,6 +9,7 @@ import { traceSession } from "../session-trace.js";
 const { Server, utils } = ssh2;
 import type { HoneypotHit } from "../../types.js";
 import { FAKE_MOTD, fakeShellOutput, shellUser } from "../shell.js";
+import { readOverlay, terminalText } from "../overlay.js";
 import type { SshFinding, SshHoneypotOptions, SshIncident } from "./types.js";
 
 const SCORES: Record<SshFinding, number> = {
@@ -199,7 +200,11 @@ export class SshHoneypot {
    * and the full transcript is emitted when the session closes.
    */
   private handleShellSession(client: Connection, ip: string, clientVersion: string | undefined, user: string | undefined): void {
-    const prompt = `${shellUser(user)}@${this.shellHostname}:~# `;
+    // What a kit changes, read once: this session keeps the fiction it opened with.
+    const overlay = readOverlay(this.opts.overlay);
+    const shell = { hostname: overlay.ssh?.hostname ?? overlay.shell?.hostname ?? this.shellHostname, files: overlay.shell?.files };
+    const motd = overlay.ssh?.motd !== undefined ? terminalText(overlay.ssh.motd) : FAKE_MOTD;
+    const prompt = `${shellUser(user)}@${shell.hostname}:~# `;
     const transcript: string[] = [];
 
     const capture = (raw: string): void => {
@@ -218,7 +223,7 @@ export class SshHoneypot {
 
       session.on("shell", (acceptShell) => {
         const stream = acceptShell();
-        stream.write(`${FAKE_MOTD}\r\n\r\n${prompt}`);
+        stream.write(`${motd}\r\n\r\n${prompt}`);
         let line = "";
         stream.on("data", (chunk: Buffer) => {
           for (const ch of chunk.toString("utf8")) {
@@ -232,7 +237,7 @@ export class SshHoneypot {
                 return;
               }
               capture(line);
-              stream.write(this.fakeOutput(line, user) + prompt);
+              stream.write(this.fakeOutput(line, user, shell) + prompt);
               line = "";
               if (transcript.length >= this.maxCommands) {
                 stream.end();
@@ -252,7 +257,7 @@ export class SshHoneypot {
       session.on("exec", (acceptExec, _reject, info) => {
         const stream = acceptExec();
         capture(info.command);
-        stream.write(this.fakeOutput(info.command, user));
+        stream.write(this.fakeOutput(info.command, user, shell));
         this.emitSession(transcript, clientVersion, user, ip);
         stream.exit(0);
         stream.end();
@@ -264,8 +269,8 @@ export class SshHoneypot {
    * A plausible-but-inert response to a shell command. Shared with the Telnet
    * honeypot, which presents the same fiction to the same botnets — see `src/protocols/shell.ts`.
    */
-  private fakeOutput(command: string, user: string | undefined): string {
-    return fakeShellOutput(command, { hostname: this.shellHostname, user: shellUser(user) });
+  private fakeOutput(command: string, user: string | undefined, shell: { hostname: string; files: ReadonlyMap<string, string> | undefined }): string {
+    return fakeShellOutput(command, { hostname: shell.hostname, user: shellUser(user), ...(shell.files !== undefined ? { files: shell.files } : {}) });
   }
 
   private emittedSessions = new WeakSet<string[]>();

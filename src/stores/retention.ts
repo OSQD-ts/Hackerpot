@@ -14,7 +14,7 @@
 
 /** What one sweep removed. Reported only when it removed something. */
 export interface RetentionSweep {
-  /** Which backend swept: `memory`, `redis`, `elastic`. */
+  /** Which backend swept: `memory`, `redis`, `elastic`, `postgres`. */
   store: string;
   /** Hit records removed. */
   removedHits: number;

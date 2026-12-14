@@ -465,8 +465,368 @@ All notable changes to this project are documented here. The format follows
   most 256. A shape check alone let `.*admin.*\.php` through, which takes over a second on a 4 KB path.
 - **Fuzz targets for the SAML XML reader and canonicalizer, RFC 3161 answers, management credentials shaped
   like a JWT, and the rule-pack regex checker.**
+- **A Postgres hit store (experimental).** `[store.postgres] url` (a `postgres://` URL, or a secret reference)
+  writes incidents to one table range-partitioned by `ts`, a partition per UTC day or month (`partition`,
+  fixed when the table is created), with indexes for the dashboard's filters: time, address, tenant, sensor,
+  fingerprint, and a GIN index on the detectors. The driver is the optional peer package `pg`, loaded by
+  dynamic import; a service configured without it refuses to start and names the package. `PostgresStore` is
+  exported, with `PostgresClientMissingError` and a structural `PgPoolLike` for handing in a pool of your own.
+  TLS (`tls`, `tls_ca`, `tls_verify`), `pool_size`, `statement_timeout_ms` and `connect_timeout_ms` are
+  configurable.
+- **Nothing on the request path waits for Postgres.** Hits go through the bounded batch queue the SIEM sinks
+  use and are written with one parameterised multi-row `INSERT` per `batch_size` (`flush_ms`, `max_queued`);
+  past the ceiling new hits are dropped and counted, a failing batch is retried with backoff and then dropped
+  and counted, and a row the database refuses is written around rather than taking its batch with it.
+  `scoreFor` answers from an in-process cache of per-address totals refreshed in the background every
+  `score_refresh`.
+- **Versioned migrations under an advisory lock.** Pending migrations run at startup (`migrate_on_start`) in
+  one transaction holding `pg_advisory_xact_lock`, so replicas starting together apply each exactly once.
+  `hackerpot store status` lists what is applied and pending and exits 1 while anything is; `hackerpot store
+  migrate` applies it beside running replicas.
+- **Every dashboard filter becomes parameterised SQL.** `ip`, `fingerprint`, `sensor`, `site`, the tenant list
+  (an empty one matches nothing), `detector` and `sinceMs` are pushed down with their values as bind
+  parameters, and so is the limit; schema, table and partition names are checked against a strict pattern
+  rather than escaped.
+- **Retention drops whole Postgres partitions; erasure deletes rows.** `retention` drops each partition once
+  its whole range is past the age (so up to one partition longer), or, on a sensor with `[sensor] tenant`,
+  deletes that tenant's older rows. Erasure deletes the address's rows, keeps its queued hits from ever being
+  written and forgets the cached score; late reputation verdicts, subject export and `hackerpot privacy rekey`
+  work as on the other stores.
+- **`hackerpot_store_written_total`, `hackerpot_store_dropped_total{reason}` and `hackerpot_store_queued`**,
+  by store, and the `HackerpotStoreDropping` alert with its runbook. Readiness runs `SELECT 1` under two
+  seconds, residency checks the URL's host (and places an RDS or Aurora endpoint by its region), the
+  compliance report lists the store's retention, transport and encryption at rest, and `hackerpot backup
+  --hits` records it as skipped: back it up with `pg_dump`. The integration suite has a PostgreSQL 17 backend
+  (`HP_IT_POSTGRES_URL`).
+- **A ClickHouse hit store (experimental).** `[store.clickhouse] url` turns on `ClickHouseStore`, for hit
+  volumes the other stores were not built for. It speaks the HTTP interface over `fetch`, with no new
+  dependency. `record()` never waits: hits go into a bounded buffer, sent as one `INSERT … FORMAT JSONEachRow`
+  per `batch_size` rows or `flush_interval_ms`. A failed batch is retried under one
+  `insert_deduplication_token` and dropped after three attempts. A full buffer drops the hit. Every `HitQuery`
+  field is pushed down as a `WHERE` clause, and every value travels as a `{name:Type}` query parameter, never
+  in the SQL text. The database, the table and the `ON CLUSTER` name must be plain identifiers. The tables are
+  created on the first write through numbered, idempotent migrations recorded in `<table>_migrations`
+  (`CLICKHOUSE_MIGRATIONS`). The hit table is a `MergeTree` (or `ReplicatedMergeTree` with `engine` and
+  `cluster`) partitioned by month, ordered by `(tenant, timestamp, ip)`, with `LowCardinality` tenant,
+  response and detectors. `retention` becomes its TTL, changed at startup only when it differs. Late
+  reputation verdicts are rows in an annotations table merged on read. Erasure uses a lightweight `DELETE` or,
+  with `erase_mode = "mutation"`, `ALTER TABLE … DELETE`; both are documented as asynchronous on disk. Scores
+  are `sum(score)` under their own `score_timeout_ms`, cached for `score_cache_ms`. Readiness runs `SELECT 1`
+  with the store's credentials. `password` and `url` take secret references. The host appears in the residency
+  report, ClickHouse Cloud regions included. Sizing guidance is in docs/operations/stores.md.
+- **`/stats` computed by the store when it can.** `HitStore.summarize()` (experimental, optional) answers the
+  `/stats` aggregates from the backend. `ClickHouseStore` implements it with `GROUP BY` queries over the whole
+  table, tenant-scoped for tenant-bound readers. `CompositeStore`, `PseudonymizingStore` and `TenantStoreView`
+  pass it through, and `computeStats` falls back to `list()` when it is absent or cannot answer.
+  `ClickHouseStore.timeline()` and `top()` answer hits per time bucket and the top addresses, paths,
+  detectors, fingerprints, responses and sensors the same way.
+- **`hackerpot_store_written_total{store}`, `hackerpot_store_dropped_total{store,reason}` and
+  `hackerpot_store_queued{store}`** report a buffered store's writes, its drops (`queue_full`, `failed`) and
+  its backlog. A new `HackerpotStoreDropping` alert fires on any drop.
+- **Archive to object storage.** Experimental, off by default. `[archive]` uploads every segment the file
+  store rolls to S3 (or MinIO, Ceph, R2), Google Cloud Storage or Azure Blob Storage, spoken over HTTPS with
+  each vendor's own signing (SigV4, a `[secrets.gcp]` bearer token, SharedKey or a SAS token) and no SDK. Each
+  object is gzip-compressed and, when `[store.file]` encrypts, sealed with AES-256-GCM under a data key of its
+  own, kept like a backup's (wrapped by the key service, or sealed with the store key). Each gets a manifest
+  signed with `signing_key` (Ed25519, or ECDSA P-256/P-384) naming the object's SHA-256, its record count and
+  time span, a keyed index of its addresses, and the SHA-256 of the manifest before it. Uploads go through a
+  bounded queue with retries and backoff; a segment not yet uploaded is kept past `max_archives` up to
+  `max_pending_segments`. `expire_after` deletes old objects but never manifests. `[archive.write_once]` turns
+  on S3 Object Lock, Cloud Storage object retention or Azure immutability. `hackerpot archive
+  list|verify|restore|replay` reads it back, verifying every signature, the chain and each object's hashes.
+  New metrics `hackerpot_archive_*`, alerts `HackerpotArchiveLagging` and `HackerpotArchiveLosingSegments`,
+  and `archive.s3`, `archive.gcs` and `archive.azure` as residency sections. See [the archive
+  tier](docs/operations/archive.md).
+- **Legal holds.** Experimental, off by default. `[holds]` keeps named hits (by address, time range, case,
+  incident, or fingerprint, detector, sensor, site and tenant) out of every deleting path until the hold is
+  lifted or expires: memory, file, Redis and Elasticsearch retention, the archive tier's expiry and
+  `delete_local`, and, with `[archive] object_legal_hold`, the vendor's own legal hold, which also stops
+  bucket lifecycle rules. An erasure that reaches held records is refused with `409` and the hold ids, and
+  `hackerpot privacy rekey` leaves held tokens where they are. Holds carry a reason, who set them, when and an
+  optional expiry, live in a 0600 file shared with replicas and the CLI, and are managed with `GET`/`POST
+  /holds`, `GET`/`DELETE /holds/:id` (`admin`, refused to tenant-bound keys), the client's `holds`, and
+  `hackerpot holds list|set|lift`. Each change is a `hold.set` or `hold.lift` operator-log entry; `/metrics`
+  carries `hackerpot_holds{state}`. Stores outside the package read holds through `HoldCheck`. See [legal
+  holds](docs/operations/legal-holds.md).
+- **A signed evidence bundle for an audit period.** `hackerpot report evidence --framework soc2|iso27001
+  --from --to --out bundle.tar.gz` writes a `.tar.gz` with a machine-readable `index.json`, a control mapping
+  (`controls.json`: SOC 2 TSC criteria or ISO/IEC 27001:2022 Annex A controls, each pass, fail or
+  not-applicable as computed from the config and the records, never asserted), and one file per kind of
+  evidence: the management key inventory with ages and its rotation history from the operator log, an access
+  review (keys and their scopes and tenants, JWT, OIDC, SAML and forward-auth role mappings, SCIM-provisioned
+  users with the role their groups map to), the operator log's extract for the period with the chain's
+  verification and the RFC 3161 anchors, retention and privacy settings with the oldest record each store
+  still holds against its retention, encryption at rest and in transit, policy versions and config reloads,
+  backup recency, and SBOM pointers. Every file is in a SHA-256 manifest signed with Ed25519, ECDSA (FIPS
+  mode) or HMAC-SHA256, the same bytes come out for the same inputs, and no secret goes in: keys appear by
+  name and fingerprint, and every file is scrubbed of every secret the config holds. `hackerpot report
+  evidence verify` checks a bundle the way an auditor does, without a config. Experimental.
+- **`[compliance]`.** `signing_key_file` or `hmac_secret` sign bundles, `backup_paths` and `max_backup_age`
+  feed the backup control, `max_key_age` the key-rotation control, and `serve = true` answers the bundle on
+  `GET /compliance/evidence` (scope `admin`, refused to a tenant-bound key, recorded in the operator log as
+  `compliance.evidence`). The typed client has `compliance.evidence()`. Experimental.
+- **Evidence from other features.** `registerEvidenceSection` and `registerEvidenceCheck` add a file and a
+  control check to every bundle, so a feature brings its own evidence without changing the builder.
+  Experimental.
+- **Rotated management keys in the operator log.** A reload that keeps a key's name and changes its secret
+  records the name under `detail.keys.rotated` of its `config.reload` entry.
+- **Response playbooks.** `[playbooks]` (experimental, off by default) loads ordered steps from TOML files and
+  runs them off the request path when a recorded incident matches a playbook's trigger (policy rule, response
+  action, detector, score, proof, honeytoken, tenant, site, sensor tag). Step kinds are wired to what already
+  exists: `enrich` (address category and reputation), `case` (open, comment on or update a case), `block` (a
+  nomination through block push, which still needs its own four-eyes approval), `page` (one alert on a paging
+  sink), `annotate` (a comment on the incident's triage record), `wait`, `condition` (compare an incident
+  field or an earlier step's output; `else = "stop"` or `"continue"` with `only_if`), and `webhook` (signed
+  POST to a host in `webhook_hosts`, no redirects). No step runs a command or code. Each step takes
+  `approval`, `timeout`, `retries` with doubling `retry_delay`, and `on_failure` (`continue`, `stop`,
+  `escalate` to `escalation_paging`). Every step is checked against the rest of the configuration at startup.
+  See [response playbooks](docs/responses/playbooks.md) and
+  [examples/playbooks/proof-to-edge.toml](examples/playbooks/proof-to-edge.toml).
+- **Playbook runs are durable, deduplicated, rate-limited and led by one replica.** Runs are saved after every
+  change to `state_path`, or to `[store.redis]` with `[cluster]`, where only the lease holder starts and
+  advances them and every replica's incidents and decisions reach it through a shared queue. After a restart,
+  waiting and approval-gated runs carry on, and a step cut short ends its run `interrupted` (retried instead
+  with `resume_in_flight`). One run per playbook and dedup key (`source`, `actor`, `incident`, `playbook`) for
+  `dedup`; at most `max_runs_per_minute` across every playbook.
+- **Four-eyes approval for playbook steps.** A step with `approval = true` waits for `approvers_min` named
+  keys, as a pending block does; a shared name cannot approve and nobody approves twice. A rejection ends the
+  run, and an approval not given within `approval_ttl` expires it. Every run, step, approval, rejection and
+  cancellation is in the operator log as `playbook.run`, `playbook.step`, `playbook.approve`,
+  `playbook.reject` and `playbook.cancel`, with inputs and outputs redacted.
+- **`/playbooks` management routes and `client.playbooks`.** `GET /playbooks`, `/playbooks/runs` and
+  `/playbooks/runs/:id` at `incidents:read`; `POST /playbooks/runs/:id/steps/:step/approve|reject` and
+  `/playbooks/runs/:id/cancel` at `blocks:write`. Process-wide: a tenant-bound key is refused. In the OpenAPI
+  document and the typed client.
+- **`hackerpot playbooks list|validate|test`.** `validate` parses the files and checks every step against the
+  configuration (exit 1 on a problem, for CI); `test <file> --hit <json>` is a dry run that reads no
+  configuration and has no side effects, with `--assume <step>.<field>=<value>` to try a condition both ways.
+- **Playbook metrics and an alert.** `hackerpot_playbook_runs_total{playbook,outcome}`,
+  `_step_failures_total{playbook,kind}`, `_triggers_dropped_total{reason}`, `_active_runs`,
+  `_pending_approvals` and `_leader`, and `HackerpotPlaybookFailing` when one playbook's runs fail, escalate
+  or are interrupted three or more times in an hour.
+- **Two-way ticket sync for cases.** `[cases.sync]` with `[cases.sync.jira]` (Cloud or Data Center) and
+  `[cases.sync.servicenow]` keeps a case and its ticket in step: status through configurable `inbound` and
+  `outbound` tables, comments both ways (each carries a `hackerpot-origin:` marker so neither side echoes the
+  other back), the assignee through a `users` table, and closure either way. A ticket opens by itself once a
+  case reaches `open_at`, or by request at `POST /cases/:id/tickets`, which also links an existing issue key
+  or record; the link is stored on the case. Changes made on the ticket arrive by webhook at `POST
+  /cases/sync/jira` (an `X-Hub-Signature` HMAC or a Connect app's HS256 JWT with its query hash) and
+  `/cases/sync/servicenow` (a shared-secret or HMAC header), each compared in constant time, held to
+  `webhook_window_seconds` and refused on replay; or by polling every `poll_seconds` (JQL `updated >=`,
+  `sys_updated_on`), on the cluster leader only. A conflict goes to whichever change is later, the ticket's
+  updated time against the case's own event; the loser is recorded in the timeline and the operator log
+  (`cases.sync-conflict`). Every applied change lands in the case history and the operator log as
+  `cases.sync`. Off by default; experimental.
+- **The `tickets:sync` scope** for `GET /cases/sync`, `POST /cases/sync/poll` and linking or unlinking a
+  ticket. The inbound webhooks take no management key; each system's own secret verifies them.
+- **`hackerpot_case_sync_*` metrics** (exchanges by direction and outcome, conflicts, refused webhooks,
+  unmapped values, lag, last success, queued pushes) and the `HackerpotCaseSyncFailing` and
+  `HackerpotCaseSyncLagging` alerts, with runbooks.
+- **A Microsoft Sentinel sink.** `[sentinel]` sends incidents and operator-log entries to a data collection
+  rule through the Azure Monitor Logs Ingestion API, signing in with Entra ID client credentials
+  (`SENTINEL_CLIENT_SECRET`) and nothing but `fetch`. Batched, bounded and retried like the other SIEM sinks,
+  pseudonymised under the `sinks` scope, and listed by `hackerpot residency check`.
+- **A Google SecOps (Chronicle) sink.** `[chronicle]` sends UDM events, or unstructured log lines for a
+  parser, to the regional ingestion endpoint, signing a service-account JWT for its OAuth token
+  (`credentials_file` or `CHRONICLE_PRIVATE_KEY`) with nothing but `fetch`. Same bounds, pseudonymisation and
+  residency entries as the other sinks.
+- **Detection content for Sentinel and Chronicle.** `integrations/sentinel` holds the custom table and KQL
+  analytics rules as ARM templates, `integrations/chronicle` YARA-L 2.0 rules, for proof-guarded hits,
+  honeytoken use, protocol credential stuffing and block push events. Starting points to tune, not finished
+  detections; see the detection content page.
+- **`client.cases.linkTicket`, `.unlinkTicket`, `.sync` and `.pollSync`** in the typed client.
+- **Deception kits.** Signed, versioned packs of decoy content you author once and roll out like rule packs:
+  decoy HTTP routes (path, match, method, status, an allowlisted content type, headers, a static body), SSH,
+  FTP, SMTP and Telnet banners, hostnames and messages of the day, files the fake shell's `cat` and `ls`
+  answer for, honeytokens, `robots.txt` entries and detection labels, in a `kit.toml` with text under
+  `content/`. A kit is read, hashed, signed and verified by the rule packs' own code and under their size
+  limits, with its own `[kits] signers` and `allow_unsigned`. Text takes eight placeholders (`{{hostname}}`,
+  `{{sensor}}`, `{{site}}`, `{{kit}}`, `{{version}}`, `{{year}}`, `{{date}}`, `{{token:<id>}}`), filled once
+  at activation; nothing in a kit reads the request or runs. Experimental; off until `[kits] enabled = true`.
+  See docs/detection/deception-kits.md.
+- **Kits are validated whole before they are served.** Path traversal and absolute paths (in kit.toml and in a
+  tarball), files outside `content/`, binary content, a body, banner, file or kit over its limit, a content
+  type, header or placeholder outside its allowlist, an unknown key, a bad or untrusted signature, and a
+  honeytoken that is short, repeated, contained in another or planted by another active kit each refuse the
+  kit.
+- **A kit store with versions, rollback and a diff.** `[kits] dir` keeps every installed version as signed and
+  `kits.json` with the active version, history and installer of each; a version is never rewritten. `hackerpot
+  kits init|validate|sign|list|install [--activate]|activate <name>@<version>|rollback|deactivate|diff` manage
+  it, and the service reads the active set at startup and on every SIGHUP. Several kits are active at once,
+  ordered by `priority` then name: the first wins a shared route, banner field or shell file, and kit routes
+  are matched before the file's and the built-in decoys.
+- **Kit changes fail safe and are recorded.** A kit that no longer loads is refused and the version of it
+  already running stays; `kit-load-failed` is logged, `kit.load` written to the operator log, and
+  `hackerpot_kit_load_failures_total` counted, which the new `HackerpotKitLoadFailing` alert watches.
+  Installs, activations, rollbacks and deactivations are `kit.install`, `kit.activate`, `kit.rollback` and
+  `kit.deactivate` operator-log entries. `hackerpot_kits_active` and `hackerpot_kit_changes_total` are new.
+- **`/kits` management routes.** `GET /kits`, `GET /kits/active`, `POST /kits/activate`, `POST
+  /kits/<name>/rollback` and `POST /kits/<name>/deactivate` (admin, refused to tenant-bound keys) apply a
+  change at once, in the OpenAPI document and as `client.kits` in the typed client.
+- **Kit honeytokens are watched everywhere.** With `[honeytokens]` on they are planted in the registry (tagged
+  `kit:<name>@<version>`, never retired by a rollback), so an SSH, FTP or Telnet login with one counts;
+  without it the honeytoken detector watches them for HTTP.
+- **An example kit.** `examples/kits/internal-wiki`, a fake internal wiki whose runbook hands out a jump host
+  password and an access key, with the jump host's banners and files, signed with a test key whose public half
+  is `examples/kits/test-signer.pub.pem`.
+- **Protocol listeners take a live overlay.** `overlay` on the SSH, FTP, SMTP and Telnet honeypots is read
+  when a connection opens, so a banner, hostname, message of the day or shell file set later reaches the next
+  connection. `fakeShellOutput` takes `files`. `DecoyPath` takes `labels`, `kit` and `payload.headers`, which
+  `decoy-content` sets (never the framing headers). `signBundle`, `verifyBundle`, `contentFiles` and
+  `PACK_LIMITS` expose the signing rule packs and kits share.
+- **Four-eyes approval for risky configuration.** `[change_control]` (experimental, off by default) protects
+  areas of the config file: `auth` (management keys, `[management.jwt]`, client certificates, dashboard
+  sign-in and roles), `blockpush`, `privacy` (pseudonymisation, tenants, every retention), `rules`, `cluster`,
+  `stores` and `oplog`, and always `[change_control]` and `[access]` themselves. A SIGHUP or a start whose
+  file changes a protected area keeps that area's last approved values and holds the change as a pending
+  change (areas, a diff with credentials redacted, the file's SHA-256, when), while the rest of the file
+  applies. A second admin approves with `hackerpot changes approve <id>` or `POST /changes/:id/approve`, and
+  the service reads its file again; the author may claim the change with a note and then cannot approve it,
+  and an unclaimed change needs one approval more. Rejected, superseded, withdrawn and expired changes are
+  recorded. The state survives a restart: a restart with a change pending starts with the approved values and
+  logs a warning saying so. `break_glass = true` lets a proposer approve their own change with a reason,
+  recorded as such. Operator log: `change.baseline`, `change.propose`, `change.approve`, `change.reject`,
+  `change.expire`. See [change control](docs/operations/change-control.md).
+- **Time-limited admin access.** `[access]` (experimental, off by default) lets a management key or a bearer
+  token's subject ask for a scope for up to `max_duration` (`hackerpot access request --scope admin --for 30m
+  --reason …` or `POST /access/grants`); another admin approves, and the grant lapses on its own or is revoked
+  early. Grants are kept in `state_path` and survive a restart. Every request a grant lets through is an
+  `access.use` operator-log entry naming the grant; `access.request`, `access.grant`, `access.reject`,
+  `access.revoke` and `access.expire` record the rest. The requester cannot approve their own request, and a
+  request admitted through a grant cannot approve a grant or a change.
+- **`hackerpot config diff --live`** compares a running node's effective configuration with the local file and
+  marks each difference as applied by the next reload, needing a restart, or held by change control; `--target
+  <url>` names the node and `--fleet` runs it against every `[[dashboard.sources]]` sensor. It reads the new
+  `GET /config/effective` (admin), which answers the running configuration with every credential redacted the
+  way `hackerpot config` redacts it.
+- **Routes, client and metrics for the above.** `/changes`, `/changes/:id`,
+  `/changes/:id/claim|approve|reject`, `/access/grants`, `/access/grants/:id`,
+  `/access/grants/:id/approve|reject|revoke` and `/config/effective` are in the OpenAPI document and the typed
+  client (`changes.*`, `access.*`, `effectiveConfig()`), and refused to tenant-bound keys. A route may now be
+  open to any authenticated identity (`access: "authenticated"`), used for asking for elevation. New gauges
+  `hackerpot_change_pending`, `_pending_oldest_seconds`, `_pending_overdue`, `hackerpot_change_held_areas`,
+  `hackerpot_access_grants_active` and `hackerpot_access_requests_pending`, and the
+  `HackerpotChangePendingTooLong` alert.
+- **Restore drills.** `hackerpot backup drill [<file>] [--target <dir>] [--keep] [--record]` restores the
+  newest bundle (or the one named) into a scratch directory, starts `hackerpot serve` on it as an isolated
+  child process (loopback listeners on free ports, file store only, no webhooks, sinks, paging, cluster or
+  outbound feeds, a one-off management key, shared-system environment variables removed), waits for `/ready`,
+  and checks the restore, the operator log chain, the hit count `/stats` reports, the data keys and the config
+  hash against the bundle. With `rto_seconds` and `rpo_seconds` it also fails a drill whose restore plus start
+  took too long or whose bundle was too old. Prints JSON and one line per check; exits 1 on any failure.
+  `[backup.drill]` (experimental, off by default) runs it on a schedule (`schedule`, default 7 days), on the
+  cluster leader only, recording each run as `backup.drill` in the operator log and as
+  `hackerpot_backup_drill_*` metrics, with four alerts (`HackerpotBackupDrillFailing`, `...Overdue`,
+  `...RtoMissed`, `...RpoMissed`) and runbooks. `runBackupDrill` and `BackupDrillScheduler` are exported.
+- **Service level objectives.** Seven SLOs (webhook delivery 99.5%, paging delivery 99.9%, alert latency 99%
+  within 60 s, ingest latency 99% within 250 ms, management availability 99.9% and latency 99% within 500 ms,
+  sensor freshness 99.5%) over a rolling 30 days, with recording rules for six windows and multi-window
+  burn-rate alerts: 1 h and 5 min above 14.4 times the budget rate pages, 6 h and 30 min above 6 times opens a
+  ticket. The targets are one table in `scripts/monitoring.mjs`, which generates the rules, the Helm
+  `PrometheusRule` and a new **HackerPot / Service levels** Grafana dashboard. [Service
+  levels](docs/operations/slo.md) has the indicators, the error budget policy and a runbook per SLO.
+- **Service-level histograms.** `hackerpot_alert_delivery_seconds{channel}` (incident to accepted webhook or
+  opened page), `hackerpot_alert_deliveries_total{channel="webhook",outcome}`,
+  `hackerpot_management_request_duration_seconds{code}` and `hackerpot_store_write_duration_seconds`, all
+  experimental and present from the first scrape.
+- **Upgrade and rollback testing.** `scripts/upgrade-it.sh [<tag>]` unpacks the previous release from git,
+  installs its own dependencies and runs it and this tree over one data directory (file store, and Redis with
+  `HP_IT_REDIS_URL`): the previous release writes, this one starts under the unchanged config and reads it all
+  back, writes more with every section it knows, and the previous release starts on the result again. The
+  `upgrade` job in the integration workflow runs it; `tests/upgrade.test.ts` runs the same scenario with this
+  build on both sides in `npm test`. [Upgrading](docs/start/upgrading.md) lists the tested paths, what a
+  rollback costs and every on-disk format with its version marker.
+- **Format markers for the triage and policy history files.** `{"op":"format","format":"hackerpot-triage/1"}`
+  and `{"type":"format","format":"hackerpot-policy-history/1"}` are read as no-ops, so a later release can
+  start writing them and still be rolled back to this one. Nothing writes them yet.
+- **A soak harness.** `npm run soak -- --replicas 3 --hours N --rate R` starts several replicas from source on
+  one Redis with `[cluster]` on (from `--redis`, `HP_IT_REDIS_URL`, `REDIS_URL`, or a private `redis-server`
+  it starts; skipped, saying so, when there is none) and drives them at a fixed rate with corpus benign and
+  hostile requests, decoy-probe canaries, FTP/SMTP/telnet sessions, management API reads and dashboard
+  queries. Each interval it prints and saves p50/p95/p99 per kind of traffic, and per replica resident memory,
+  heap, event-loop delay, open handles and descriptors (from a probe loaded with `--import`), store errors,
+  sink queues and drops, and who leads. Canaries, each from an address used once, are looked up in the Redis
+  hit log and at a Splunk HEC endpoint inside the harness, so a lost hit is found rather than inferred.
+  `--chaos` kills the leader with SIGKILL mid-run and restarts it, and the report states the handover time.
+  Pass or fail is judged against `scripts/soak-limits.json` (memory slope, p99 per kind, error rate,
+  unexplained drops, one leader at a time, leaderless time, event-loop delay, fd growth; unknown keys
+  refused), and `soak-report.json` and `soak-report.md` are rewritten after every interval. See [soak
+  testing](docs/testing/soak.md).
+- **A capacity table for several replicas.**
+  [Performance](docs/operations/performance.md#several-replicas-sharing-redis) now has short-run numbers for
+  three replicas on one Redis at 40, 200 and 400 requests a second, with the machine, the duration and how to
+  run the long version.
+- **`hackerpot_notify_suppressed_total{reason}`** (experimental) counts the events the notification hub held
+  back from every sink, `dedupe` and `ceiling`. The SIEM sinks sit behind the hub's fixed 200-events-a-minute
+  ceiling, and those events appeared in no sink's drop counter; `NotificationHub.suppressedCounts()` exposes
+  the same numbers.
+- **The operator checked further in kind.** `deploy/operator/it.sh` now also checks the sensor's pod is
+  running and ready as uid 65532, that the `Ready` condition follows a scale to two replicas with
+  `observedGeneration` caught up, and that deleting the `HoneypotSensor` removes everything it owned. The
+  Integration workflow runs it as the `operator` job, with the pinned tools from the new `scripts/helm-it.sh
+  --tools-only`. See [the operator in kind](docs/testing/kubernetes-operator.md).
+- **The arm64 image is run, not only built.** `scripts/arm64-it.sh` builds the linux/arm64 image under QEMU
+  and runs every `scripts/image-it.sh` check against it, the healthcheck included (`HP_IT_PLATFORM`,
+  `HP_IT_WAIT` are new there); the Integration workflow's `arm64` job runs it nightly and on demand. See [the
+  arm64 image](docs/testing/arm64.md).
+- **A provenance dry run for forks.** `.github/workflows/provenance-dry-run.yml` (dispatch only, refused in
+  the upstream repository) builds a throwaway image into the fork owner's GHCR, signs it keylessly, attests
+  its SBOM, generates SLSA Build Level 3 provenance with the generator tag the release pins, and verifies all
+  three with `cosign` and `slsa-verifier`. `scripts/provenance-dry-run.sh` dispatches it and `publish.yml`'s
+  own dry run on a fork and checks the results. The release workflows are unchanged. See [the provenance dry
+  run](docs/testing/provenance-dry-run.md).
+- **Opt-in suites against real vendor accounts.** `tests/integration/vendors/` exercises the Cloudflare (list
+  and access rules), AWS WAF and Azure WAF block push connectors, the PagerDuty adapter and `[management.jwt]`
+  against authentik end to end, cleaning up after themselves, each skipped unless its variables are set and
+  untouched by `HP_IT_REQUIRE`. [Vendor test accounts](docs/testing/vendor-suites.md) lists every variable and
+  the least privilege to grant each account.
+- **Legal holds in the evidence bundle (experimental).** With `[holds]` on, `legal-holds.json` lists every
+  hold in force during the period: its state at the period's end, reason, who set it and when, expiry, and who
+  lifted it and why. Selectors appear as counts and ranges only, and an address or pseudonym in a reason is
+  masked. The file also counts holds set, lifted and expired in the period, says how each enabled store's
+  retention treats a hold, and lists the `hold.*` events. The `legal-holds` check maps to SOC 2 C1.1 and P4.2
+  and to ISO 27001 A.5.28, A.5.31 and A.5.33. It fails when the holds file cannot be read, or when a store's
+  retention cannot keep held records (Elasticsearch with `ilm = true`).
+- **Config change control and access grants in the evidence bundle (experimental).** `config-changes.json`
+  lists the protected changes proposed, decided or pending in the period, as of its end: areas, proposer and
+  approvers by name, the decision, and how many settings each touched, never the values. `access-grants.json`
+  lists the grants requested, approved, rejected, revoked or expired, with identity, scope, duration,
+  approver, expiry and the requests made through each. The `config-change-approval` check (CC8.1; A.8.32,
+  A.8.9) fails on a break-glass approval or one with too few approvers. The `access-grants` check
+  (CC6.1–CC6.3; A.8.2, A.5.18) fails on a grant approved by the identity it elevates, or one longer than
+  `max_duration`. A feature that is off reads `not-applicable`. `GET /compliance/evidence` takes holds,
+  changes and grants from the running service. The CLI reads their state files. Secret-shaped values in a
+  pending change's state are scrubbed from the bundle like the config's.
+- **Playbook webhook secrets take secret references (experimental).** A webhook step's `secret` may be
+  `vault:…`, `env:…`, `file:…`, `aws-sm:…`, `gcp-sm:…` or `azure-kv:…`, read with the config's providers
+  when the playbooks load and again on SIGHUP and every `[secrets] refresh_seconds`. One that cannot be read
+  at startup is a config error naming the step; on a later pass the value in use is kept and logged. A
+  malformed reference is refused when the file is read. Only the reference stays with the playbook, so no
+  view, dry run, run state or operator-log entry holds the value. Inline values still work, and
+  `hackerpot playbooks validate` warns about them without failing. `PlaybookSecrets`, `inlinePlaybookSecrets`.
 
 ### Changed
+
+- **Backups carry the state files they used to miss (experimental).** New bundle parts, each only when its
+  feature is on and file-backed: `scores` (the file store's score checkpoint, with `--hits`), `blockpush`,
+  `kits` (every file under `[kits] dir`), `playbooks`, `holds`, `change-control`, `access`, `archive`,
+  `scim` and `data-keys`. They are copied whole as base64 records, so a restored file is byte-identical, and
+  restored where the target config puts them, staged and moved aside like the other parts. The kit store
+  goes back as a directory. The wrapped data keys are merged rather than replaced: this installation's keys
+  stay current and the bundle's are added as retired, so the original sealed files stay readable. A plain
+  bundle holding the change-control state, which includes approved secrets, says so. The restore drill
+  points every state path into its scratch directory and checks the restored files read back
+  (`state`). `MAX_BACKUP_STATE_BYTES`, `BackupStatePart`.
+- **SIEM and log-shipping sinks get every incident.** Syslog, Splunk HEC, Kafka, OTel logs, Sentinel and
+  Chronicle are no longer behind the notification hub's 60 s dedupe and 200-a-window ceiling, nor sent its
+  suppression summary. Their own bounded queues and `hackerpot_sink_dropped_total` cover them. Paging,
+  webhooks and chat keep both bounds, so `hackerpot_notify_suppressed_total` now counts alerting suppression
+  only. `NotificationHub.add(sink, { unbounded: true })` registers a sink of your own the same way.
+- **Ticket webhook replays are refused cluster-wide.** With `[cluster]` on, inbound Jira and ServiceNow
+  delivery nonces go to Redis (`SET NX PX`), so a delivery is taken once by the whole cluster rather than
+  once per replica. If Redis cannot be reached or does not answer within 2 s, the delivery is refused with
+  `503` and `Retry-After`, counted as `reason="unavailable"`. Without `[cluster]` the per-process cache is
+  unchanged. `redisWebhookNonces`, `WebhookNonceStore`.
 
 - **`hackerpot config` redacts `key` and `key_sha256`** wherever they appear, as it already did `api_keys`.
 - **Existing dashboard authentication keeps every power it had.** Basic, token, `authorize` and `auth =
@@ -525,6 +885,22 @@ All notable changes to this project are documented here. The format follows
   no longer under `throttled`, so `HackerpotManagementKeyBruteForce` pages only for failed
   authentications. The operator log action stays `auth.throttled`.
 - **The release and CI tarball check allows packages up to 8 MB** (was 4 MB).
+- **The file store's pruning asks before deleting a segment.** `RotatingJsonlWriter` takes `retain` and
+  `onArchived` hooks; a kept segment does not count toward `max_archives`. `FileStore` takes `holds`,
+  `retainArchive` and `onArchived`, and `segmentHeld(segment)` says whether a segment holds a held record.
+- **SigV4 signs a binary payload.** `SignableRequest` takes `payloadHash`, for a body that cannot be carried
+  as text, and `GcpProvider` exposes `bearerToken()` and `forgetToken()` for other Google APIs.
+- **The Postgres store honours legal holds.** With a hold active, retention checks each expired partition for
+  a held row before dropping it. A partition holding one is kept, and only its other rows are deleted, 10,000
+  a pass. It is dropped once nothing in it is held. Every hold selector becomes a bind-parameter condition on
+  the table's own columns. Tenant retention and erasure carry the same condition, and an erasure reports the
+  held rows it kept. A hold whose range does not parse stops deletion until it is lifted, and is logged once.
+- **The ClickHouse store honours legal holds.** A table TTL cannot skip a held row, so with `[holds]` enabled
+  the store removes the TTL from both tables at startup. A sweep then runs every five minutes, gated by
+  `[cluster]`. It deletes rows past the retention age that no active hold covers, with their annotations, in
+  the configured `erase_mode`, 10,000 a pass. Erasure keeps held rows, stored and buffered, and counts them in
+  its report. Holds travel as `{h<i>_<what>:Type}` parameters. A hold whose range does not parse, or holds
+  naming more members than one request carries, stop deletion until lifted.
 
 ### Fixed
 
@@ -556,6 +932,13 @@ All notable changes to this project are documented here. The format follows
   failing with an OpenSSL error.**
 - **`scripts/helm-it.sh` no longer loses a probe's answer when the probe pod finishes before kubectl
   attaches.**
+- **`hackerpot config` printed service tokens and retired pseudonym keys.** `[service-tokens] tokens` values
+  and `[privacy] previous_keys` are now redacted like every other credential.
+- **`hackerpot config` no longer prints service tokens.** The values of `[service_tokens.tokens]` were shown
+  verbatim by `hackerpot config` (and so would have been by `GET /config/effective`); they are redacted now,
+  names kept.
+- **The alerts page counted the wrong number of rules.** It said 19 alert rules where 23 shipped, and that
+  store latency was not exported; it now lists the rule groups, the SLO rules and the four dashboards.
 
 ## [0.4.0] - 2026-11-25
 

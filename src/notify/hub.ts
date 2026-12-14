@@ -32,11 +32,28 @@ import type { NotifyEvent, NotifyEventType, NotifyFilter, NotifySink } from "./t
  * Until now those bounds lived inside `WebhookDispatcher`, which meant syslog and anybody's
  * own sink had none of them.
  *
+ * The bounds are for alerting: a person reads what a pager, a chat channel or a webhook
+ * receives. A log-shipping sink (syslog, Splunk, Kafka, OTel logs, Sentinel, Chronicle) is
+ * registered `unbounded`: it is a record, it gets every incident the filter passes, and its own
+ * bounded queue and `hackerpot_sink_dropped_total` say what it could not keep up with.
+ *
  * What the hub deliberately does **not** do is redact centrally. Each sink redacts on the way
  * out, from the one shared implementation (`redactIncident`), because the choice is per
  * destination: a webhook may opt out for a receiver meant to see the raw capture, and the
  * authenticated operator feed is not the same audience as a chat channel.
  */
+
+/**
+ * How a sink is registered.
+ * @experimental
+ */
+export interface NotifySinkOptions {
+  /**
+   * Skip the dedupe window and the per-window ceiling: every event the filter passes. For sinks
+   * that keep a record rather than alert somebody, and bound their own queue. Default false.
+   */
+  unbounded?: boolean;
+}
 
 export interface NotificationHubOptions {
   /**
@@ -73,6 +90,8 @@ export class NotificationHub {
   /** The fan-out itself, so anything that already knows how to attach to a broker still can. */
   readonly broker: IncidentBroker;
   private readonly sinks: NotifySink[] = [];
+  /** The sinks registered `unbounded`. */
+  private readonly unbounded = new Set<NotifySink>();
   private readonly types: Set<NotifyEventType>;
   private readonly minScore: number;
   private readonly certainOnly: boolean;
@@ -87,6 +106,8 @@ export class NotificationHub {
   private windowCount = 0;
   private suppressed = 0;
   private withheldCount = 0;
+  private dedupedTotal = 0;
+  private ceilingTotal = 0;
 
   constructor(options: NotificationHubOptions = {}) {
     this.onError = options.onError;
@@ -110,20 +131,33 @@ export class NotificationHub {
     return this.withheldCount;
   }
 
+  /**
+   * Events held back since startup, by which bound: `dedupe` (a repeat of the same address and
+   * response inside the window) and `ceiling` (past `maxPerWindow`). Every alerting sink behind
+   * this hub misses them, which no sink's own drop counter sees; `unbounded` sinks got them, and
+   * nothing is counted while no alerting sink is registered.
+   * @experimental
+   */
+  suppressedCounts(): { dedupe: number; ceiling: number } {
+    return { dedupe: this.dedupedTotal, ceiling: this.ceilingTotal };
+  }
+
   /** Names of the attached sinks, for a startup log. */
   names(): string[] {
     return this.sinks.map((sink) => sink.id);
   }
 
   /** Registers a sink and returns the way to remove it. */
-  add(sink: NotifySink): () => void {
+  add(sink: NotifySink, options: NotifySinkOptions = {}): () => void {
     this.sinks.push(sink);
+    if (options.unbounded === true) this.unbounded.add(sink);
     // Subscribed once, on the first sink: an idle hub holds no subscription, and a hundred
     // sinks do not mean a hundred trips through the broker.
     this.listen();
     return () => {
       const at = this.sinks.indexOf(sink);
       if (at !== -1) this.sinks.splice(at, 1);
+      if (!this.sinks.includes(sink)) this.unbounded.delete(sink);
     };
   }
 
@@ -147,11 +181,18 @@ export class NotificationHub {
     this.emit({ type: "error", at: new Date(this.clock.now()).toISOString(), error: { source, message } });
   }
 
-  /** The one way an event reaches a sink. Filtered and bounded first. */
+  /**
+   * The one way an event reaches a sink. Filtered first; then the unbounded sinks get it, and
+   * the alerting ones only within the bounds.
+   */
   emit(event: NotifyEvent): void {
     if (this.sinks.length === 0) return;
-    if (!this.shouldDeliver(event)) return;
-    this.dispatch(event);
+    if (!this.passesFilter(event)) return;
+    // The bounds are not consulted without an alerting sink, so nothing is counted as
+    // suppressed that nobody would have been sent.
+    const alerting = this.unbounded.size < this.sinks.length;
+    const within = alerting && this.withinBounds(event);
+    this.dispatch(event, (sink) => within || this.unbounded.has(sink));
   }
 
   /** Closes every sink. Failures are reported, never thrown: shutdown must finish. */
@@ -178,8 +219,9 @@ export class NotificationHub {
     });
   }
 
-  private dispatch(event: NotifyEvent): void {
+  private dispatch(event: NotifyEvent, to: (sink: NotifySink) => boolean): void {
     for (const sink of this.sinks) {
+      if (!to(sink)) continue;
       try {
         const result = sink.notify(event);
         // A sink may be sync or async. Either way its failure is reported and contained, and an
@@ -191,7 +233,8 @@ export class NotificationHub {
     }
   }
 
-  private shouldDeliver(event: NotifyEvent): boolean {
+  /** The filter and triage suppressions: what no sink receives. */
+  private passesFilter(event: NotifyEvent): boolean {
     if (!this.types.has(event.type)) return false;
     const incident = event.incident;
     if ((event.type === "hit" || event.type === "downgrade") && incident !== undefined) {
@@ -206,7 +249,12 @@ export class NotificationHub {
       if (this.certainOnly && !proven) return false;
       if (!proven && incident.totalScore < this.minScore) return false;
     }
+    return true;
+  }
 
+  /** The dedupe window and the ceiling: what the alerting sinks receive. */
+  private withinBounds(event: NotifyEvent): boolean {
+    const incident = event.incident;
     const now = this.clock.now();
     if (this.dedupeWindowMs > 0 && now - this.windowStart >= this.dedupeWindowMs) {
       const dropped = this.suppressed;
@@ -225,6 +273,7 @@ export class NotificationHub {
       const key = `${event.type}:${incident.ip}:${incident.respondedWith}:${incident.rule ?? ""}`;
       if (this.dedupe.get(key) !== undefined) {
         this.suppressed += 1;
+        this.dedupedTotal += 1;
         return false;
       }
       this.dedupe.set(key, true);
@@ -232,12 +281,14 @@ export class NotificationHub {
 
     if (this.windowCount >= this.maxPerWindow) {
       this.suppressed += 1;
+      this.ceilingTotal += 1;
       return false;
     }
     this.windowCount += 1;
     return true;
   }
 
+  /** To the alerting sinks only: the unbounded ones were sent everything the summary counts. */
   private summarise(dropped: number): void {
     this.dispatch({
       type: "error",
@@ -246,6 +297,6 @@ export class NotificationHub {
         source: "notification-hub",
         message: `${dropped} notification(s) were suppressed in the last ${this.dedupeWindowMs}ms by deduplication or the per-window ceiling. Traffic is exceeding what these sinks are configured to report.`,
       },
-    });
+    }, (sink) => !this.unbounded.has(sink));
   }
 }

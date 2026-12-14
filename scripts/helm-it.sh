@@ -5,6 +5,7 @@
 # monitoring namespace and nowhere else.
 #
 #   scripts/helm-it.sh            create the cluster, build and load the image, install, check, delete the cluster
+#   scripts/helm-it.sh --tools-only   only fetch the pinned kind, helm and kubectl into .integration/bin (deploy/operator/it.sh uses them)
 #
 # Environment:
 #   HP_IT_KEEP_CLUSTER=1          leave the cluster running afterwards (delete it with `kind delete cluster --name hackerpot-it`)
@@ -104,6 +105,7 @@ probe_from() { # namespace name url
 }
 
 fetch_tools
+if [ "${1:-}" = --tools-only ]; then exit 0; fi
 trap cleanup EXIT
 
 say "cluster ($cni)"

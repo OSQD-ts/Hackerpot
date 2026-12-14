@@ -22,12 +22,16 @@ hackerpot healthcheck [options]      Probe a running service; exits 0 when it is
 hackerpot export --format <format>   This sensor's observations as STIX 2.1 or MISP
 hackerpot privacy <command> <ip>     Pseudonym lookup, export or erasure of one address
 hackerpot store <command>            Decrypt or re-key the file store
+hackerpot archive <command>          List, verify, restore or replay the object-storage archive
+hackerpot holds <command>            List, set and lift legal holds
 hackerpot report compliance [options] An evidence pack for auditors (read-only)
+hackerpot report evidence [options]   A signed evidence bundle for an audit period; verify one
 hackerpot secrets check [--json]     Read every secret reference once; exit 1 if any fails
 hackerpot tokens <command>           Plant, list, retire and report on honeytokens
 hackerpot operator [options]         The Kubernetes operator for HoneypotSensor, HoneypotPolicy, Honeytoken
 hackerpot cases list|show            Read the case queue and a case's timeline (read-only)
 hackerpot rules <command>            Export Sigma rules; test, verify and sign rule packs
+hackerpot kits <command>             Deception kits: init, validate, sign, install, activate, roll back
 hackerpot --help | --version
 ```
 
@@ -411,6 +415,8 @@ During a rotation `pseudonym` also prints each previous key's token on stderr. S
 hackerpot store decrypt /data/hits-2026-11-01T00-00-00-000Z.jsonl.gz | jq .
 hackerpot store rekey
 hackerpot store rekey --plain
+hackerpot store status
+hackerpot store migrate
 ```
 
 `decrypt` writes a hit log or archive (plain or gzip-compressed) as plain JSON Lines to stdout,
@@ -423,6 +429,13 @@ data key and, once every line is re-sealed, drops the retired one (see
 [keys in a key service](../operations/privacy.md#keys-in-a-key-service)). See
 [encryption at rest](../operations/privacy.md#encryption-at-rest).
 
+`status` and `migrate` are for `[store.postgres]` (experimental) and refuse without it. `status`
+prints the applied and pending schema versions, the partition size and the partitions as JSON on
+stdout and changes nothing; it exits `1` while a migration is pending. `migrate` applies what is
+pending in one transaction under the table's advisory lock, so it is safe beside running replicas,
+and prints the same report with `ran` filled in. Both need the optional `pg` package. See
+[stores](../operations/stores.md#migrations).
+
 ## `backup`
 
 Experimental.
@@ -431,6 +444,7 @@ Experimental.
 hackerpot backup create --out /backups/hp-2026-12-13.jsonl.gz [--hits] [--plain]
 hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz          # verify, report, write nothing
 hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz --yes    # restore
+hackerpot backup drill [<file>] [--target <dir>] [--keep] [--record]
 ```
 
 `create` writes one bundle (gzip when the name ends in `.gz`, never over an existing file): the
@@ -445,6 +459,48 @@ and without `--yes` stops there: it prints what it would restore and which targe
 and exits `1`. With `--yes` it writes each part, re-sealed under the key in force, and moves what
 was there aside as `<file>.pre-restore-<time>`. Run it with the service stopped. See
 [backup and restore](../operations/backup.md).
+
+## `archive`
+
+Experimental.
+
+```bash
+hackerpot archive list [--sensor <id>] [--json]
+hackerpot archive verify [--manifests-only] [--json]   # exit 1 on any problem
+hackerpot archive restore <seq|from-to|all> --out restored.jsonl
+hackerpot archive restore <seq|from-to|all> --yes      # into the configured stores
+hackerpot archive replay <seq|from-to|all> [--json]    # through the current detectors, in memory
+```
+
+Reads the [archive](../operations/archive.md) `[archive]` describes. `verify` checks every
+manifest's signature against `signing_key` and `verify_keys`, the chain's `seq` and `prev`, and,
+unless `--manifests-only`, every object's size, hashes and record count. `restore` reads only
+manifests that verify and checks each object first; without `--out` or `--yes` it reports what it
+would read and exits `1`. `--out` never overwrites a file. `replay` writes nothing.
+
+## `holds`
+
+Experimental.
+
+```bash
+hackerpot holds list [--state active|lifted|expired] [--json]
+hackerpot holds set --reason "<matter>" [--ip <addr>]… [--from <time>] [--to <time>] [--case <id>] \
+  [--incident <id>]… [--fingerprint|--detector|--sensor|--site|--tenant <value>] [--expires <time>] [--by <name>]
+hackerpot holds lift <id> [--reason "<why>"] [--by <name>]
+```
+
+Sets and lifts [legal holds](../operations/legal-holds.md) in `[holds] path`. A running service
+reads the change within 30 seconds and records it in the operator log; the command prints the
+`hold.set` or `hold.lift` entry on stderr. `--case` needs `[cases]` on, and reads the case's
+members once.
+`drill` restores the newest bundle in `[backup.drill] dir` (or `<file>`) into a fresh scratch
+directory (or `--target`, which must be empty and is kept), checks the operator log's chain, the hit
+count and the keys, starts an isolated service on it on loopback ports with every sink off, and
+times restore and time-to-ready against `rto_seconds` and the bundle's age against `rpo_seconds`.
+stdout is the JSON result, stderr one line per check; it exits `1` when any check fails. The scratch
+directory is removed afterwards unless `--keep`. `--record` writes `backup.drill` to the operator
+log: use it only where the service is not running, since two writers would break the chain. See
+[restore drills](../operations/backup.md#automated-restore-drills).
 
 ## `residency check`
 
@@ -476,6 +532,21 @@ goes to stdout (or `--out`), a tally of controls with a gap to stderr, and the e
 whenever the report was produced. Experimental. See
 [compliance evidence](../operations/compliance.md).
 
+## `report evidence`
+
+```bash
+hackerpot report evidence --framework soc2 --from 90d --key evidence.pem --out bundle.tar.gz
+hackerpot report evidence verify bundle.tar.gz --signer evidence.pub.pem
+```
+
+A signed evidence bundle for an audit period: a `.tar.gz` of JSON files (key inventory and rotation
+history, access review, the operator log's extract and anchors, retention with the oldest record per
+store, encryption, change control, backup recency, supply chain), a control mapping for SOC 2 or ISO
+27001 with statuses computed from the config, a SHA-256 manifest and its signature. Offline unless
+`--probe-stores`. Exit 0 whenever a bundle was written; `verify` exits 1 unless every file, the
+signature and the operator-log extract hold. Experimental. See
+[the evidence bundle](../operations/compliance.md#the-evidence-bundle).
+
 ## `secrets check`
 
 ```bash
@@ -503,6 +574,28 @@ none. With `--strict` it also exits `1` when a rule has no `fire` test. `verify`
 and signature against `--signer`, or the config's `[rules] signers` and FIPS mode, and exits `1` on a
 refusal. `sign` writes `manifest.json` and `manifest.sig` into a pack directory. See
 [rules as code](../detection/rules-as-code.md).
+
+## `kits`
+
+```bash
+hackerpot kits init kits/acme-wiki [--name acme-wiki]
+hackerpot kits validate kits/acme-wiki [--signer signer.pub.pem…]
+hackerpot kits sign kits/acme-wiki --key signer.pem
+hackerpot kits install acme-wiki-1.1.0.tgz [--activate]
+hackerpot kits activate acme-wiki@1.1.0
+hackerpot kits rollback acme-wiki
+hackerpot kits deactivate acme-wiki
+hackerpot kits list [--json]
+hackerpot kits diff acme-wiki@1.0.0 acme-wiki@1.1.0 [--json]
+```
+
+Experimental. `init` writes a scaffold into an empty directory. `validate` checks a kit's signature
+against `--signer` (or `[kits] signers`, `allow_unsigned` and FIPS mode) and every content rule, and
+exits `1` on a refusal. `sign` writes `manifest.json` and `manifest.sig`. `install`, `activate`,
+`rollback` and `deactivate` change the store at `[kits] dir`; send the running service `SIGHUP` to
+apply them. `diff` compares two kits by route, honeytoken (by id, never the value), shell file,
+banner and file; each side is a path or an installed `name@version`. See
+[deception kits](../detection/deception-kits.md).
 
 ## `tokens`
 

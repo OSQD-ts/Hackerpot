@@ -137,8 +137,8 @@ export interface HitStore {
    *
    * Implement it when the backend can do better than materializing everything;
    * omit it and callers fall back to `list()` + the shared filter, which produces
-   * the same answer. Aggregate endpoints (`/stats`, `/metrics`, `/ioc`) still read
-   * `list()`: they summarize the whole corpus, so there is nothing to push down.
+   * the same answer. Aggregate endpoints (`/ioc`, sessions, actors) still read `list()`;
+   * `/stats` asks `summarize()` first, for a backend that aggregates itself.
    */
   query?(query: HitQuery): HoneypotHit[] | Promise<HoneypotHit[]>;
   /**
@@ -167,11 +167,36 @@ export interface HitStore {
    * written, and the annotation reaches only later hits. Off the request path; may reject.
    */
   annotate?(id: string, patch: HitAnnotation): void | Promise<void>;
+  /**
+   * Optional: the `/stats` aggregates, computed by the backend over everything it holds instead
+   * of over `list()`'s window. Resolves undefined when it cannot answer (a wrapper whose backend
+   * has none, a server that is down), and the caller falls back to `list()`. Only a backend whose
+   * tenant match is exact may implement it: an aggregate cannot be filtered again afterwards.
+   * @experimental
+   */
+  summarize?(scope?: HitSummaryScope): Promise<HitSummary | undefined>;
+}
+
+/** What `HitStore.summarize` covers. @experimental */
+export interface HitSummaryScope {
+  /** Only hits stamped with one of these tenants; an empty list matches nothing. */
+  tenants?: readonly string[];
+}
+
+/** The `/stats` aggregates, as `computeStats` answers them. @experimental */
+export interface HitSummary {
+  totalIncidents: number;
+  uniqueIps: number;
+  byDetector: Record<string, number>;
+  byResponse: Record<string, number>;
+  topOffenders: Array<{ ip: string; score: number; incidents: number }>;
+  firstSeen?: string;
+  lastSeen?: string;
 }
 
 /** What one store holds about one source address. */
 export interface SubjectExport {
-  /** Which backend answered: `memory`, `file`, `redis`, `elastic`. */
+  /** Which backend answered: `memory`, `file`, `redis`, `elastic`, `postgres`. */
   store: string;
   /** The records, oldest first. */
   hits: HoneypotHit[];
@@ -181,7 +206,7 @@ export interface SubjectExport {
 
 /** What one store removed for one source address. */
 export interface SubjectErasure {
-  /** Which backend answered: `memory`, `file`, `redis`, `elastic`. */
+  /** Which backend answered: `memory`, `file`, `redis`, `elastic`, `postgres`. */
   store: string;
   /** Hit records removed. */
   removed: number;

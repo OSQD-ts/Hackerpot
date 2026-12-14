@@ -65,6 +65,13 @@ describe("the typed client against a real management API", () => {
     expect(await ops.cases.bulk([opened.id, "c_ffffffffffffffff"], { severity: "low" })).toEqual({ updated: 1, missing: 1 });
     expect((await ops.cases.list({ severity: "low" })).map((entry) => entry.id)).toContain(opened.id);
     expect((await ops.cases.get(opened.id)).severity).toBe("low");
+    // Ticket sync, against the fixture's in-memory Jira stand-in.
+    const ticketed = await ops.cases.linkTicket(opened.id, "jira");
+    expect(ticketed.tickets?.[0]?.key).toMatch(/^FX-/);
+    expect(ticketed.sla).toBeDefined();
+    expect((await ops.cases.sync()).systems.map((entry) => entry.system)).toEqual(["jira"]);
+    expect(await ops.cases.pollSync()).toEqual({ polled: true, changes: 0 });
+    expect((await ops.cases.unlinkTicket(opened.id, "jira")).tickets ?? []).toEqual([]);
     expect(await ops.cases.breaches()).toEqual([]);
     const missing = await ops.cases.get("c_0000000000000000").catch((error: unknown) => error);
     expect(missing).toBeInstanceOf(ManagementApiError);
@@ -84,6 +91,35 @@ describe("the typed client against a real management API", () => {
     expect(await ops.blockPush.feed()).toContain("203.0.113.60");
     expect((await ops.blockPush.status()).requireApproval).toBe(true);
     expect((await ops.blockPush.unblock("203.0.113.60")).address).toBe("203.0.113.60");
+  });
+
+  it("lists playbooks and runs, decides a gated step and cancels a run", async () => {
+    const ops = createManagementClient({ url: fixture.base, token: ADMIN_KEY });
+    const reader = createManagementClient({ url: fixture.base, token: READER_KEY });
+    const scanned = fixture.store.list().find((entry) => entry.id === "a2")!;
+    fixture.playbooks.observe({ ...scanned, id: "client-run" });
+    await fixture.playbooks.tick();
+    await fixture.playbooks.idle();
+    expect((await reader.playbooks.list()).playbooks.map((playbook) => playbook.name)).toEqual(["proof-note"]);
+    const run = (await reader.playbooks.runs({ status: "approval" })).find((candidate) => candidate.trigger.id === "client-run")!;
+    expect((await reader.playbooks.run(run.id)).steps[0]!.status).toBe("approval");
+    // Deciding needs blocks:write, which the reader key does not have.
+    expect(((await reader.playbooks.approve(run.id, "note").catch((error: unknown) => error)) as ManagementApiError).status).toBe(403);
+    expect((await ops.playbooks.approve(run.id, "note", "fine"))!.steps[0]!.approvals[0]!.by).toBe("ops");
+    expect((await ops.playbooks.cancel(run.id, "enough"))!.status).toBe("cancelled");
+    expect(((await ops.playbooks.reject(run.id, "note").catch((error: unknown) => error)) as ManagementApiError).status).toBe(409);
+  });
+
+  it("works deception kits: list, the active set, rollback, activate, a refusal, deactivate", async () => {
+    const ops = createManagementClient({ url: fixture.base, token: ADMIN_KEY });
+    expect((await ops.kits.list()).map((kit) => [kit.name, kit.active])).toEqual([["wiki", "1.1.0"]]);
+    expect((await ops.kits.active()).active.map((kit) => kit.version)).toEqual(["1.1.0"]);
+    expect(await ops.kits.rollback("wiki")).toEqual(["wiki@1.0.0"]);
+    expect(await ops.kits.activate("wiki", "1.1.0")).toEqual(["wiki@1.1.0"]);
+    const missing = await ops.kits.activate("wiki", "9.9.9").catch((error: unknown) => error);
+    expect((missing as ManagementApiError).status).toBe(409);
+    expect(await ops.kits.deactivate("wiki")).toEqual([]);
+    await ops.kits.activate("wiki", "1.1.0");
   });
 
   it("works triage, suppressions, the policy flow with four-eyes approval, and honeytokens", async () => {
@@ -119,6 +155,34 @@ describe("the typed client against a real management API", () => {
     expect((await ops.honeytokens.retire(planted.honeytoken.id)).status).toBe("retired");
 
     expect((await ops.privacy.export("203.0.113.7", { by: "ticket-1" })).subject).toBe("203.0.113.7");
+  });
+
+  it("fetches the evidence bundle as bytes, and says 404 when the server does not serve it", async () => {
+    const off = await createManagementClient({ url: fixture.base, apiKey: ADMIN_KEY }).compliance.evidence({ framework: "soc2" }).catch((error: unknown) => error);
+    expect(off).toMatchObject({ status: 404, path: "/compliance/evidence" });
+    // Bytes that are not UTF-8 arrive unchanged: the body is not decoded as text.
+    const payload = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00, 0x80]);
+    let asked = "";
+    const base = await fake((req, res) => {
+      asked = req.url ?? "";
+      res.writeHead(200, { "content-type": "application/gzip", "x-hackerpot-evidence-sha256": "ab".repeat(32) });
+      res.end(payload);
+    });
+    const answer = await createManagementClient({ url: base, apiKey: ADMIN_KEY }).compliance.evidence({ framework: "iso27001", from: new Date("2026-11-01T00:00:00Z"), to: "2026-12-01T00:00:00.000Z" });
+    expect(answer.bytes.equals(payload)).toBe(true);
+    expect(answer.sha256).toBe("ab".repeat(32));
+    expect(asked).toBe("/v1/compliance/evidence?framework=iso27001&from=2026-11-01T00%3A00%3A00.000Z&to=2026-12-01T00%3A00%3A00.000Z");
+  });
+
+  it("works legal holds: set, list, get, lift", async () => {
+    const ops = createManagementClient({ url: fixture.base, token: ADMIN_KEY });
+    const hold = await ops.holds.set({ reason: "matter 4", ips: ["192.0.2.44"], query: { detector: "decoy-path" } });
+    expect(hold.state).toBe("active");
+    expect((await ops.holds.list({ state: "active" })).map((h) => h.id)).toContain(hold.id);
+    expect((await ops.holds.get(hold.id)).reason).toBe("matter 4");
+    expect((await ops.holds.lift(hold.id, "closed")).state).toBe("lifted");
+    const reader = createManagementClient({ url: fixture.base, token: READER_KEY });
+    await expect(reader.holds.list()).rejects.toMatchObject({ status: 403 });
   });
 
   it("refuses with typed errors carrying the status and the server's sentence", async () => {

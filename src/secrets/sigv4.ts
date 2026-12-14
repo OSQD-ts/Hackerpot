@@ -26,6 +26,11 @@ export interface SignableRequest {
   /** Headers to send; `host` is added from the URL when absent. Names are matched case-insensitively. */
   headers: Record<string, string>;
   body: string;
+  /**
+   * The payload's SHA-256 in hex, for a binary body (an S3 object) that `body` cannot carry as
+   * text. When set, `body` is ignored for signing. S3 wants the same value in `x-amz-content-sha256`.
+   */
+  payloadHash?: string | undefined;
 }
 
 const sha256 = (data: string): string => createHash("sha256").update(data, "utf8").digest("hex");
@@ -62,7 +67,7 @@ export function canonicalRequest(request: SignableRequest): { text: string; sign
   const names = [...headers.keys()].sort();
   const canonicalHeaders = names.map((name) => `${name}:${headers.get(name)}\n`).join("");
   const signedHeaders = names.join(";");
-  return { text: [request.method.toUpperCase(), path, query, canonicalHeaders, signedHeaders, sha256(request.body)].join("\n"), signedHeaders };
+  return { text: [request.method.toUpperCase(), path, query, canonicalHeaders, signedHeaders, request.payloadHash ?? sha256(request.body)].join("\n"), signedHeaders };
 }
 
 /**

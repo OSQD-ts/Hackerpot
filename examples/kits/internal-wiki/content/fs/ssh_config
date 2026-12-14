@@ -1,0 +1,6 @@
+Host db-primary
+  HostName 10.20.0.11
+  User postgres
+Host backup
+  HostName backup.corp.internal
+  User ops

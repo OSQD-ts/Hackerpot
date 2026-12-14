@@ -23,6 +23,13 @@ export interface FakeShellOptions {
   hostname?: string;
   /** The account the attacker believes they are. Appears in `whoami` / `id`. */
   user?: string;
+  /**
+   * Files on the fake box, by absolute path, from an active deception kit: `cat` answers with
+   * their contents and `ls` lists them. Checked before the built-in files, so a kit can replace
+   * `/etc/passwd` too. Never read from or written to a real filesystem.
+   * @experimental
+   */
+  files?: ReadonlyMap<string, string>;
 }
 
 const DEFAULT_HOSTNAME = "srv01";
@@ -86,7 +93,7 @@ export function fakeShellOutput(command: string, options: FakeShellOptions = {})
         : `${applet}: applet not found\r\n`;
     }
     case "cat":
-      return catOutput(args[0], hostname);
+      return catOutput(args[0], hostname, user, options.files);
     case "echo":
       // Droppers stage payloads with `echo -e '\x7f\x45...' > file`; echoing the
       // arguments back (minus the flags) is both realistic and inert.
@@ -108,6 +115,7 @@ export function fakeShellOutput(command: string, options: FakeShellOptions = {})
       return "";
     case "ls":
     case "dir":
+      return listOutput(args.filter((a) => !a.startsWith("-"))[0], user, options.files);
     case "cd":
     case "export":
     case "chmod":
@@ -119,9 +127,44 @@ export function fakeShellOutput(command: string, options: FakeShellOptions = {})
   }
 }
 
+/** Where a relative path starts: the account's home, as `pwd` reports it. */
+function absolute(path: string, user: string): string {
+  if (path.startsWith("/")) return path;
+  const home = user === "root" ? "/root" : `/home/${user}`;
+  const joined = `${home}/${path.replace(/^\.\//, "")}`;
+  return joined.endsWith("/") ? joined.slice(0, -1) : joined;
+}
+
+/** Text for a terminal: LF line endings become CRLF, and the output ends with one. */
+function terminal(text: string): string {
+  const crlf = text.replace(/\r?\n/g, "\r\n");
+  return crlf.endsWith("\r\n") ? crlf : `${crlf}\r\n`;
+}
+
+/**
+ * `ls` over a kit's files: the names directly under the directory asked for (the home
+ * directory when none is), directories once each. Nothing without kit files.
+ */
+function listOutput(path: string | undefined, user: string, files: ReadonlyMap<string, string> | undefined): string {
+  if (files === undefined || files.size === 0) return "\r\n";
+  const dir = absolute(path ?? ".", user).replace(/\/\.$/, "");
+  if (files.has(dir)) return `${dir.slice(dir.lastIndexOf("/") + 1)}\r\n`;
+  const prefix = dir === "/" ? "/" : `${dir}/`;
+  const names = new Set<string>();
+  for (const file of files.keys()) {
+    if (!file.startsWith(prefix)) continue;
+    const rest = file.slice(prefix.length);
+    names.add(rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : rest);
+  }
+  if (names.size === 0) return path === undefined ? "\r\n" : `ls: cannot access '${path}': No such file or directory\r\n`;
+  return `${[...names].sort().join("  ")}\r\n`;
+}
+
 /** Contents for the handful of files worth reading on a box that isn't real. */
-function catOutput(path: string | undefined, hostname: string): string {
+function catOutput(path: string | undefined, hostname: string, user: string, files: ReadonlyMap<string, string> | undefined): string {
   if (path === undefined) return "\r\n";
+  const own = files?.get(absolute(path, user));
+  if (own !== undefined) return terminal(own);
   if (path === "/etc/passwd") {
     return [
       "root:x:0:0:root:/root:/bin/bash",

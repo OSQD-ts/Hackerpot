@@ -437,6 +437,23 @@ export class GcpProvider {
     return providerRequest(tokenUri, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body, timeoutMs: this.ctx.timeoutMs });
   }
 
+  /**
+   * A bearer token on the same chain `read` uses, for a caller that talks to another Google API
+   * of its own (the archive tier's Cloud Storage uploads).
+   * @experimental
+   */
+  bearerToken(): Promise<string> {
+    return this.accessToken();
+  }
+
+  /**
+   * Drops the cached token, so the next call asks for a new one: after a 401.
+   * @experimental
+   */
+  forgetToken(): void {
+    this.token = undefined;
+  }
+
   private fromMetadata(): Promise<ProviderResponse> {
     return providerRequest(`${trimSlash(this.config.metadataEndpoint)}/computeMetadata/v1/instance/service-accounts/default/token`, {
       headers: { "metadata-flavor": "Google" },

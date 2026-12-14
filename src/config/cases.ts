@@ -1,6 +1,7 @@
 import type { Section } from "./reader.js";
 import { CASE_LIMITS, CASE_SEVERITIES, type CaseSeverity } from "../triage/cases.js";
 import { TRIAGE_LIMITS } from "../triage/types.js";
+import { type CaseSyncConfig, defaultCaseSyncConfig, parseCaseSync } from "./case-sync.js";
 
 /**
  * `[cases]`, `[cases.sla.<severity>]`, `[cases.escalation]` and `[[cases.rules]]`: case
@@ -57,6 +58,8 @@ export interface CasesConfig {
     maxPerHour: number;
   };
   rules: CaseRuleConfig[];
+  /** Two-way sync with Jira and ServiceNow. See `src/triage/ticket-sync.ts`. */
+  sync: CaseSyncConfig;
 }
 
 const PAGING_NAMES = ["pagerduty", "opsgenie", "servicenow", "jira"] as const;
@@ -73,6 +76,7 @@ export function defaultCasesConfig(): CasesConfig {
     sla: { low: { acknowledgeSeconds: 0, resolveSeconds: 0 }, medium: { acknowledgeSeconds: 0, resolveSeconds: 0 }, high: { acknowledgeSeconds: 0, resolveSeconds: 0 }, critical: { acknowledgeSeconds: 0, resolveSeconds: 0 } },
     escalation: { webhookUrl: "", webhookSecret: "", timeoutMs: 10_000, paging: [], maxPerHour: 30 },
     rules: [],
+    sync: defaultCaseSyncConfig(),
   };
 }
 
@@ -94,6 +98,7 @@ export function parseCases(section: Section, triageEnabled: boolean, pagingEnabl
     sla: d.sla,
     escalation: d.escalation,
     rules: [],
+    sync: d.sync,
   };
   const capped = (key: string, value: number, min: number, cap: number): void => {
     if (value < min || value > cap) section.fail(key, `must be from ${min} to ${cap}, got ${value}`);
@@ -172,6 +177,8 @@ export function parseCases(section: Section, triageEnabled: boolean, pagingEnabl
     rule.done();
     config.rules.push(parsed);
   }
+
+  config.sync = parseCaseSync(section.section("sync"), config.enabled);
 
   // Cases are kept in the triage store, beside the records they group.
   if (config.enabled && !triageEnabled) section.fail("enabled", "needs [triage] enabled = true: cases are kept in the triage store");

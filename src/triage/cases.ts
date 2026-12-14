@@ -39,9 +39,11 @@ export function isCaseSeverity(value: unknown): value is CaseSeverity {
  * - `linked` / `unlinked` — a related case.
  * - `comment` — somebody wrote on the thread (the text stays in `comments`).
  * - `breach` — a response-time target passed; `escalated` when a target was told.
+ * - `ticket` — a Jira issue or ServiceNow incident was opened for the case, linked or unlinked.
+ * - `conflict` — a change made on the ticket lost to a newer one made here (last writer wins).
  * @experimental
  */
-export const CASE_EVENT_TYPES = ["created", "title", "severity", "status", "assigned", "tags", "added", "removed", "merged", "merged_into", "split", "linked", "unlinked", "comment", "breach", "escalated"] as const;
+export const CASE_EVENT_TYPES = ["created", "title", "severity", "status", "assigned", "tags", "added", "removed", "merged", "merged_into", "split", "linked", "unlinked", "comment", "breach", "escalated", "ticket", "conflict"] as const;
 /** @experimental */
 export type CaseEventType = (typeof CASE_EVENT_TYPES)[number];
 
@@ -86,6 +88,41 @@ export interface CaseBreach {
 export type CaseBreachKind = CaseBreach["kind"];
 
 /**
+ * The ticketing systems a case can be kept in step with.
+ * @experimental
+ */
+export const TICKET_SYSTEMS = ["jira", "servicenow"] as const;
+/** @experimental */
+export type TicketSystem = (typeof TICKET_SYSTEMS)[number];
+
+/**
+ * A ticket a case is kept in step with (`[cases.sync]`): at most one per system.
+ * @experimental
+ */
+export interface CaseTicket {
+  system: TicketSystem;
+  /** What the API addresses: a Jira issue key, a ServiceNow `sys_id`. */
+  id: string;
+  /** What a person reads: `SEC-42`, `INC0010042`. */
+  key: string;
+  /** The ticket in the system's own UI, when known. */
+  url?: string;
+  linkedAt: string;
+  linkedBy: string;
+  /** ISO-8601: the remote update time of the newest change read from the ticket. */
+  remoteUpdatedAt?: string;
+  /** ISO-8601: when this side last pushed to or read from the ticket successfully. */
+  syncedAt?: string;
+  /** Remote comment ids already copied into the case, newest last. */
+  seen: string[];
+  /** Case comment ids already copied to the ticket, newest last. */
+  pushed: string[];
+}
+
+/** Most remote and local comment ids a ticket remembers; past it the oldest go. @experimental */
+export const MAX_TICKET_MEMORY = 200;
+
+/**
  * An explicit case.
  * @experimental
  */
@@ -127,6 +164,8 @@ export interface CaseFile {
   /** When it was last closed (`resolved` or `false_positive`). The time-to-resolve clock stops here. */
   resolvedAt?: string;
   breaches: CaseBreach[];
+  /** Tickets this case is kept in step with, at most one per system. Absent when none. */
+  tickets?: CaseTicket[];
   /** Oldest first, at most the service's `maxComments`. */
   comments: TriageComment[];
   /** Oldest first. Past the cap the oldest events rotate out and `timelineDropped` counts them. */
@@ -214,6 +253,25 @@ function cleanBreach(value: unknown): CaseBreach | undefined {
   return { kind, severity, dueAt, at, escalated: strings(v["escalated"], 16, 64) };
 }
 
+function cleanTicket(value: unknown): CaseTicket | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const v = value as Record<string, unknown>;
+  const system = typeof v["system"] === "string" && (TICKET_SYSTEMS as readonly string[]).includes(v["system"]) ? (v["system"] as TicketSystem) : undefined;
+  const id = str(v["id"], 128);
+  const key = str(v["key"], 128);
+  const linkedAt = iso(v["linkedAt"]);
+  const linkedBy = str(v["linkedBy"]);
+  if (system === undefined || id === undefined || id === "" || key === undefined || linkedAt === undefined || linkedBy === undefined) return undefined;
+  const ticket: CaseTicket = { system, id, key, linkedAt, linkedBy, seen: strings(v["seen"], MAX_TICKET_MEMORY, 128), pushed: strings(v["pushed"], MAX_TICKET_MEMORY, 128) };
+  const url = str(v["url"], 2048);
+  if (url !== undefined && /^https?:\/\//i.test(url)) ticket.url = url;
+  for (const field of ["remoteUpdatedAt", "syncedAt"] as const) {
+    const at = iso(v[field]);
+    if (at !== undefined) ticket[field] = at;
+  }
+  return ticket;
+}
+
 function cleanComment(value: unknown): TriageComment | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const v = value as Record<string, unknown>;
@@ -267,6 +325,14 @@ export function cleanCase(value: unknown): CaseFile | undefined {
     if (field !== undefined && field !== "") record[key] = field;
   }
   if (isCaseId(v["mergedInto"])) record.mergedInto = v["mergedInto"];
+  if (Array.isArray(v["tickets"])) {
+    const tickets = v["tickets"]
+      .slice(0, TICKET_SYSTEMS.length)
+      .map(cleanTicket)
+      .filter((t): t is CaseTicket => t !== undefined)
+      .filter((t, i, all) => all.findIndex((other) => other.system === t.system) === i);
+    if (tickets.length > 0) record.tickets = tickets;
+  }
   for (const key of ["acknowledgedAt", "resolvedAt"] as const) {
     const at = iso(v[key]);
     if (at !== undefined) record[key] = at;

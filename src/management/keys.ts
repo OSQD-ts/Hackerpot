@@ -31,12 +31,21 @@ import { tenantListProblem } from "../tenancy.js";
  *   is the identity four-eyes approval compares, so each person needs a key of their own.
  * - `honeytokens:read` — the planted-token inventory, without material: `/honeytokens`.
  * - `blocks:read` — what block push has on each defence's list and what waits for approval: `GET /blockpush…`.
- * - `blocks:write` — nominate, approve, reject and unblock: `POST`/`DELETE /blockpush…`. Like
+ * - `blocks:write` — nominate, approve, reject and unblock: `POST`/`DELETE /blockpush…`, and
+ *   approve, reject or cancel a playbook run's step: `POST /playbooks/runs/…`. Like
  *   `policy:write`, the key's name is the identity four-eyes approval compares.
  * - `edl:read` — the plain-text blocklist feed a firewall polls, and nothing else: `/blockpush/edl.txt`.
+ * - `admin` — everything, including the operator log, change control, the effective
+ *   configuration and any route not mapped to a scope.
+ *
+ * Any of these may also be held for a while through an approved grant (`[access]`, see
+ * `src/change-control/access.ts`) rather than by the key itself.
+ * - `tickets:sync` — ticket sync's operations: its state, a poll on demand, opening, linking and
+ *   unlinking a case's Jira issue or ServiceNow incident (`/cases/sync`, `/cases/:id/tickets`).
+ *   The inbound webhooks themselves hold no key: each is verified by its own shared secret.
  * - `admin` — everything, including the operator log and any route not mapped to a scope.
  */
-export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "triage:write", "policy:read", "policy:write", "honeytokens:read", "blocks:read", "blocks:write", "edl:read", "admin"] as const;
+export const MANAGEMENT_SCOPES = ["incidents:read", "stats:read", "ioc:read", "metrics:read", "triage:write", "policy:read", "policy:write", "honeytokens:read", "blocks:read", "blocks:write", "edl:read", "tickets:sync", "admin"] as const;
 export type ManagementScope = (typeof MANAGEMENT_SCOPES)[number];
 
 /** A structured key, as `[[management.keys]]` describes it. */
@@ -190,8 +199,13 @@ export function hasScope(key: AuthenticatedKey, scope: ManagementScope): boolean
   return key.scopes.has("admin") || key.scopes.has(scope);
 }
 
-/** What a route needs: a scope, or nothing at all (`public`, like `/health`). */
-export type RouteAccess = ManagementScope | "public";
+/**
+ * What a route needs: a scope, nothing at all (`public`, like `/health`), or any identity that
+ * authenticates whatever its scopes (`authenticated`, like asking for elevation, which is for
+ * exactly the identities that lack the scope). An `authenticated` route still refuses a
+ * tenant-bound key unless it says it filters.
+ */
+export type RouteAccess = ManagementScope | "public" | "authenticated";
 
 /**
  * What a route does for a key bound to tenants. `filtered`: the handler reads only through the
@@ -319,6 +333,16 @@ export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
   { method: "GET", path: /^\/cases\/c_[^/]+$/, access: "incidents:read" },
   { method: "PATCH", path: /^\/cases\/c_[^/]+$/, access: "triage:write" },
   { method: "POST", path: /^\/cases\/c_[^/]+\/(merge|split|links)$/, access: "triage:write" },
+  // Ticket sync (src/triage/ticket-sync.ts). The inbound webhooks are public at this layer because
+  // Jira and ServiceNow hold no management key: each delivery is verified by the system's own
+  // shared secret (HMAC, JWT or a secret header), in constant time, inside a timestamp window and
+  // against a nonce cache, and failures count against the peer like a refused key. Everything
+  // else is `tickets:sync`, refused to a tenant-bound key like the rest of the case routes.
+  { method: "POST", path: /^\/cases\/sync\/(jira|servicenow)$/, access: "public" },
+  { method: "GET", path: "/cases/sync", access: "tickets:sync" },
+  { method: "POST", path: "/cases/sync/poll", access: "tickets:sync" },
+  { method: "POST", path: /^\/cases\/c_[^/]+\/tickets$/, access: "tickets:sync" },
+  { method: "DELETE", path: /^\/cases\/c_[^/]+\/tickets\/[^/]+$/, access: "tickets:sync" },
   // Controlled policy changes (see src/management/policy-routes.ts). Reading the rules is its
   // own scope rather than stats:read: a rule can name the operator's own address ranges. One
   // policy serves every tenant of the process, so these stay refused to a bound key, reads
@@ -351,6 +375,46 @@ export const DEFAULT_ROUTE_SCOPES: readonly RouteScope[] = [
   { method: "POST", path: /^\/blockpush\/pending\/[^/]+\/(approve|reject)$/, access: "blocks:write" },
   { method: "DELETE", path: /^\/blockpush\/entries\/[^/]+$/, access: "blocks:write" },
   { method: "GET", path: "/blockpush/edl.txt", access: "edl:read" },
+  // Response playbooks (src/playbooks/routes.ts). A run can nominate a block on the shared edge and
+  // page the operator's on-call, so like block push and cases a tenant-bound key is refused. Reads
+  // carry incidents' addresses and paths, so they need incidents:read; deciding a gated step or
+  // cancelling a run acts outside the process, so it needs blocks:write, whose key name is the
+  // identity four-eyes approval compares.
+  { method: "GET", path: "/playbooks", access: "incidents:read" },
+  { method: "GET", path: "/playbooks/runs", access: "incidents:read" },
+  { method: "GET", path: /^\/playbooks\/runs\/[^/]+$/, access: "incidents:read" },
+  { method: "POST", path: /^\/playbooks\/runs\/[^/]+\/steps\/[^/]+\/(approve|reject)$/, access: "blocks:write" },
+  { method: "POST", path: /^\/playbooks\/runs\/[^/]+\/cancel$/, access: "blocks:write" },
+  // The auditor evidence bundle (src/compliance-bundle.ts): every key, operator and change of the
+  // installation, so admin, and refused to a tenant-bound key whatever its scopes.
+  { method: "GET", path: "/compliance/evidence", access: "admin" },
+  // Change control and time-limited access (src/management/change-routes.ts). Process-wide, and
+  // about who may change the process, so a tenant-bound key is refused on every one. Asking for
+  // elevation, and reading one's own requests, is for identities without admin by design; the
+  // handler shows a non-admin only its own.
+  { method: "GET", path: "/changes", access: "admin" },
+  { method: "GET", path: /^\/changes\/[^/]+$/, access: "admin" },
+  { method: "POST", path: /^\/changes\/[^/]+\/(claim|approve|reject)$/, access: "admin" },
+  { method: "GET", path: "/access/grants", access: "authenticated" },
+  { method: "POST", path: "/access/grants", access: "authenticated" },
+  { method: "GET", path: /^\/access\/grants\/[^/]+$/, access: "authenticated" },
+  { method: "POST", path: /^\/access\/grants\/[^/]+\/(approve|reject|revoke)$/, access: "admin" },
+  // The running configuration with every credential redacted, for `hackerpot config diff --live`.
+  { method: "GET", path: "/config/effective", access: "admin" },
+  // Deception kits (src/kits/routes.ts). What the honeypot pretends to be is process-wide, and a
+  // change to it is a change to every sensor's bait, so reads and writes alike are admin and a
+  // tenant-bound key is refused.
+  { method: "GET", path: "/kits", access: "admin" },
+  { method: "GET", path: "/kits/active", access: "admin" },
+  { method: "POST", path: "/kits/activate", access: "admin" },
+  { method: "POST", path: /^\/kits\/[^/]+\/(rollback|deactivate)$/, access: "admin" },
+  // Legal holds (src/holds/routes.ts). A hold is an instruction over every tenant's records (a
+  // time range or a query reaches them all) and lifting one releases them, so these are admin
+  // and refused to a tenant-bound key.
+  { method: "GET", path: "/holds", access: "admin" },
+  { method: "POST", path: "/holds", access: "admin" },
+  { method: "GET", path: /^\/holds\/[^/]+$/, access: "admin" },
+  { method: "DELETE", path: /^\/holds\/[^/]+$/, access: "admin" },
 ];
 
 /**

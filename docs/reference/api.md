@@ -142,6 +142,16 @@ See [the detectors](../detection/detectors.md) and [writing a detector](../detec
 | `exportSigma({ packs?, date?, packsOnly? })`, `SIGMA_FIELD_MAPPING` | `hackerpot rules export --format sigma` |
 | `readTar`, `writeTar` | the bounded tar reader packs are read with |
 | `RulePack`, `DetectorRule`, `RuleCondition`, `RuleTest`, `PackTestReport`, `RulesConfig` | |
+| `signBundle`, `verifyBundle`, `contentFiles`, `PACK_LIMITS`, `BundleKind` | the signing and verification rule packs and deception kits share |
+
+| Deception kits (experimental) | |
+| --- | --- |
+| `DeceptionKits`, `createDeceptionKits(config)` | the store's active set, loaded, merged and changed at runtime; `layer()` is what is served |
+| `KitStore`, `loadKit`, `loadKitSource`, `readKitSource`, `parseKit`, `kitMeta`, `parseKitRef`, `activeSetProblem` | the store on disk, and reading and validating one [kit](../detection/deception-kits.md) |
+| `buildLayer`, `byPrecedence`, `fillPlaceholders`, `kitTokenRecord`, `diffKits`, `EMPTY_LAYER` | merging active kits, and comparing two |
+| `KIT_LIMITS`, `KIT_CONTENT_TYPES`, `KIT_PLACEHOLDERS`, `KitError` | the format's limits and allowlists |
+| `handleKitRoute`, `isKitRoute` | the `/kits` routes, for an embedded management server |
+| `ProtocolOverlay` | what a kit changes about the protocol listeners (`overlay` option on each) |
 
 ## Responses
 
@@ -174,6 +184,18 @@ See [controlled policy changes](../responses/policy-changes.md).
 | `BlockConnector`, `BlockPushEntry`, `BlockPushPolicy`, `PendingBlock`, `ConnectorStats` | |
 
 See [block push](../responses/block-push.md).
+
+| Response playbooks (experimental) | |
+| --- | --- |
+| `PlaybookService`, `PlaybookRunError`, `PLAYBOOK_RUN_OUTCOMES` | starts, advances, gates and records runs off the request path |
+| `parsePlaybooks`, `parsePlaybookFile`, `loadPlaybookFiles`, `PlaybookError`, `PLAYBOOK_LIMITS`, `PLAYBOOK_STEP_KINDS`, `PLAYBOOK_PLACEHOLDERS` | the playbook file format |
+| `triggerHitOf`, `triggerMatches`, `evaluatePlaybookCondition`, `dryRunPlaybook`, `redactPlaybookValue` | matching, conditions, dry runs (`hackerpot playbooks test`), redaction |
+| `filePlaybookState`, `redisPlaybookShared` | where runs are kept, and the queue to the leader with `[cluster]` |
+| `createPlaybooks`, `playbookEffects`, `playbookProblems` | the service `[playbooks]` describes, its steps' effects, and the startup cross-check |
+| `handlePlaybookRoute`, `isPlaybookRoute` | the management routes |
+| `Playbook`, `PlaybookStep`, `PlaybookTrigger`, `PlaybookEffects`, `PlaybookRunView`, `PlaybookView`, `PlaybookDryRun` | |
+
+See [response playbooks](../responses/playbooks.md).
 
 ## State and identity
 
@@ -336,6 +358,7 @@ See [protocols](../protocols/index.md).
 | `createTriageService(config, { redis?, operatorLog?, onError? })` | `[triage]`: the store and the service, or `undefined` when off; `{ service, close() }` |
 | `createCaseService(config, triage, { operatorLog?, onError?, pagingSinks?, isLeader? })` | `[cases]`: a `CaseService` over the triage service's store, or `undefined` when off; not started |
 | `planReload` | |
+| `ChangeControl`, `AccessGrants`, `handleChangeRoute`, `diffConfigTrees`, `classifyConfigDiff`, `formatClassifiedDiff`, `reloadClassOf`, `redactConfigValue`, `CHANGE_AREAS`, `RawConfigTransform` | experimental: [change control](../operations/change-control.md): holding changes to protected areas (`plan` on the parsed TOML, `approve`, `reject`), time-limited grants, and the live configuration diff |
 | `loadResolvedConfig(options)`, `resolveConfigSecrets(config, options)` | load and resolve `file:`, `env:`, `vault:`, `aws-sm:`, `gcp-sm:`, `azure-kv:` references; `loadConfig` alone returns them as written |
 | `checkSecretReferences(config)`, `SecretResolver`, `MAX_SECRET_REFERENCES` | `hackerpot secrets check`; a resolver whose provider tokens survive between refreshes |
 | `parseSecretReference`, `isSecretReference`, `SecretReferenceError`, `SECRET_SCHEMES`, `LITERAL_PREFIX`, `MAX_REFERENCE_CHARS`, `MAX_SECRET_BYTES` | the reference grammar |
@@ -345,6 +368,7 @@ See [protocols](../protocols/index.md).
 | `applySecurityConfig`, `fipsConfigProblems`, `FIPS_MIN_HMAC_KEY_BYTES`, `SecurityConfig` | `[security]`: switch FIPS mode on from a config, or say why it cannot be |
 | `enableFipsMode`, `fipsMode`, `FipsUnavailableError`, `FIPS_TLS_CIPHERS`, `FIPS_TLS13_CIPHERSUITES`, `FIPS_ECDH_CURVES`, `FIPS_MIN_TLS_VERSION`, `FIPS_SSH_ALGORITHMS`, `FIPS_ID_TOKEN_ALGORITHMS` | [FIPS mode](../operations/fips.md), experimental |
 | `buildComplianceReport`, `renderComplianceMarkdown`, `renderComplianceHtml`, `COMPLIANCE_NOTICE`, `ComplianceReport` | the [compliance evidence](../operations/compliance.md) pack, experimental |
+| `buildEvidenceBundle`, `verifyEvidenceBundle`, `registerEvidenceSection`, `registerEvidenceCheck`, `evidenceRegistry`, `configSecretValues`, `EvidenceSection`, `EvidenceCheck`, `EvidenceRoute` | the signed [evidence bundle](../operations/compliance.md#the-evidence-bundle) and its extension points, experimental |
 | `HackerpotConfig` and every section type | |
 
 See [configuration](configuration.md#sharing-a-config-with-a-library-deployment) and [secrets](../operations/secrets.md).

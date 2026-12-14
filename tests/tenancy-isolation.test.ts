@@ -140,11 +140,20 @@ const SAMPLES: Record<string, Array<{ method?: string; path: string }>> = {
     { method: "POST", path: "/cases/c_0123456789abcdef/split" },
     { method: "POST", path: "/cases/c_0123456789abcdef/links" },
   ],
+  // Ticket sync works on cases, so it is refused to a bound key the same way; the inbound
+  // webhooks take no key at all and are verified by each system's own secret.
+  [/^\/cases\/sync\/(jira|servicenow)$/.source]: [{ method: "POST", path: "/cases/sync/jira" }, { method: "POST", path: "/cases/sync/servicenow" }],
+  "/cases/sync": [{ path: "/cases/sync" }],
+  "/cases/sync/poll": [{ method: "POST", path: "/cases/sync/poll" }],
+  [/^\/cases\/c_[^/]+\/tickets$/.source]: [{ method: "POST", path: "/cases/c_0123456789abcdef/tickets" }],
+  [/^\/cases\/c_[^/]+\/tickets\/[^/]+$/.source]: [{ method: "DELETE", path: "/cases/c_0123456789abcdef/tickets/jira" }],
   "/honeytokens": [{ path: "/honeytokens" }, { method: "POST", path: "/honeytokens" }],
   [/^\/honeytokens\/[^/]+$/.source]: [{ path: "/honeytokens/ht_aaaaaaaaaaaa" }],
   [/^\/honeytokens\/[^/]+\/retire$/.source]: [{ method: "POST", path: "/honeytokens/ht_aaaaaaaaaaaa/retire" }],
   // Describes routes, never data.
   "/openapi.json": [{ path: "/openapi.json" }],
+  // The evidence bundle describes the whole installation: refused to a bound key.
+  "/compliance/evidence": [{ path: "/compliance/evidence?framework=soc2" }],
   // Block push lists sit on the operator's edge, shared by every tenant: refused to a bound key.
   "/blockpush": [{ path: "/blockpush" }],
   "/blockpush/entries": [{ path: "/blockpush/entries" }],
@@ -152,10 +161,31 @@ const SAMPLES: Record<string, Array<{ method?: string; path: string }>> = {
   [/^\/blockpush\/pending\/[^/]+\/(approve|reject)$/.source]: [{ method: "POST", path: "/blockpush/pending/bp-1/approve" }],
   [/^\/blockpush\/entries\/[^/]+$/.source]: [{ method: "DELETE", path: `/blockpush/entries/${GLOBEX.ip}` }],
   "/blockpush/edl.txt": [{ path: "/blockpush/edl.txt" }],
+  "/playbooks": [{ path: "/playbooks" }],
+  "/playbooks/runs": [{ path: "/playbooks/runs" }],
+  [/^\/playbooks\/runs\/[^/]+$/.source]: [{ path: "/playbooks/runs/pr-1" }],
+  [/^\/playbooks\/runs\/[^/]+\/steps\/[^/]+\/(approve|reject)$/.source]: [{ method: "POST", path: "/playbooks/runs/pr-1/steps/block/approve" }],
+  [/^\/playbooks\/runs\/[^/]+\/cancel$/.source]: [{ method: "POST", path: "/playbooks/runs/pr-1/cancel" }],
+  // Change control, grants and the effective configuration are about who may change the
+  // process, which every tenant shares: refused to a bound key, the elevation request included.
+  "/changes": [{ path: "/changes" }],
+  [/^\/changes\/[^/]+$/.source]: [{ path: "/changes/ch_000000000000" }],
+  [/^\/changes\/[^/]+\/(claim|approve|reject)$/.source]: [{ method: "POST", path: "/changes/ch_000000000000/approve" }],
+  "/access/grants": [{ path: "/access/grants" }, { method: "POST", path: "/access/grants" }],
+  [/^\/access\/grants\/[^/]+$/.source]: [{ path: "/access/grants/g_000000000000" }],
+  [/^\/access\/grants\/[^/]+\/(approve|reject|revoke)$/.source]: [{ method: "POST", path: "/access/grants/g_000000000000/approve" }],
+  "/config/effective": [{ path: "/config/effective" }],
+  "/kits": [{ path: "/kits" }],
+  "/kits/active": [{ path: "/kits/active" }],
+  "/kits/activate": [{ method: "POST", path: "/kits/activate" }],
+  [/^\/kits\/[^/]+\/(rollback|deactivate)$/.source]: [{ method: "POST", path: "/kits/wiki/rollback" }, { method: "POST", path: "/kits/wiki/deactivate" }],
+  // Legal holds are the provider's, over every tenant's data: refused to a bound key.
+  "/holds": [{ path: "/holds" }, { method: "POST", path: "/holds" }],
+  [/^\/holds\/[^/]+$/.source]: [{ path: "/holds/h_0000000000000000" }, { method: "DELETE", path: "/holds/h_0000000000000000" }],
 };
 
 /** Routes that serve data shared by every tenant of a process, so a bound key is refused outright. */
-const SHARED_ROUTES = /^\/(blockpush|policy\/|cases(\?|$|\/(c_|bulk|breaches)))/;
+const SHARED_ROUTES = /^\/(blockpush|playbooks|compliance\/|policy\/|changes|access\/|config\/effective|kits|holds|cases(\?|$|\/(c_|bulk|breaches)))/;
 
 const routeKey = (path: string | RegExp): string => (typeof path === "string" ? path : path.source);
 

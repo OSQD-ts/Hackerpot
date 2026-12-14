@@ -1,0 +1,58 @@
+# A proven attacker: look it up, open a case, ask for an edge block (a person approves),
+# and tell the SOAR. Needs [cases], [blockpush], [reputation] and
+# [playbooks] webhook_hosts = ["soar.example.com"].
+#
+#   hackerpot playbooks test examples/playbooks/proof-to-edge.toml \
+#     --hit '{"ip":"203.0.113.7","detectors":["aws-credentials"],"proof":true,"totalScore":80}' \
+#     --assume lookup.reputation=malicious
+
+[[playbooks]]
+name = "proof-to-edge"
+description = "Proof from a source: case, edge block after approval, SOAR notified."
+
+[playbooks.trigger]
+proof = true
+dedup_by = "source"
+dedup = "6h"
+
+[[playbooks.steps]]
+id = "lookup"
+kind = "enrich"
+timeout = "15s"
+on_failure = "continue"
+
+[[playbooks.steps]]
+id = "open"
+kind = "case"
+title = "Proof from {ip}: {detectors}"
+severity = "high"
+tags = ["playbook", "proof"]
+retries = 2
+
+[[playbooks.steps]]
+id = "known-bad"
+kind = "condition"
+field = "steps.lookup.reputation"
+equals = "malicious"
+else = "continue"
+
+[[playbooks.steps]]
+id = "note"
+kind = "case"
+action = "comment"
+text = "Third parties already list {ip} as malicious; nominating it for the edge."
+only_if = "known-bad"
+
+[[playbooks.steps]]
+id = "block"
+kind = "block"
+reason = "Proof from {ip} on {path} (incident {incident}), via playbook {playbook}."
+approval = true
+
+[[playbooks.steps]]
+id = "soar"
+kind = "webhook"
+url = "https://soar.example.com/hooks/hackerpot"
+retries = 3
+retry_delay = "30s"
+on_failure = "continue"

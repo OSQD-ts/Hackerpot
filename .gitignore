@@ -16,3 +16,6 @@ CLAUDE.md
 
 # Integration-suite state: TLS material, collector output (scripts/integration-up.sh)
 .integration/
+
+# Soak-run reports (npm run soak)
+.soak/

@@ -19,6 +19,7 @@ import type { HitStore, SubjectErasure, SubjectExport } from "../types.js";
 import { canonicalAddress, type Pseudonymizer } from "./pseudonym.js";
 import { inTenantScope } from "../tenancy.js";
 import type { TriageRecord } from "../triage/types.js";
+import { matchesHold, type HoldCheck } from "../holds/index.js";
 
 /**
  * Analysts' notes that can name an address: triage records and suppressions. `TriageService`
@@ -66,6 +67,12 @@ export interface SubjectRequestsOptions {
   onPrivacyAction?: (event: PrivacyActionEvent) => void;
   /** Where "now" comes from. Default `Date.now`. */
   now?: () => number;
+  /**
+   * Legal holds: an erasure that would reach a held record, or names an address a hold names, is
+   * refused with `SubjectHoldError` until the hold is lifted. Exports are unaffected.
+   * @experimental
+   */
+  holds?: HoldCheck | undefined;
 }
 
 /** The answer to an access request. */
@@ -108,6 +115,22 @@ export class SubjectScopeError extends Error {
   override name = "SubjectScopeError";
 }
 
+/**
+ * Thrown when an erasure would remove records a legal hold keeps, so a route can answer 409. The
+ * erasure is refused whole: a hold is lifted deliberately, by somebody who can say why, and only
+ * then can the erasure run.
+ * @experimental
+ */
+export class SubjectHoldError extends Error {
+  override name = "SubjectHoldError";
+  constructor(
+    message: string,
+    readonly holds: string[],
+  ) {
+    super(message);
+  }
+}
+
 /** Who asked, and for a tenant-bound requester the tenants whose records it may reach. */
 export interface SubjectRequestOptions {
   by?: string;
@@ -123,6 +146,7 @@ export class SubjectRequests {
   private readonly triage: SubjectNotes | undefined;
   private readonly onPrivacyAction: ((event: PrivacyActionEvent) => void) | undefined;
   private readonly now: () => number;
+  private readonly holds: HoldCheck | undefined;
 
   constructor(options: SubjectRequestsOptions) {
     this.store = options.store;
@@ -131,6 +155,30 @@ export class SubjectRequests {
     this.triage = options.triage;
     this.onPrivacyAction = options.onPrivacyAction;
     this.now = options.now ?? Date.now;
+    this.holds = options.holds;
+  }
+
+  /**
+   * Refuses with `SubjectHoldError` when a legal hold keeps any of this address's records: one that
+   * names the address, or one whose other selectors (a time range, a case, a query) cover a record
+   * the stores hold for it. A store that cannot show an address's records, or answers a truncated
+   * export, cannot prove the erasure misses every held record, so a hold that does not name the
+   * address refuses it too.
+   */
+  private async checkHolds(ip: string): Promise<void> {
+    const holds = this.holds;
+    if (!holds?.hasActive()) return;
+    const naming = holds.holdsNaming(ip);
+    const refuse = (ids: string[]): never => {
+      throw new SubjectHoldError(`this address's records are under legal hold (${ids.join(", ")}); erasure is refused until the hold is lifted (DELETE /holds/<id> or hackerpot holds lift <id>)`, ids);
+    };
+    if (naming.length > 0) refuse(naming);
+    if (!this.store.exportSubject) refuse(holds.active().map((hold) => hold.id));
+    const parts = await this.store.exportSubject!(ip);
+    const ids = new Set<string>();
+    for (const part of parts) for (const hit of part.hits) for (const hold of holds.active()) if (matchesHold(hold, hit)) ids.add(hold.id);
+    if (ids.size === 0 && parts.some((part) => part.truncated)) for (const hold of holds.active()) ids.add(hold.id);
+    if (ids.size > 0) refuse([...ids]);
   }
 
   /** The address in its one canonical spelling. Refuses anything that is not an IP address. */
@@ -178,6 +226,7 @@ export class SubjectRequests {
         throw new SubjectScopeError("this address also has records outside the tenants this request may reach; the erasure must be made by the provider");
       }
     }
+    await this.checkHolds(ip);
     const errors: string[] = [];
     let stores: SubjectErasure[] = [];
     if (this.store.eraseSubject) {

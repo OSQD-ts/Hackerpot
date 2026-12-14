@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { HackerpotConfig } from "./config/schema.js";
 import { buildPseudonymizer, fileEncryption } from "./config/build.js";
 import { fipsMode } from "./internal/fips.js";
+import { chronicleEndpoint } from "./notify/chronicle.js";
 import { rotatedOperatorLogs, verifyOperatorLog, type OperatorLogEntry, type OperatorLogVerification } from "./oplog.js";
 import { configHash } from "./sensor.js";
 import { fileKeyId, parseFileKey } from "./stores/cipher.js";
@@ -234,7 +235,7 @@ function readEntries(files: readonly string[]): OperatorLogEntry[] {
 }
 
 function retentionEvidence(config: HackerpotConfig): RetentionEvidence[] {
-  const { memory, file, redis, elastic } = config.store;
+  const { memory, file, redis, elastic, postgres, clickhouse } = config.store;
   const fileEnabled = file.enabled;
   const filePolicy = [
     file.maxBytes > 0 ? `rotate at ${file.maxBytes} bytes` : "no rotation",
@@ -251,6 +252,16 @@ function retentionEvidence(config: HackerpotConfig): RetentionEvidence[] {
       retentionSeconds: elastic.retentionSeconds,
       policy: elastic.retentionSeconds > 0 ? `${duration(elastic.retentionSeconds)}${elastic.ilm ? " (ILM policy)" : " (delete-by-query sweep)"}` : "kept until deleted",
     },
+    {
+      store: "postgres",
+      enabled: postgres.enabled,
+      retentionSeconds: postgres.retentionSeconds,
+      policy:
+        postgres.retentionSeconds > 0
+          ? `${duration(postgres.retentionSeconds)}${config.sensor.tenant !== "" ? " (this tenant's rows deleted)" : ` (whole ${postgres.partition} partitions dropped, so up to one ${postgres.partition} longer)`}`
+          : "kept until deleted",
+    },
+    { store: "clickhouse", enabled: clickhouse.enabled, retentionSeconds: clickhouse.retentionSeconds, policy: clickhouse.retentionSeconds > 0 ? `${duration(clickhouse.retentionSeconds)} (table TTL)` : "kept until deleted" },
   ];
 }
 
@@ -310,9 +321,16 @@ function inTransit(config: HackerpotConfig): ChannelEvidence[] {
   };
   url("splunk", config.splunk.enabled, config.splunk.url);
   channels.push({ channel: "kafka", enabled: config.kafka.enabled, transport: !config.kafka.enabled ? "off" : config.kafka.ssl.enabled ? "tls" : "plaintext", detail: config.kafka.enabled ? `${config.kafka.brokers.length} broker(s), SASL ${config.kafka.sasl.mechanism}` : "" });
+  url("sentinel", config.sentinel.enabled, config.sentinel.endpoint);
+  url("chronicle", config.chronicle.enabled, config.chronicle.endpoint !== "" ? config.chronicle.endpoint : chronicleEndpoint(config.chronicle.region));
   url("otel", config.otel.enabled, config.otel.endpoint);
   url("store: redis", config.store.redis.enabled, config.store.redis.url);
   url("store: elastic", config.store.elastic.enabled, config.store.elastic.node);
+  const pg = config.store.postgres;
+  // TLS here is the store's own `tls`, or `sslmode` in the URL, which the driver honours.
+  const pgTls = pg.tls || /[?&]sslmode=(?:require|verify-ca|verify-full)\b/i.test(pg.url);
+  channels.push({ channel: "store: postgres", enabled: pg.enabled, transport: !pg.enabled ? "off" : pgTls ? "tls" : urlTransport(pg.url), detail: pg.enabled ? `${origin(pg.url)}${pg.tls && !pg.tlsVerify ? ", certificate NOT verified" : ""}` : "" });
+  url("store: clickhouse", config.store.clickhouse.enabled, config.store.clickhouse.url);
   const hooks = [...config.webhooks, ...config.management.webhooks];
   hooks.forEach((hook, index) => url(`webhook ${index + 1}`, true, hook.url));
   config.intel.feeds.forEach((feed, index) => url(`intel feed ${index + 1}`, config.intel.enabled, feed));
@@ -323,7 +341,7 @@ function inTransit(config: HackerpotConfig): ChannelEvidence[] {
 }
 
 function atRest(config: HackerpotConfig): AtRestEvidence[] {
-  const { file, redis, elastic } = config.store;
+  const { file, redis, elastic, postgres } = config.store;
   const pseudonymized = config.privacy.pseudonymize;
   const rows: AtRestEvidence[] = [];
   let fileDetail = "";
@@ -344,6 +362,9 @@ function atRest(config: HackerpotConfig): AtRestEvidence[] {
   });
   rows.push({ store: "redis", enabled: redis.enabled, status: !redis.enabled ? "off" : "delegated", detail: redis.enabled ? `the Redis server's own encryption${pseudonymized ? "; addresses pseudonymized" : ""}` : "" });
   rows.push({ store: "elastic", enabled: elastic.enabled, status: !elastic.enabled ? "off" : "delegated", detail: elastic.enabled ? `the cluster's own encryption${pseudonymized ? "; addresses pseudonymized" : ""}` : "" });
+  rows.push({ store: "postgres", enabled: postgres.enabled, status: !postgres.enabled ? "off" : "delegated", detail: postgres.enabled ? `the database server's own encryption${pseudonymized ? "; addresses pseudonymized" : ""}` : "" });
+  const clickhouse = config.store.clickhouse;
+  rows.push({ store: "clickhouse", enabled: clickhouse.enabled, status: !clickhouse.enabled ? "off" : "delegated", detail: clickhouse.enabled ? `the server's own encryption${pseudonymized ? "; addresses pseudonymized" : ""}` : "" });
   rows.push({ store: "operator log", enabled: config.oplog.enabled, status: !config.oplog.enabled ? "off" : "plaintext", detail: config.oplog.enabled ? "hash-chained for integrity, not encrypted; holds no captured traffic" : "" });
   return rows;
 }

@@ -19,6 +19,7 @@ exactly as a bad key in the file would be.
 | Variable | Overrides | Notes |
 | --- | --- | --- |
 | `HACKERPOT_CONFIG` | — | path to the TOML file; an explicitly named missing file is an error |
+| `HACKERPOT_EVIDENCE_HMAC_SECRET` | — | for `hackerpot report evidence`: the HMAC key that signs a bundle when neither `--key` nor `[compliance]` names one, and that `report evidence verify` checks an HMAC-signed bundle with. See [the evidence bundle](../operations/compliance.md#the-evidence-bundle) |
 | `HACKERPOT_FIPS` | `[security] fips` | [FIPS mode](../operations/fips.md); prefixed because it changes which algorithms run at all |
 | `PORT` | `[server] port` | 0–65535 |
 | `HOST` | `[server] host` | |
@@ -128,6 +129,8 @@ The tokens and passwords belong here rather than in a file baked into an image.
 | `SPLUNK_HEC_TOKEN` | `[splunk] token` | required when the Splunk sink is enabled, from here or the file |
 | `KAFKA_BROKERS` | `[kafka] brokers` | comma-separated `host:port`; enables the Kafka sink when non-empty |
 | `KAFKA_SASL_PASSWORD` | `[kafka.sasl] password` | required with a SASL mechanism, from here or the file |
+| `SENTINEL_CLIENT_SECRET` | `[sentinel] client_secret` | required when the Sentinel sink is enabled, from here or the file |
+| `CHRONICLE_PRIVATE_KEY` | `[chronicle] private_key` | the service account's PEM key; `\n` is read as a newline |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `[otel] endpoint` | **fallback**: used only when the file leaves it empty, and never enables the exporter on its own |
 | `OTEL_EXPORTER_OTLP_HEADERS` | `[otel] headers` | **fallback**: `key=value,key2=value2`, values percent-decoded; used only when the file sets no headers |
 

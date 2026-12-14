@@ -101,4 +101,5 @@ if any action failed. For custom actions: `checkResponseActions(actions, { budge
 - [Writing a policy](policy.md) — replacing the ladder
 - [Controlled policy changes](policy-changes.md) — versions, four-eyes approval, rollback
 - [Block push](block-push.md) — proven attackers onto your own edge's blocklists
+- [Response playbooks](playbooks.md) — ordered steps after an incident: enrich, case, block, page, approve
 - [Writing a response](writing-a-response.md)

@@ -4,24 +4,59 @@
 
 Every symbol each published entry exports, as the emitted declarations describe it. Comments are left out, so documentation changes do not show here; a change to any line below is a change to the public API.
 
-1339 exports across 6 entries.
+1713 exports across 6 entries.
 
 ### Experimental
 
 Not covered by semver: may change in a minor release (docs/start/stability.md).
 
+- @osqd/hackerpot: ARCHIVE_GENESIS
+- @osqd/hackerpot: ARCHIVE_MANIFEST_FORMAT
+- @osqd/hackerpot: ARCHIVE_STATE_FORMAT
+- @osqd/hackerpot: AZURE_STORAGE_VERSION
 - @osqd/hackerpot: AbuseIpdbOptions
+- @osqd/hackerpot: AccessConfig
+- @osqd/hackerpot: AccessGrant
+- @osqd/hackerpot: AccessGrants
+- @osqd/hackerpot: AccessGrantsOptions
+- @osqd/hackerpot: ActiveHold
+- @osqd/hackerpot: AlertChannel
 - @osqd/hackerpot: AnchorVerification
+- @osqd/hackerpot: ArchiveAzureConfig
+- @osqd/hackerpot: ArchiveChain
+- @osqd/hackerpot: ArchiveConfig
+- @osqd/hackerpot: ArchiveDependencies
+- @osqd/hackerpot: ArchiveEncryption
+- @osqd/hackerpot: ArchiveEntry
+- @osqd/hackerpot: ArchiveGcsConfig
+- @osqd/hackerpot: ArchiveKeyring
+- @osqd/hackerpot: ArchiveKeyringOptions
+- @osqd/hackerpot: ArchiveManifest
+- @osqd/hackerpot: ArchiveParts
+- @osqd/hackerpot: ArchiveS3Config
+- @osqd/hackerpot: ArchiveService
+- @osqd/hackerpot: ArchiveServiceOptions
+- @osqd/hackerpot: ArchiveSignatureAlgorithm
+- @osqd/hackerpot: ArchiveSigner
+- @osqd/hackerpot: ArchiveStats
+- @osqd/hackerpot: ArchiveVerifier
+- @osqd/hackerpot: ArchivedRecords
 - @osqd/hackerpot: AtRestEvidence
 - @osqd/hackerpot: AwsBlockPushConfig
 - @osqd/hackerpot: AwsIpSetRef
 - @osqd/hackerpot: AwsSecretsConfig
 - @osqd/hackerpot: AwsWafConnectorOptions
+- @osqd/hackerpot: AzureBlobTargetOptions
 - @osqd/hackerpot: AzureBlockPushConfig
 - @osqd/hackerpot: AzureSecretsConfig
 - @osqd/hackerpot: AzureWafConnectorOptions
 - @osqd/hackerpot: BACKUP_FORMAT
 - @osqd/hackerpot: BLOCK_PUSH_SPECIAL_RANGES
+- @osqd/hackerpot: BackupConfig
+- @osqd/hackerpot: BackupDrillConfig
+- @osqd/hackerpot: BackupDrillCounters
+- @osqd/hackerpot: BackupDrillScheduler
+- @osqd/hackerpot: BackupDrillSchedulerOptions
 - @osqd/hackerpot: BackupHeader
 - @osqd/hackerpot: BackupManifest
 - @osqd/hackerpot: BackupOptions
@@ -29,6 +64,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: BackupPartSummary
 - @osqd/hackerpot: BackupRedis
 - @osqd/hackerpot: BackupResult
+- @osqd/hackerpot: BackupStatePart
 - @osqd/hackerpot: BlockConnector
 - @osqd/hackerpot: BlockPushConfig
 - @osqd/hackerpot: BlockPushConnectorSetup
@@ -43,12 +79,19 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: BlockPushRouteAnswer
 - @osqd/hackerpot: BlockPushRouteRequest
 - @osqd/hackerpot: BlockPushService
+- @osqd/hackerpot: BundleKind
 - @osqd/hackerpot: CASE_LIMITS
 - @osqd/hackerpot: CASE_SEVERITIES
+- @osqd/hackerpot: CHANGE_AREAS
+- @osqd/hackerpot: CHANGE_AREA_DEFINITIONS
+- @osqd/hackerpot: CHRONICLE_REGIONS
+- @osqd/hackerpot: CLICKHOUSE_IDENTIFIER
+- @osqd/hackerpot: CLICKHOUSE_MIGRATIONS
 - @osqd/hackerpot: COMPLIANCE_NOTICE
 - @osqd/hackerpot: CaseBreach
 - @osqd/hackerpot: CaseBreachEntry
 - @osqd/hackerpot: CaseBreachNotice
+- @osqd/hackerpot: CaseChange
 - @osqd/hackerpot: CaseEscalationTarget
 - @osqd/hackerpot: CaseEvent
 - @osqd/hackerpot: CaseFile
@@ -67,17 +110,59 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: CaseSlaState
 - @osqd/hackerpot: CaseSlaTarget
 - @osqd/hackerpot: CaseSummary
+- @osqd/hackerpot: CaseSyncCommonConfig
+- @osqd/hackerpot: CaseSyncConfig
+- @osqd/hackerpot: CaseSyncJiraConfig
+- @osqd/hackerpot: CaseSyncServiceNowConfig
+- @osqd/hackerpot: CaseSyncState
+- @osqd/hackerpot: CaseTicket
+- @osqd/hackerpot: CaseTicketSync
+- @osqd/hackerpot: CaseTicketSyncOptions
 - @osqd/hackerpot: CasesConfig
+- @osqd/hackerpot: ChangeActor
+- @osqd/hackerpot: ChangeApproval
+- @osqd/hackerpot: ChangeArea
+- @osqd/hackerpot: ChangeAreaDefinition
+- @osqd/hackerpot: ChangeControl
+- @osqd/hackerpot: ChangeControlConfig
+- @osqd/hackerpot: ChangeControlError
+- @osqd/hackerpot: ChangeControlOptions
+- @osqd/hackerpot: ChangeDecision
+- @osqd/hackerpot: ChangePlan
+- @osqd/hackerpot: ChangeProposer
+- @osqd/hackerpot: ChangeRouteAnswer
+- @osqd/hackerpot: ChangeRouteDependencies
+- @osqd/hackerpot: ChangeRouteRequest
+- @osqd/hackerpot: ChangeStatus
+- @osqd/hackerpot: ChangeView
 - @osqd/hackerpot: ChannelEvidence
+- @osqd/hackerpot: ChronicleConfig
+- @osqd/hackerpot: ChronicleMode
+- @osqd/hackerpot: ChronicleSink
+- @osqd/hackerpot: ChronicleSinkOptions
+- @osqd/hackerpot: ClassifiedDiffEntry
+- @osqd/hackerpot: ClickHouseEngine
+- @osqd/hackerpot: ClickHouseEraseMode
+- @osqd/hackerpot: ClickHouseMigration
+- @osqd/hackerpot: ClickHouseNames
+- @osqd/hackerpot: ClickHouseStore
+- @osqd/hackerpot: ClickHouseStoreConfig
+- @osqd/hackerpot: ClickHouseStoreOptions
+- @osqd/hackerpot: ClickHouseStoreStats
+- @osqd/hackerpot: ClickHouseTimelineBucket
+- @osqd/hackerpot: ClickHouseTopDimension
+- @osqd/hackerpot: ClickHouseTopEntry
 - @osqd/hackerpot: CloudflareBlockPushConfig
 - @osqd/hackerpot: CloudflareConnectorOptions
 - @osqd/hackerpot: ClusterConfig
 - @osqd/hackerpot: ClusterCoordinator
 - @osqd/hackerpot: ClusterCounters
 - @osqd/hackerpot: ClusterStats
+- @osqd/hackerpot: ComplianceConfig
 - @osqd/hackerpot: ComplianceControl
 - @osqd/hackerpot: ComplianceReport
 - @osqd/hackerpot: ComplianceReportOptions
+- @osqd/hackerpot: ConfigDiffEntry
 - @osqd/hackerpot: ConnectorStats
 - @osqd/hackerpot: ControlReference
 - @osqd/hackerpot: CreatedHoneytoken
@@ -85,21 +170,59 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: DEFAULT_MANAGEMENT_JWT_ALGORITHMS
 - @osqd/hackerpot: DEFAULT_MAX_VERSIONS
 - @osqd/hackerpot: DEFAULT_PROPOSAL_TTL_MS
+- @osqd/hackerpot: DELIVERY_BUCKETS_SECONDS
 - @osqd/hackerpot: DOWN_AFTER_MS
 - @osqd/hackerpot: DRAFT_DEFAULTS
+- @osqd/hackerpot: DRILL_SCRUBBED_ENV
 - @osqd/hackerpot: DashboardSamlOptions
 - @osqd/hackerpot: DashboardScimOptions
 - @osqd/hackerpot: DataKeyEntry
 - @osqd/hackerpot: DataKeyFile
 - @osqd/hackerpot: DataKeyResolution
+- @osqd/hackerpot: DeceptionKit
+- @osqd/hackerpot: DeceptionKits
+- @osqd/hackerpot: DeceptionKitsOptions
+- @osqd/hackerpot: DeceptionLayer
 - @osqd/hackerpot: DetectorRule
+- @osqd/hackerpot: DiffClass
 - @osqd/hackerpot: DocumentTokenOptions
 - @osqd/hackerpot: DriftFinding
+- @osqd/hackerpot: DrillCheck
+- @osqd/hackerpot: DrillLauncher
+- @osqd/hackerpot: DrillLayout
+- @osqd/hackerpot: DrillOptions
+- @osqd/hackerpot: DrillProcess
+- @osqd/hackerpot: DrillResult
+- @osqd/hackerpot: EMPTY_LAYER
+- @osqd/hackerpot: EVIDENCE_FORMAT
+- @osqd/hackerpot: EVIDENCE_FRAMEWORKS
 - @osqd/hackerpot: EdlBlockPushConfig
 - @osqd/hackerpot: EdlConnector
 - @osqd/hackerpot: EdlConnectorOptions
 - @osqd/hackerpot: EdlFeed
+- @osqd/hackerpot: EffectiveConfigView
 - @osqd/hackerpot: EnableFipsOptions
+- @osqd/hackerpot: EntraTokenOptions
+- @osqd/hackerpot: EntraTokenSource
+- @osqd/hackerpot: EvidenceAlgorithm
+- @osqd/hackerpot: EvidenceAnswer
+- @osqd/hackerpot: EvidenceBundle
+- @osqd/hackerpot: EvidenceBundleOptions
+- @osqd/hackerpot: EvidenceCheck
+- @osqd/hackerpot: EvidenceCheckResult
+- @osqd/hackerpot: EvidenceContext
+- @osqd/hackerpot: EvidenceControlRow
+- @osqd/hackerpot: EvidenceFramework
+- @osqd/hackerpot: EvidenceIndex
+- @osqd/hackerpot: EvidenceOperatorLog
+- @osqd/hackerpot: EvidenceProvider
+- @osqd/hackerpot: EvidenceRequest
+- @osqd/hackerpot: EvidenceRoute
+- @osqd/hackerpot: EvidenceSection
+- @osqd/hackerpot: EvidenceSigner
+- @osqd/hackerpot: EvidenceStatus
+- @osqd/hackerpot: EvidenceVerification
+- @osqd/hackerpot: EvidenceVerifyOptions
 - @osqd/hackerpot: ExclusiveRunner
 - @osqd/hackerpot: FAKE_AWS_ACCOUNT_ID
 - @osqd/hackerpot: FIPS_ECDH_CURVES
@@ -119,11 +242,31 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: FleetMember
 - @osqd/hackerpot: FleetReport
 - @osqd/hackerpot: GcpSecretsConfig
+- @osqd/hackerpot: GcsTargetOptions
 - @osqd/hackerpot: GenerateHoneytokenOptions
 - @osqd/hackerpot: GeneratedHoneytoken
+- @osqd/hackerpot: GoogleServiceAccount
+- @osqd/hackerpot: GoogleServiceAccountTokenSource
+- @osqd/hackerpot: GoogleTokenOptions
+- @osqd/hackerpot: GrantStatus
 - @osqd/hackerpot: GreyNoiseOptions
+- @osqd/hackerpot: HOLDS_FILE_FORMAT
 - @osqd/hackerpot: HONEYTOKEN_KINDS
 - @osqd/hackerpot: HitSource
+- @osqd/hackerpot: HitSummary
+- @osqd/hackerpot: HitSummaryScope
+- @osqd/hackerpot: HoldCaseMembers
+- @osqd/hackerpot: HoldCheck
+- @osqd/hackerpot: HoldError
+- @osqd/hackerpot: HoldQuery
+- @osqd/hackerpot: HoldRouteAnswer
+- @osqd/hackerpot: HoldRouteRequest
+- @osqd/hackerpot: HoldSelector
+- @osqd/hackerpot: HoldService
+- @osqd/hackerpot: HoldServiceOptions
+- @osqd/hackerpot: HoldState
+- @osqd/hackerpot: HoldView
+- @osqd/hackerpot: HoldsConfig
 - @osqd/hackerpot: HoneytokenAdmin
 - @osqd/hackerpot: HoneytokenGenerateError
 - @osqd/hackerpot: HoneytokenHitInfo
@@ -143,9 +286,31 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: JiraDeployment
 - @osqd/hackerpot: JiraSink
 - @osqd/hackerpot: JiraSinkOptions
+- @osqd/hackerpot: JiraSyncOptions
+- @osqd/hackerpot: JiraTicketConnector
+- @osqd/hackerpot: KIT_CONTENT_TYPES
+- @osqd/hackerpot: KIT_LIMITS
+- @osqd/hackerpot: KIT_PLACEHOLDERS
 - @osqd/hackerpot: KMS_SCHEMES
 - @osqd/hackerpot: KeyEvidence
 - @osqd/hackerpot: KeyService
+- @osqd/hackerpot: KitBanners
+- @osqd/hackerpot: KitCounters
+- @osqd/hackerpot: KitDiff
+- @osqd/hackerpot: KitError
+- @osqd/hackerpot: KitHoneytoken
+- @osqd/hackerpot: KitListing
+- @osqd/hackerpot: KitRecord
+- @osqd/hackerpot: KitReloadReport
+- @osqd/hackerpot: KitRoute
+- @osqd/hackerpot: KitRouteAnswer
+- @osqd/hackerpot: KitRouteRequest
+- @osqd/hackerpot: KitShellFile
+- @osqd/hackerpot: KitStore
+- @osqd/hackerpot: KitStoreState
+- @osqd/hackerpot: KitVerifyOptions
+- @osqd/hackerpot: KitVersionRecord
+- @osqd/hackerpot: KitsConfig
 - @osqd/hackerpot: KmsReference
 - @osqd/hackerpot: KmsScheme
 - @osqd/hackerpot: LEASE_LIMITS
@@ -154,6 +319,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: LITERAL_PREFIX
 - @osqd/hackerpot: LeaseGrant
 - @osqd/hackerpot: LeaseRedisClient
+- @osqd/hackerpot: LegalHold
 - @osqd/hackerpot: LiveEvidence
 - @osqd/hackerpot: MANAGEMENT_API_PREFIX
 - @osqd/hackerpot: MANAGEMENT_API_VERSION
@@ -161,12 +327,19 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: MANAGEMENT_OPERATIONS
 - @osqd/hackerpot: MANAGEMENT_SCHEMAS
 - @osqd/hackerpot: MAX_APPROVERS
+- @osqd/hackerpot: MAX_ARCHIVE_INDEX
+- @osqd/hackerpot: MAX_ARCHIVE_MANIFESTS
 - @osqd/hackerpot: MAX_BACKUP_REDIS_BYTES
 - @osqd/hackerpot: MAX_BACKUP_REDIS_KEYS
+- @osqd/hackerpot: MAX_BACKUP_STATE_BYTES
 - @osqd/hackerpot: MAX_BLOCK_PUSH_ENTRIES
 - @osqd/hackerpot: MAX_BLOCK_PUSH_PENDING
 - @osqd/hackerpot: MAX_COUNTED_TENANTS
 - @osqd/hackerpot: MAX_DATA_KEYS
+- @osqd/hackerpot: MAX_DIFF_ENTRIES
+- @osqd/hackerpot: MAX_EVIDENCE_OPLOG_ENTRIES
+- @osqd/hackerpot: MAX_HOLDS
+- @osqd/hackerpot: MAX_HOLD_MEMBERS
 - @osqd/hackerpot: MAX_HONEYTOKENS
 - @osqd/hackerpot: MAX_HONEYTOKEN_FIELD_CHARS
 - @osqd/hackerpot: MAX_KEPT_PROPOSALS
@@ -194,6 +367,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: ManagementOperation
 - @osqd/hackerpot: ManagementRateLimitOptions
 - @osqd/hackerpot: ManagementRateLimiter
+- @osqd/hackerpot: ManifestCheck
 - @osqd/hackerpot: MemoryHoneytokenRegistry
 - @osqd/hackerpot: MemoryPolicyHistory
 - @osqd/hackerpot: MemoryScimStore
@@ -201,8 +375,15 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: MemoryTriageStoreOptions
 - @osqd/hackerpot: MergedSourceMember
 - @osqd/hackerpot: MergedSourceOptions
+- @osqd/hackerpot: NO_HOLDS
+- @osqd/hackerpot: NotifySinkOptions
 - @osqd/hackerpot: OPEN_TRIAGE_STATUSES
 - @osqd/hackerpot: OPSGENIE_URLS
+- @osqd/hackerpot: ObjectHttpRequest
+- @osqd/hackerpot: ObjectHttpResponse
+- @osqd/hackerpot: ObjectRetention
+- @osqd/hackerpot: ObjectTarget
+- @osqd/hackerpot: OldestRecord
 - @osqd/hackerpot: OperatorLogAnchor
 - @osqd/hackerpot: OperatorLogAnchorOptions
 - @osqd/hackerpot: OperatorLogAnchorRecord
@@ -215,7 +396,12 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: OpsgenieSinkOptions
 - @osqd/hackerpot: OtlpExporter
 - @osqd/hackerpot: OtlpExporterOptions
+- @osqd/hackerpot: PACK_LIMITS
 - @osqd/hackerpot: PAGERDUTY_EVENTS_URL
+- @osqd/hackerpot: PLAYBOOK_LIMITS
+- @osqd/hackerpot: PLAYBOOK_PLACEHOLDERS
+- @osqd/hackerpot: PLAYBOOK_RUN_OUTCOMES
+- @osqd/hackerpot: PLAYBOOK_STEP_KINDS
 - @osqd/hackerpot: PackAlgorithm
 - @osqd/hackerpot: PackManifest
 - @osqd/hackerpot: PackSignature
@@ -241,6 +427,34 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: PagingSinkStats
 - @osqd/hackerpot: PendingBlock
 - @osqd/hackerpot: PendingBlockView
+- @osqd/hackerpot: PlaceholderValues
+- @osqd/hackerpot: Playbook
+- @osqd/hackerpot: PlaybookCondition
+- @osqd/hackerpot: PlaybookDependencies
+- @osqd/hackerpot: PlaybookDryRun
+- @osqd/hackerpot: PlaybookDryRunStep
+- @osqd/hackerpot: PlaybookEffects
+- @osqd/hackerpot: PlaybookError
+- @osqd/hackerpot: PlaybookOnFailure
+- @osqd/hackerpot: PlaybookRedisClient
+- @osqd/hackerpot: PlaybookRouteAnswer
+- @osqd/hackerpot: PlaybookRouteRequest
+- @osqd/hackerpot: PlaybookRunError
+- @osqd/hackerpot: PlaybookRunStatus
+- @osqd/hackerpot: PlaybookRunView
+- @osqd/hackerpot: PlaybookSecrets
+- @osqd/hackerpot: PlaybookService
+- @osqd/hackerpot: PlaybookServiceOptions
+- @osqd/hackerpot: PlaybookSharedQueue
+- @osqd/hackerpot: PlaybookStateBackend
+- @osqd/hackerpot: PlaybookStep
+- @osqd/hackerpot: PlaybookStepKind
+- @osqd/hackerpot: PlaybookStepStatus
+- @osqd/hackerpot: PlaybookStepView
+- @osqd/hackerpot: PlaybookTrigger
+- @osqd/hackerpot: PlaybookTriggerHit
+- @osqd/hackerpot: PlaybookView
+- @osqd/hackerpot: PlaybooksConfig
 - @osqd/hackerpot: PolicyActor
 - @osqd/hackerpot: PolicyChangeError
 - @osqd/hackerpot: PolicyChangeSettings
@@ -262,10 +476,16 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: ProposalOutcome
 - @osqd/hackerpot: ProposalStatus
 - @osqd/hackerpot: ProposalView
+- @osqd/hackerpot: ProtocolDeception
+- @osqd/hackerpot: ProtocolOverlay
 - @osqd/hackerpot: ProviderLimits
+- @osqd/hackerpot: PutObjectOptions
+- @osqd/hackerpot: REQUEST_BUCKETS_SECONDS
 - @osqd/hackerpot: RESIDENCY_SECTIONS
+- @osqd/hackerpot: RETENTION_GRACE_SECONDS
 - @osqd/hackerpot: RULE_LIMITS
 - @osqd/hackerpot: RateDecision
+- @osqd/hackerpot: RawConfigTransform
 - @osqd/hackerpot: RedisHoneytokenRegistry
 - @osqd/hackerpot: RedisHoneytokenRegistryOptions
 - @osqd/hackerpot: RedisLeaseCoordinator
@@ -275,6 +495,9 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: RedisScimStoreOptions
 - @osqd/hackerpot: RedisTriageStore
 - @osqd/hackerpot: RedisTriageStoreOptions
+- @osqd/hackerpot: RemoteApplyResult
+- @osqd/hackerpot: RemoteCaseChange
+- @osqd/hackerpot: RemoteSnapshot
 - @osqd/hackerpot: ReputationClass
 - @osqd/hackerpot: ReputationProvider
 - @osqd/hackerpot: ReputationProviderId
@@ -300,12 +523,16 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: RuleTestRequest
 - @osqd/hackerpot: RuleTestResult
 - @osqd/hackerpot: RulesConfig
+- @osqd/hackerpot: S3TargetOptions
 - @osqd/hackerpot: SECRET_SCHEMES
+- @osqd/hackerpot: SENTINEL_API_VERSION
 - @osqd/hackerpot: SIGMA_FIELD_MAPPING
 - @osqd/hackerpot: STIX_MEDIA_TYPE
 - @osqd/hackerpot: ScimDirectoryStore
 - @osqd/hackerpot: ScimGroupRecord
+- @osqd/hackerpot: ScimGroupView
 - @osqd/hackerpot: ScimUserRecord
+- @osqd/hackerpot: ScimUserView
 - @osqd/hackerpot: SecretCheck
 - @osqd/hackerpot: SecretReference
 - @osqd/hackerpot: SecretReferenceError
@@ -314,11 +541,19 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: SecretScheme
 - @osqd/hackerpot: SecretsConfig
 - @osqd/hackerpot: SensorHealth
+- @osqd/hackerpot: SentinelConfig
+- @osqd/hackerpot: SentinelSink
+- @osqd/hackerpot: SentinelSinkOptions
+- @osqd/hackerpot: ServiceLevelCounters
+- @osqd/hackerpot: ServiceLevelSnapshot
 - @osqd/hackerpot: ServiceNowAdapter
 - @osqd/hackerpot: ServiceNowConfig
 - @osqd/hackerpot: ServiceNowLevel
 - @osqd/hackerpot: ServiceNowSink
 - @osqd/hackerpot: ServiceNowSinkOptions
+- @osqd/hackerpot: ServiceNowSyncOptions
+- @osqd/hackerpot: ServiceNowTicketConnector
+- @osqd/hackerpot: SetHoldRequest
 - @osqd/hackerpot: ShadowReport
 - @osqd/hackerpot: ShadowSample
 - @osqd/hackerpot: SigmaExportOptions
@@ -327,7 +562,9 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: SpanAttributeValue
 - @osqd/hackerpot: SpanKind
 - @osqd/hackerpot: SpanKindValue
+- @osqd/hackerpot: StoreWriteCounters
 - @osqd/hackerpot: StoredProposal
+- @osqd/hackerpot: SubjectHoldError
 - @osqd/hackerpot: SubmitResult
 - @osqd/hackerpot: Suppression
 - @osqd/hackerpot: SuppressionInput
@@ -336,15 +573,22 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: SweepEvidence
 - @osqd/hackerpot: TAXII_MAX_LIMIT
 - @osqd/hackerpot: TAXII_MEDIA_TYPE
+- @osqd/hackerpot: TICKET_SYSTEMS
 - @osqd/hackerpot: TRIAGE_LIMITS
 - @osqd/hackerpot: TRIAGE_STATUSES
 - @osqd/hackerpot: TarLimits
+- @osqd/hackerpot: TargetTransport
 - @osqd/hackerpot: TaxiiRequest
 - @osqd/hackerpot: TaxiiResponse
 - @osqd/hackerpot: TenantStoreView
+- @osqd/hackerpot: TicketConnector
+- @osqd/hackerpot: TicketRef
+- @osqd/hackerpot: TicketSyncError
+- @osqd/hackerpot: TicketSystem
 - @osqd/hackerpot: TimeStampResponse
 - @osqd/hackerpot: TimeStampVerification
 - @osqd/hackerpot: TokenMatch
+- @osqd/hackerpot: TokenSource
 - @osqd/hackerpot: TraceContext
 - @osqd/hackerpot: TraceRecording
 - @osqd/hackerpot: Tracer
@@ -369,79 +613,147 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: VerifyPackOptions
 - @osqd/hackerpot: WebhookEscalation
 - @osqd/hackerpot: WebhookEscalationOptions
+- @osqd/hackerpot: WebhookNonceRedisClient
+- @osqd/hackerpot: WebhookNonceStore
 - @osqd/hackerpot: WrappedDataKey
 - @osqd/hackerpot: abuseIpdbProvider
+- @osqd/hackerpot: activeSetProblem
+- @osqd/hackerpot: addressTag
 - @osqd/hackerpot: adfDocument
 - @osqd/hackerpot: alertSuppressed
 - @osqd/hackerpot: anchorsPathFor
 - @osqd/hackerpot: appendAnchor
 - @osqd/hackerpot: applyDataKeys
 - @osqd/hackerpot: applyRegisteredToken
+- @osqd/hackerpot: approvedChangeControl
+- @osqd/hackerpot: archiveKeyring
+- @osqd/hackerpot: archiveParts
+- @osqd/hackerpot: archiveSensor
+- @osqd/hackerpot: archiveSigner
+- @osqd/hackerpot: archiveVerifier
+- @osqd/hackerpot: areaOfParsedPath
 - @osqd/hackerpot: awsWafConnector
+- @osqd/hackerpot: azureBlobTarget
+- @osqd/hackerpot: azureStringToSign
 - @osqd/hackerpot: azureWafConnector
 - @osqd/hackerpot: buildComplianceReport
 - @osqd/hackerpot: buildDocx
+- @osqd/hackerpot: buildEvidenceBundle
 - @osqd/hackerpot: buildHtmlDocument
+- @osqd/hackerpot: buildLayer
 - @osqd/hackerpot: buildOpenApiDocument
 - @osqd/hackerpot: buildTimeStampRequest
+- @osqd/hackerpot: byPrecedence
+- @osqd/hackerpot: canonicalJson
 - @osqd/hackerpot: caseSlaState
 - @osqd/hackerpot: caseSubject
 - @osqd/hackerpot: caseTenant
+- @osqd/hackerpot: checkManifest
 - @osqd/hackerpot: checkSecretReferences
+- @osqd/hackerpot: chronicleEndpoint
+- @osqd/hackerpot: chronicleOperatorEvent
+- @osqd/hackerpot: chronicleUdmEvent
+- @osqd/hackerpot: classifyConfigDiff
 - @osqd/hackerpot: classifyHost
 - @osqd/hackerpot: cloudflareConnector
+- @osqd/hackerpot: configSecretValues
+- @osqd/hackerpot: configuredEvidenceSigner
 - @osqd/hackerpot: configuredRulePacks
+- @osqd/hackerpot: contentFiles
+- @osqd/hackerpot: createArchive
 - @osqd/hackerpot: createBackup
 - @osqd/hackerpot: createBlockPush
 - @osqd/hackerpot: createCaseService
+- @osqd/hackerpot: createCaseSync
+- @osqd/hackerpot: createChronicleSink
 - @osqd/hackerpot: createClusterCoordinator
+- @osqd/hackerpot: createDeceptionKits
+- @osqd/hackerpot: createHolds
 - @osqd/hackerpot: createHoneytoken
 - @osqd/hackerpot: createOtelExporter
+- @osqd/hackerpot: createPlaybooks
+- @osqd/hackerpot: createSentinelSink
 - @osqd/hackerpot: dashboardLink
 - @osqd/hackerpot: dataKeyFilePath
+- @osqd/hackerpot: defaultComplianceConfig
+- @osqd/hackerpot: defaultDrillLauncher
 - @osqd/hackerpot: defaultReplicaId
 - @osqd/hackerpot: defaultResidencyConfig
 - @osqd/hackerpot: describeReputation
+- @osqd/hackerpot: describeSelector
 - @osqd/hackerpot: detectDrift
+- @osqd/hackerpot: diffConfigTrees
+- @osqd/hackerpot: diffKits
 - @osqd/hackerpot: diffPolicies
 - @osqd/hackerpot: draftRules
 - @osqd/hackerpot: draftSpec
+- @osqd/hackerpot: drillConfigTables
+- @osqd/hackerpot: drillEntry
+- @osqd/hackerpot: drillEnvironment
+- @osqd/hackerpot: drillLayout
+- @osqd/hackerpot: dryRunPlaybook
 - @osqd/hackerpot: edlConnector
 - @osqd/hackerpot: effectiveTenants
 - @osqd/hackerpot: enableFipsMode
 - @osqd/hackerpot: enforceResidency
+- @osqd/hackerpot: evaluatePlaybookCondition
+- @osqd/hackerpot: evidencePeriod
+- @osqd/hackerpot: evidenceRegistry
 - @osqd/hackerpot: expandTenantTemplate
 - @osqd/hackerpot: exportSigma
+- @osqd/hackerpot: filePlaybookState
+- @osqd/hackerpot: fillPlaceholders
 - @osqd/hackerpot: fipsMode
+- @osqd/hackerpot: formatClassifiedDiff
 - @osqd/hackerpot: formatPolicyDiff
 - @osqd/hackerpot: formatTraceparent
+- @osqd/hackerpot: gcsTarget
 - @osqd/hackerpot: generateHoneytoken
 - @osqd/hackerpot: globMatch
 - @osqd/hackerpot: greyNoiseProvider
 - @osqd/hackerpot: groupKey
 - @osqd/hackerpot: handleBlockPushRoute
+- @osqd/hackerpot: handleChangeRoute
+- @osqd/hackerpot: handleHoldRoute
+- @osqd/hackerpot: handleKitRoute
+- @osqd/hackerpot: handlePlaybookRoute
 - @osqd/hackerpot: handleTaxii
 - @osqd/hackerpot: honeytokenAwareStore
 - @osqd/hackerpot: honeytokenInScope
 - @osqd/hackerpot: honeytokenView
 - @osqd/hackerpot: inTenantScope
 - @osqd/hackerpot: incidentSubject
+- @osqd/hackerpot: indexKeyFor
+- @osqd/hackerpot: inlinePlaybookSecrets
 - @osqd/hackerpot: ipv6Slash64
 - @osqd/hackerpot: isBlockPushRoute
 - @osqd/hackerpot: isCaseSeverity
+- @osqd/hackerpot: isChangeRoute
+- @osqd/hackerpot: isHoldRoute
+- @osqd/hackerpot: isKitRoute
+- @osqd/hackerpot: isPlaybookRoute
 - @osqd/hackerpot: isSecretReference
 - @osqd/hackerpot: isTriageStatus
 - @osqd/hackerpot: isWatched
 - @osqd/hackerpot: jiraWikiText
 - @osqd/hackerpot: jwtActorName
 - @osqd/hackerpot: keyIdOf
+- @osqd/hackerpot: kitMeta
+- @osqd/hackerpot: kitTokenRecord
+- @osqd/hackerpot: kitVerifyOptions
+- @osqd/hackerpot: latestBackup
 - @osqd/hackerpot: leaseTimingProblem
+- @osqd/hackerpot: loadKit
+- @osqd/hackerpot: loadKitSource
+- @osqd/hackerpot: loadPlaybookFiles
 - @osqd/hackerpot: loadResolvedConfig
 - @osqd/hackerpot: loadRulePack
 - @osqd/hackerpot: loadRulePacks
 - @osqd/hackerpot: loadSigners
 - @osqd/hackerpot: looksLikeJwt
 - @osqd/hackerpot: managementJwtProblem
+- @osqd/hackerpot: manifestKey
+- @osqd/hackerpot: matchesHold
 - @osqd/hackerpot: mergeActors
 - @osqd/hackerpot: mergeExpositions
 - @osqd/hackerpot: mergeHoneytoken
@@ -450,6 +762,9 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: mergeStats
 - @osqd/hackerpot: mergedSource
 - @osqd/hackerpot: normalizeSpec
+- @osqd/hackerpot: objectMayBeHeld
+- @osqd/hackerpot: objectRequest
+- @osqd/hackerpot: openObject
 - @osqd/hackerpot: operationAccess
 - @osqd/hackerpot: packDetectors
 - @osqd/hackerpot: pagingContent
@@ -457,23 +772,44 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: pagingLevel
 - @osqd/hackerpot: parseCreateRequest
 - @osqd/hackerpot: parseDetectorRules
+- @osqd/hackerpot: parseGoogleServiceAccount
+- @osqd/hackerpot: parseGrantDuration
+- @osqd/hackerpot: parseKit
+- @osqd/hackerpot: parseKitRef
 - @osqd/hackerpot: parseKmsReference
 - @osqd/hackerpot: parseOpsgenieResponder
 - @osqd/hackerpot: parsePack
+- @osqd/hackerpot: parsePlaybookFile
+- @osqd/hackerpot: parsePlaybooks
 - @osqd/hackerpot: parseRuleTests
 - @osqd/hackerpot: parseSecretReference
 - @osqd/hackerpot: parseTenantParam
 - @osqd/hackerpot: parseTimeStampResponse
 - @osqd/hackerpot: parseTraceparent
+- @osqd/hackerpot: playbookEffects
+- @osqd/hackerpot: playbookProblems
 - @osqd/hackerpot: policyHash
+- @osqd/hackerpot: protectedAreas
 - @osqd/hackerpot: pruneRetiredDataKeys
 - @osqd/hackerpot: readAnchors
+- @osqd/hackerpot: readBackupHeader
+- @osqd/hackerpot: readChain
 - @osqd/hackerpot: readDataKeyFile
+- @osqd/hackerpot: readKitSource
 - @osqd/hackerpot: readPackSource
+- @osqd/hackerpot: readRecords
 - @osqd/hackerpot: readTar
+- @osqd/hackerpot: redactConfigValue
+- @osqd/hackerpot: redactPlaybookValue
+- @osqd/hackerpot: redisPlaybookShared
+- @osqd/hackerpot: redisWebhookNonces
 - @osqd/hackerpot: regexProblem
+- @osqd/hackerpot: registerEvidenceCheck
+- @osqd/hackerpot: registerEvidenceSection
+- @osqd/hackerpot: reloadClassOf
 - @osqd/hackerpot: renderComplianceHtml
 - @osqd/hackerpot: renderComplianceMarkdown
+- @osqd/hackerpot: renderServiceLevels
 - @osqd/hackerpot: replicaIdProblem
 - @osqd/hackerpot: requestTimestamp
 - @osqd/hackerpot: residencyReport
@@ -482,25 +818,40 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot: retireHoneytoken
 - @osqd/hackerpot: rotateDataKey
 - @osqd/hackerpot: ruleDetector
+- @osqd/hackerpot: runBackupDrill
 - @osqd/hackerpot: runPackTests
+- @osqd/hackerpot: s3Target
 - @osqd/hackerpot: sanitizeHoneytoken
+- @osqd/hackerpot: sealObject
+- @osqd/hackerpot: selectSeqs
+- @osqd/hackerpot: sensorPrefix
+- @osqd/hackerpot: sentinelOperatorRow
+- @osqd/hackerpot: sentinelRow
 - @osqd/hackerpot: serviceNowBaseUrl
 - @osqd/hackerpot: serviceNowText
+- @osqd/hackerpot: signBundle
+- @osqd/hackerpot: signManifest
 - @osqd/hackerpot: signPack
 - @osqd/hackerpot: signerFromPem
+- @osqd/hackerpot: storeRefusal
 - @osqd/hackerpot: tenantListProblem
 - @osqd/hackerpot: tenantNameProblem
 - @osqd/hackerpot: tenantOf
 - @osqd/hackerpot: tenantView
 - @osqd/hackerpot: tokenFingerprint
+- @osqd/hackerpot: triggerHitOf
+- @osqd/hackerpot: triggerMatches
 - @osqd/hackerpot: unversionedPath
 - @osqd/hackerpot: valueKey
 - @osqd/hackerpot: verifyAnchors
+- @osqd/hackerpot: verifyBundle
+- @osqd/hackerpot: verifyEvidenceBundle
 - @osqd/hackerpot: verifyPack
 - @osqd/hackerpot: verifyTimeStampToken
 - @osqd/hackerpot: withCaseRules
 - @osqd/hackerpot: withSuppressions
 - @osqd/hackerpot: writeTar
+- @osqd/hackerpot/client: AccessGrant
 - @osqd/hackerpot/client: BlockPushConnectorView
 - @osqd/hackerpot/client: BlockPushEntryView
 - @osqd/hackerpot/client: CallOptions
@@ -512,17 +863,26 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot/client: CaseListing
 - @osqd/hackerpot/client: CaseSeverity
 - @osqd/hackerpot/client: CaseSlaState
+- @osqd/hackerpot/client: CaseSyncState
 - @osqd/hackerpot/client: CaseView
+- @osqd/hackerpot/client: ChangeArea
+- @osqd/hackerpot/client: ChangeView
 - @osqd/hackerpot/client: CreatedHoneytoken
+- @osqd/hackerpot/client: EffectiveConfigView
+- @osqd/hackerpot/client: EvidenceBundleQuery
 - @osqd/hackerpot/client: HoneytokenRequest
 - @osqd/hackerpot/client: HoneytokenView
 - @osqd/hackerpot/client: IncidentListQuery
 - @osqd/hackerpot/client: IncidentStream
+- @osqd/hackerpot/client: KitCounters
+- @osqd/hackerpot/client: KitListing
 - @osqd/hackerpot/client: ManagementApiError
 - @osqd/hackerpot/client: ManagementClient
 - @osqd/hackerpot/client: ManagementClientOptions
 - @osqd/hackerpot/client: OperatorLogListQuery
 - @osqd/hackerpot/client: PendingBlockView
+- @osqd/hackerpot/client: PlaybookRunView
+- @osqd/hackerpot/client: PlaybookView
 - @osqd/hackerpot/client: PolicyChangeOutcome
 - @osqd/hackerpot/client: PolicyChangeSettings
 - @osqd/hackerpot/client: PolicyDiff
@@ -532,6 +892,7 @@ Not covered by semver: may change in a minor release (docs/start/stability.md).
 - @osqd/hackerpot/client: StreamMessage
 - @osqd/hackerpot/client: Suppression
 - @osqd/hackerpot/client: SuppressionInput
+- @osqd/hackerpot/client: TicketSystem
 - @osqd/hackerpot/client: TriageListQuery
 - @osqd/hackerpot/client: TriagePatch
 - @osqd/hackerpot/client: TriageRecord
@@ -557,12 +918,36 @@ Still supported, removed in the next major.
 
 ## @osqd/hackerpot
 
-1203 exports.
+1566 exports.
 
 ### ADMIN_ROUTES
 
 ```ts
 const ADMIN_ROUTES: readonly string[];
+```
+
+### ARCHIVE_GENESIS (experimental)
+
+```ts
+const ARCHIVE_GENESIS: string;
+```
+
+### ARCHIVE_MANIFEST_FORMAT (experimental)
+
+```ts
+const ARCHIVE_MANIFEST_FORMAT = "hackerpot-archive/1";
+```
+
+### ARCHIVE_STATE_FORMAT (experimental)
+
+```ts
+const ARCHIVE_STATE_FORMAT = "hackerpot-archive-state/1";
+```
+
+### AZURE_STORAGE_VERSION (experimental)
+
+```ts
+const AZURE_STORAGE_VERSION = "2021-12-02";
 ```
 
 ### AbuseIpdbConfig
@@ -589,6 +974,104 @@ interface AbuseIpdbOptions {
     suspiciousAt?: number;
     fetch?: FetchLike;
     clock?: Clock;
+}
+```
+
+### AccessConfig (experimental)
+
+```ts
+interface AccessConfig {
+    enabled: boolean;
+    statePath: string;
+    maxDurationSeconds: number;
+    requestTtlSeconds: number;
+}
+```
+
+### AccessGrant (experimental)
+
+```ts
+interface AccessGrant {
+    id: string;
+    identity: string;
+    scope: ManagementScope;
+    durationSeconds: number;
+    reason: string;
+    status: GrantStatus;
+    requestedAt: string;
+    requestExpiresAt: string;
+    approvedBy?: string | undefined;
+    approvedAt?: string | undefined;
+    expiresAt?: string | undefined;
+    endedBy?: string | undefined;
+    endedAt?: string | undefined;
+    note?: string | undefined;
+}
+```
+
+### AccessGrants (experimental)
+
+```ts
+class AccessGrants {
+    private readonly options;
+    private grants;
+    private readonly clock;
+    private readonly oplog;
+    private timer;
+    constructor(options: AccessGrantsOptions);
+    get maxDurationSeconds(): number;
+    private now;
+    private load;
+    private persist;
+    private find;
+    list(): AccessGrant[];
+    get(id: string): AccessGrant;
+    stats(now?: number): {
+        active: number;
+        requested: number;
+    };
+    request(actor: ChangeActor, held: ReadonlySet<ManagementScope>, scope: string, durationSeconds: number, reason: string | undefined): AccessGrant;
+    approve(id: string, actor: ChangeActor, note?: string): AccessGrant;
+    reject(id: string, actor: ChangeActor, note?: string): AccessGrant;
+    revoke(id: string, actor: ChangeActor, note?: string): AccessGrant;
+    private end;
+    covering(identity: string, scope: ManagementScope, now?: number): AccessGrant | undefined;
+    recordUse(grant: AccessGrant, target: string, method: string): void;
+    sweep(now?: number): number;
+    private trim;
+    startTimers(): void;
+    close(): void;
+}
+```
+
+### AccessGrantsOptions (experimental)
+
+```ts
+interface AccessGrantsOptions {
+    statePath: string;
+    maxDurationMs: number;
+    requestTtlMs: number;
+    operatorLog?: OperatorLog;
+    clock?: Clock;
+    onError?: (error: Error) => void;
+}
+```
+
+### ActiveHold (experimental)
+
+```ts
+interface ActiveHold {
+    id: string;
+    ips: ReadonlySet<string> | undefined;
+    fromMs: number | undefined;
+    toMs: number | undefined;
+    incidents: ReadonlySet<string> | undefined;
+    caseMembers: {
+        incidents: ReadonlySet<string>;
+        ips: ReadonlySet<string>;
+        actors: ReadonlySet<string>;
+    } | undefined;
+    query: HoldQuery | undefined;
 }
 ```
 
@@ -690,6 +1173,12 @@ interface ActorLabelsOptions {
 }
 ```
 
+### AlertChannel (experimental)
+
+```ts
+type AlertChannel = "webhook" | "paging";
+```
+
 ### AlertFormat
 
 ```ts
@@ -742,6 +1231,326 @@ interface ApplyIocResult {
     skippedAllowlisted: number;
     skippedInvalid: number;
     cappedAt?: number;
+}
+```
+
+### ArchiveAzureConfig (experimental)
+
+```ts
+interface ArchiveAzureConfig {
+    account: string;
+    container: string;
+    endpoint: string;
+    accountKey: string;
+    sasToken: string;
+}
+```
+
+### ArchiveChain (experimental)
+
+```ts
+interface ArchiveChain {
+    entries: ArchiveEntry[];
+    ok: boolean;
+    head: string;
+}
+```
+
+### ArchiveConfig (experimental)
+
+```ts
+interface ArchiveConfig {
+    enabled: boolean;
+    provider: "s3" | "gcs" | "azure";
+    prefix: string;
+    signingKey: string;
+    verifyKeys: string[];
+    statePath: string;
+    maxQueue: number;
+    maxAttempts: number;
+    retryBaseMs: number;
+    scanIntervalSeconds: number;
+    maxPendingSegments: number;
+    deleteLocal: boolean;
+    expireAfterSeconds: number;
+    objectLegalHold: boolean;
+    timeoutMs: number;
+    maxObjectBytes: number;
+    caFile: string;
+    writeOnce: {
+        enabled: boolean;
+        mode: "governance" | "compliance";
+        retainSeconds: number;
+    };
+    s3: ArchiveS3Config;
+    gcs: ArchiveGcsConfig;
+    azure: ArchiveAzureConfig;
+}
+```
+
+### ArchiveDependencies (experimental)
+
+```ts
+interface ArchiveDependencies {
+    holds?: HoldService | undefined;
+    localHeld?: (segment: string) => Promise<boolean>;
+    operatorLog?: HoldServiceOptions["operatorLog"];
+    onError?: (error: Error) => void;
+    onEvent?: (event: Record<string, unknown>) => void;
+    env?: NodeJS.ProcessEnv;
+}
+```
+
+### ArchiveEncryption (experimental)
+
+```ts
+type ArchiveEncryption = {
+    mode: "none";
+} | {
+    mode: "key";
+    keyId: string;
+    storeKeyId: string;
+    sealed: string;
+} | ({
+    mode: "kms";
+    keyId: string;
+} & WrappedDataKey);
+```
+
+### ArchiveEntry (experimental)
+
+```ts
+interface ArchiveEntry {
+    key: string;
+    manifest: ArchiveManifest | undefined;
+    hash: string;
+    problems: string[];
+}
+```
+
+### ArchiveGcsConfig (experimental)
+
+```ts
+interface ArchiveGcsConfig {
+    bucket: string;
+    endpoint: string;
+}
+```
+
+### ArchiveKeyring (experimental)
+
+```ts
+interface ArchiveKeyring {
+    create(): Promise<{
+        key: Buffer | undefined;
+        encryption: ArchiveEncryption;
+    }>;
+    open(encryption: ArchiveEncryption): Promise<Buffer | undefined>;
+}
+```
+
+### ArchiveKeyringOptions (experimental)
+
+```ts
+interface ArchiveKeyringOptions {
+    storeCipher?: RecordCipher | undefined;
+    kms?: string | undefined;
+    keys?: () => KeyService;
+    tenant: string;
+}
+```
+
+### ArchiveManifest (experimental)
+
+```ts
+interface ArchiveManifest {
+    format: typeof ARCHIVE_MANIFEST_FORMAT;
+    seq: number;
+    prev: string;
+    created: string;
+    sensor: {
+        id: string;
+        tenant: string;
+    };
+    source: string;
+    object: {
+        key: string;
+        bytes: number;
+        sha256: string;
+        plainSha256: string;
+        records: number;
+        unreadable: number;
+        first?: string;
+        last?: string;
+        index: string[];
+        indexTruncated: boolean;
+    };
+    encryption: ArchiveEncryption;
+    retention?: {
+        mode: "governance" | "compliance";
+        until: string;
+    };
+    signature?: {
+        algorithm: ArchiveSignatureAlgorithm;
+        keyId: string;
+        value: string;
+    };
+}
+```
+
+### ArchiveParts (experimental)
+
+```ts
+interface ArchiveParts {
+    target: ObjectTarget;
+    signer: ArchiveSigner | undefined;
+    verifiers: ArchiveVerifier[];
+    keyring: ArchiveKeyring;
+    storeCipher: RecordCipher | undefined;
+}
+```
+
+### ArchiveS3Config (experimental)
+
+```ts
+interface ArchiveS3Config {
+    bucket: string;
+    region: string;
+    endpoint: string;
+    pathStyle: boolean;
+    accessKeyId: string;
+    secretAccessKey: string;
+}
+```
+
+### ArchiveService (experimental)
+
+```ts
+class ArchiveService {
+    private readonly options;
+    private state;
+    private readonly queue;
+    private running;
+    private timer;
+    private closed;
+    private readonly now;
+    private readonly sleep;
+    private readonly stats;
+    private holdPass;
+    private holdPassAgain;
+    constructor(options: ArchiveServiceOptions);
+    get target(): ObjectTarget;
+    private readState;
+    private saveState;
+    private error;
+    start(): Promise<void>;
+    private recoverHead;
+    private tick;
+    scan(): void;
+    enqueue(segment: string): void;
+    retain(segment: string): boolean;
+    private schedule;
+    private drain;
+    private upload;
+    private manifests;
+    private held;
+    expire(): Promise<number>;
+    syncLegalHolds(): Promise<void>;
+    private legalHoldPass;
+    snapshot(): ArchiveStats;
+    metricsText(): string;
+    close(): Promise<void>;
+    idle(): Promise<void>;
+}
+```
+
+### ArchiveServiceOptions (experimental)
+
+```ts
+interface ArchiveServiceOptions {
+    target: ObjectTarget;
+    prefix: string;
+    sensor: {
+        id: string;
+        tenant: string;
+    };
+    signer: ArchiveSigner;
+    keyring: ArchiveKeyring;
+    storeCipher?: RecordCipher | undefined;
+    source: string;
+    statePath: string;
+    maxQueue: number;
+    maxAttempts: number;
+    retryBaseMs: number;
+    scanIntervalMs: number;
+    maxPendingSegments: number;
+    deleteLocal: boolean;
+    localHeld?: ((segment: string) => Promise<boolean>) | undefined;
+    writeOnce?: {
+        mode: "governance" | "compliance";
+        days: number;
+    } | undefined;
+    expireAfterMs: number;
+    objectLegalHold: boolean;
+    holds?: HoldCheck | undefined;
+    operatorLog?: OperatorLog | undefined;
+    onError?: ((error: Error) => void) | undefined;
+    onEvent?: ((event: Record<string, unknown>) => void) | undefined;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+}
+```
+
+### ArchiveSignatureAlgorithm (experimental)
+
+```ts
+type ArchiveSignatureAlgorithm = "ed25519" | "ecdsa-p256-sha256" | "ecdsa-p384-sha384";
+```
+
+### ArchiveSigner (experimental)
+
+```ts
+interface ArchiveSigner {
+    key: KeyObject;
+    algorithm: ArchiveSignatureAlgorithm;
+    keyId: string;
+}
+```
+
+### ArchiveStats (experimental)
+
+```ts
+interface ArchiveStats {
+    uploaded: number;
+    uploadedBytes: number;
+    failed: number;
+    dropped: number;
+    lost: number;
+    expired: number;
+    queue: number;
+    lagSeconds: number;
+    lastSuccess: number | undefined;
+    seq: number;
+}
+```
+
+### ArchiveVerifier (experimental)
+
+```ts
+interface ArchiveVerifier {
+    key: KeyObject;
+    algorithm: ArchiveSignatureAlgorithm;
+    keyId: string;
+}
+```
+
+### ArchivedRecords (experimental)
+
+```ts
+interface ArchivedRecords {
+    lines: string[];
+    problem?: string;
+    missing?: boolean;
 }
 ```
 
@@ -936,6 +1745,18 @@ interface AwsWafConnectorOptions {
 }
 ```
 
+### AzureBlobTargetOptions (experimental)
+
+```ts
+interface AzureBlobTargetOptions extends TargetTransport {
+    account: string;
+    container: string;
+    endpoint?: string | undefined;
+    accountKey?: string | undefined;
+    sasToken?: string | undefined;
+}
+```
+
 ### AzureBlockPushConfig (experimental)
 
 ```ts
@@ -994,6 +1815,80 @@ const BACKUP_FORMAT = "hackerpot-backup/1";
 
 ```ts
 const BLOCK_PUSH_SPECIAL_RANGES: readonly string[];
+```
+
+### BackupConfig (experimental)
+
+```ts
+interface BackupConfig {
+    drill: BackupDrillConfig;
+}
+```
+
+### BackupDrillConfig (experimental)
+
+```ts
+interface BackupDrillConfig {
+    enabled: boolean;
+    dir: string;
+    scheduleSeconds: number;
+    scratch: string;
+    rtoSeconds: number;
+    rpoSeconds: number;
+    readyTimeoutSeconds: number;
+}
+```
+
+### BackupDrillCounters (experimental)
+
+```ts
+interface BackupDrillCounters {
+    ok: number;
+    failed: number;
+    intervalSeconds: number;
+    rtoTargetSeconds: number;
+    rpoTargetSeconds: number;
+    lastRunSeconds?: number | undefined;
+    lastSuccessSeconds?: number | undefined;
+    lastSuccess?: number | undefined;
+    restoreSeconds?: number | undefined;
+    readySeconds?: number | undefined;
+    recoverySeconds?: number | undefined;
+    backupAgeSeconds?: number | undefined;
+}
+```
+
+### BackupDrillScheduler (experimental)
+
+```ts
+class BackupDrillScheduler {
+    private readonly config;
+    private readonly options;
+    private timer;
+    private first;
+    private running;
+    private readonly state;
+    constructor(config: HackerpotConfig, options?: BackupDrillSchedulerOptions);
+    start(): void;
+    stop(): void;
+    counters(): BackupDrillCounters;
+    tick(): Promise<DrillResult | undefined>;
+    private forget;
+    record(result: DrillResult, actor: string): void;
+}
+```
+
+### BackupDrillSchedulerOptions (experimental)
+
+```ts
+interface BackupDrillSchedulerOptions {
+    exclusive?: ExclusiveRunner;
+    operatorLog?: OperatorLog;
+    onResult?: (result: DrillResult) => void;
+    onError?: (error: Error) => void;
+    run?: (config: HackerpotConfig) => Promise<DrillResult>;
+    firstDelayMs?: number;
+}
 ```
 
 ### BackupHeader (experimental)
@@ -1059,7 +1954,7 @@ interface BackupOptions {
 ### BackupPart (experimental)
 
 ```ts
-type BackupPart = "honeytokens" | "triage" | "policy-history" | "oplog" | "hits" | "redis";
+type BackupPart = "honeytokens" | "triage" | "policy-history" | "oplog" | "hits" | "redis" | BackupStatePart;
 ```
 
 ### BackupPartSummary (experimental)
@@ -1094,6 +1989,12 @@ interface BackupResult {
     header: BackupHeader;
     manifest: BackupManifest;
 }
+```
+
+### BackupStatePart (experimental)
+
+```ts
+type BackupStatePart = "scores" | "blockpush" | "kits" | "playbooks" | "holds" | "change-control" | "access" | "archive" | "scim" | "data-keys";
 ```
 
 ### BaselineSnapshot (deprecated)
@@ -1432,11 +2333,15 @@ interface BuiltStore {
     store: HitStore;
     describe: string;
     redis?: Redis;
+    postgres?: PostgresStore;
+    start?(): Promise<void>;
     close(): Promise<void>;
+    clickhouse?: ClickHouseStore;
     privacy?: {
         store: PseudonymizingStore;
         pseudonymizer: Pseudonymizer;
     };
+    file?: FileStore;
 }
 ```
 
@@ -1447,6 +2352,17 @@ interface BuiltTriage {
     service: TriageService;
     describe: string;
     close(): Promise<void>;
+}
+```
+
+### BundleKind (experimental)
+
+```ts
+interface BundleKind {
+    label: string;
+    signersKey: string;
+    unsignedKey: string;
+    signCommand: string;
 }
 ```
 
@@ -1490,6 +2406,59 @@ const CASE_SEVERITIES: readonly [
 
 ```ts
 const CERTAINTY_WEIGHT: Record<Certainty, number>;
+```
+
+### CHANGE_AREAS (experimental)
+
+```ts
+const CHANGE_AREAS: readonly [
+    "auth",
+    "blockpush",
+    "privacy",
+    "rules",
+    "cluster",
+    "stores",
+    "oplog"
+];
+```
+
+### CHANGE_AREA_DEFINITIONS (experimental)
+
+```ts
+const CHANGE_AREA_DEFINITIONS: Readonly<Record<ChangeArea, ChangeAreaDefinition>>;
+```
+
+### CHRONICLE_REGIONS (experimental)
+
+```ts
+const CHRONICLE_REGIONS: readonly [
+    "us",
+    "europe",
+    "europe-west2",
+    "europe-west3",
+    "europe-west6",
+    "europe-west9",
+    "europe-west12",
+    "asia-southeast1",
+    "asia-south1",
+    "asia-northeast1",
+    "australia-southeast1",
+    "me-central2",
+    "me-west1",
+    "northamerica-northeast2"
+];
+```
+
+### CLICKHOUSE_IDENTIFIER (experimental)
+
+```ts
+const CLICKHOUSE_IDENTIFIER: RegExp;
+```
+
+### CLICKHOUSE_MIGRATIONS (experimental)
+
+```ts
+const CLICKHOUSE_MIGRATIONS: readonly ClickHouseMigration[];
 ```
 
 ### COMPLIANCE_NOTICE (experimental)
@@ -1568,6 +2537,16 @@ interface CaseBreachNotice {
 }
 ```
 
+### CaseChange (experimental)
+
+```ts
+interface CaseChange {
+    by: string;
+    fields: ReadonlyArray<"created" | "status" | "owner" | "severity" | "title" | "comment">;
+    comment?: TriageComment;
+}
+```
+
 ### CaseEscalationTarget (experimental)
 
 ```ts
@@ -1615,6 +2594,7 @@ interface CaseFile {
     acknowledgedAt?: string;
     resolvedAt?: string;
     breaches: CaseBreach[];
+    tickets?: CaseTicket[];
     comments: TriageComment[];
     timeline: CaseEvent[];
     timelineDropped: number;
@@ -1747,6 +2727,7 @@ class CaseService {
     private readonly isLeader;
     private readonly dashboardUrl;
     private readonly onError;
+    private readonly onChange;
     private timer;
     private keyIndex;
     private queue;
@@ -1764,6 +2745,7 @@ class CaseService {
     private report;
     private now;
     private iso;
+    private changed;
     private log;
     private load;
     private save;
@@ -1794,6 +2776,10 @@ class CaseService {
         created?: CaseFile;
     }>;
     link(id: string, other: string, by: string, remove?: boolean): Promise<CaseFile>;
+    linkTicket(id: string, ticket: Omit<CaseTicket, "linkedAt" | "linkedBy" | "seen" | "pushed"> & Partial<Pick<CaseTicket, "seen" | "pushed">>, by: string, opened?: boolean): Promise<CaseFile>;
+    unlinkTicket(id: string, system: TicketSystem, by: string): Promise<CaseFile>;
+    touchTicket(id: string, system: TicketSystem, update: (ticket: CaseTicket) => void): Promise<void>;
+    applyRemote(id: string, remote: RemoteCaseChange): Promise<RemoteApplyResult>;
     check(): Promise<{
         breaches: number;
         escalated: number;
@@ -1846,6 +2832,7 @@ interface CaseServiceOptions {
     maxQueue?: number;
     isLeader?: () => boolean;
     dashboardUrl?: string;
+    onChange?: () => ((record: CaseFile, change: CaseChange) => void) | undefined;
     onError?: (error: Error) => void;
 }
 ```
@@ -1894,6 +2881,203 @@ type CaseSummary = Omit<CaseFile, "comments" | "timeline"> & {
 };
 ```
 
+### CaseSyncCommonConfig (experimental)
+
+```ts
+interface CaseSyncCommonConfig {
+    enabled: boolean;
+    openAt: CaseSeverity | "off";
+    comments: boolean;
+    webhookSecret: string;
+    users: Record<string, string>;
+    timeoutMs: number;
+    ca: string;
+}
+```
+
+### CaseSyncConfig (experimental)
+
+```ts
+interface CaseSyncConfig {
+    enabled: boolean;
+    pollSeconds: number;
+    webhookWindowSeconds: number;
+    maxQueue: number;
+    maxRetries: number;
+    jira: CaseSyncJiraConfig;
+    servicenow: CaseSyncServiceNowConfig;
+}
+```
+
+### CaseSyncJiraConfig (experimental)
+
+```ts
+interface CaseSyncJiraConfig extends CaseSyncCommonConfig {
+    baseUrl: string;
+    deployment: "cloud" | "datacenter";
+    email: string;
+    apiToken: string;
+    pat: string;
+    project: string;
+    issueType: string;
+    labels: string[];
+    webhookAuth: "hmac" | "jwt";
+    inbound: Record<string, TriageStatus>;
+    outbound: Partial<Record<TriageStatus, string>>;
+}
+```
+
+### CaseSyncServiceNowConfig (experimental)
+
+```ts
+interface CaseSyncServiceNowConfig extends CaseSyncCommonConfig {
+    instance: string;
+    username: string;
+    password: string;
+    clientId: string;
+    clientSecret: string;
+    table: string;
+    assignmentGroup: string;
+    category: string;
+    commentField: "work_notes" | "comments";
+    closeCode: string;
+    inbound: Record<string, TriageStatus>;
+    outbound: Partial<Record<TriageStatus, string>>;
+}
+```
+
+### CaseSyncState (experimental)
+
+```ts
+interface CaseSyncState {
+    systems: Array<{
+        system: TicketSystem;
+        openAt: CaseSeverity | "off";
+        comments: boolean;
+        ok: {
+            inbound: number;
+            outbound: number;
+        };
+        failed: {
+            inbound: number;
+            outbound: number;
+        };
+        conflicts: number;
+        refused: Record<string, number>;
+        unmapped: Record<string, number>;
+        lagSeconds?: number;
+        lastSuccess?: string;
+        lastPoll?: string;
+    }>;
+    polling: {
+        everySeconds: number;
+        leader: boolean;
+    };
+    queued: number;
+}
+```
+
+### CaseTicket (experimental)
+
+```ts
+interface CaseTicket {
+    system: TicketSystem;
+    id: string;
+    key: string;
+    url?: string;
+    linkedAt: string;
+    linkedBy: string;
+    remoteUpdatedAt?: string;
+    syncedAt?: string;
+    seen: string[];
+    pushed: string[];
+}
+```
+
+### CaseTicketSync (experimental)
+
+```ts
+class CaseTicketSync {
+    private readonly cases;
+    private readonly connectors;
+    private readonly openAt;
+    private readonly pollMs;
+    private readonly windowMs;
+    private readonly maxNonces;
+    private readonly sharedNonces;
+    private readonly maxPollTickets;
+    private readonly isLeader;
+    private readonly oplog;
+    private readonly clock;
+    private readonly onError;
+    private readonly queue;
+    private readonly pending;
+    private readonly nonces;
+    private index;
+    private indexedAt;
+    private timer;
+    private polling;
+    private running;
+    private readonly counters;
+    constructor(options: CaseTicketSyncOptions);
+    get systems(): TicketSystem[];
+    start(): void;
+    close(): Promise<void>;
+    private report;
+    private count;
+    private log;
+    caseChanged(record: CaseFile, change: CaseChange): void;
+    private enqueue;
+    private push;
+    private pushStatus;
+    private unmapped;
+    private success;
+    link(caseId: string, system: string, remoteId: string | undefined, by: string): Promise<CaseFile>;
+    unlink(caseId: string, system: string, by: string): Promise<CaseFile>;
+    private connectorFor;
+    webhook(system: string, request: WebhookRequest): Promise<{
+        status: number;
+        body: Record<string, unknown>;
+        headers?: Record<string, string>;
+    }>;
+    private claim;
+    private remember;
+    private apply;
+    private indexTicket;
+    private caseFor;
+    private reindex;
+    poll(): Promise<{
+        polled: boolean;
+        changes: number;
+    }>;
+    idle(): Promise<void>;
+    state(): CaseSyncState;
+    metricsText(): string;
+}
+```
+
+### CaseTicketSyncOptions (experimental)
+
+```ts
+interface CaseTicketSyncOptions {
+    cases: CaseService;
+    connectors: readonly TicketConnector[];
+    openAt?: Partial<Record<TicketSystem, CaseSeverity>>;
+    pollMs?: number;
+    webhookWindowMs?: number;
+    maxNonces?: number;
+    sharedNonces?: WebhookNonceStore;
+    maxQueued?: number;
+    maxRetries?: number;
+    backoffMs?: number;
+    maxPollTickets?: number;
+    isLeader?: () => boolean;
+    operatorLog?: OperatorLog;
+    clock?: Clock;
+    onError?: (error: Error) => void;
+}
+```
+
 ### CasesConfig (experimental)
 
 ```ts
@@ -1913,6 +3097,7 @@ interface CasesConfig {
         maxPerHour: number;
     };
     rules: CaseRuleConfig[];
+    sync: CaseSyncConfig;
 }
 ```
 
@@ -1920,6 +3105,44 @@ interface CasesConfig {
 
 ```ts
 type Certainty = "weak" | "moderate" | "strong" | "certain";
+```
+
+### ChangeActor (experimental)
+
+```ts
+interface ChangeActor {
+    name: string;
+    distinct: boolean;
+    why?: string | undefined;
+    grant?: string | undefined;
+}
+```
+
+### ChangeApproval (experimental)
+
+```ts
+interface ChangeApproval {
+    by: string;
+    at: string;
+    note?: string | undefined;
+    breakGlass?: true;
+}
+```
+
+### ChangeArea (experimental)
+
+```ts
+type ChangeArea = (typeof CHANGE_AREAS)[number] | "change_control";
+```
+
+### ChangeAreaDefinition (experimental)
+
+```ts
+interface ChangeAreaDefinition {
+    raw: readonly (readonly string[])[];
+    parsed: readonly string[];
+    what: string;
+}
 ```
 
 ### ChangeContext
@@ -1930,6 +3153,116 @@ interface ChangeContext {
 }
 ```
 
+### ChangeControl (experimental)
+
+```ts
+class ChangeControl {
+    private readonly options;
+    readonly areas: ChangeArea[];
+    readonly approversMin: number;
+    readonly pendingTtlMs: number;
+    readonly alertAfterMs: number;
+    readonly breakGlass: boolean;
+    readonly statePath: string;
+    private state;
+    private readonly clock;
+    private oplog;
+    private readonly early;
+    private oplogAttached;
+    private timer;
+    private onApproved;
+    constructor(options: ChangeControlOptions);
+    get hasBaseline(): boolean;
+    attachOperatorLog(oplog: OperatorLog): void;
+    whenApproved(callback: (change: ChangeView, actor: ChangeActor) => void): void;
+    private record;
+    private notice;
+    private now;
+    private load;
+    private persist;
+    private paths;
+    private valuesOf;
+    private areaKey;
+    private stored;
+    private view;
+    private approvalsNeeded;
+    pending(): ChangeView | undefined;
+    list(): ChangeView[];
+    get(id: string): ChangeView;
+    stats(now?: number): {
+        pending: number;
+        oldestPendingSeconds: number;
+        overdue: number;
+        held: number;
+    };
+    plan(raw: Record<string, unknown>, text: string, source: string): ChangePlan;
+    private propose;
+    private trim;
+    private decide;
+    private pendingOrRefuse;
+    private refuseIndistinct;
+    claim(id: string, actor: ChangeActor, note?: string): ChangeView;
+    approve(id: string, actor: ChangeActor, note?: string, options?: {
+        breakGlass?: boolean;
+    }): ChangeView;
+    reject(id: string, actor: ChangeActor, note?: string): ChangeView;
+    sweep(now?: number): number;
+    startTimers(): void;
+    close(): void;
+}
+```
+
+### ChangeControlConfig (experimental)
+
+```ts
+interface ChangeControlConfig {
+    enabled: boolean;
+    statePath: string;
+    areas: string[];
+    approversMin: number;
+    pendingTtlSeconds: number;
+    alertAfterSeconds: number;
+    breakGlass: boolean;
+}
+```
+
+### ChangeControlError (experimental)
+
+```ts
+class ChangeControlError extends Error {
+    readonly status: 400 | 403 | 404 | 409;
+    constructor(status: 400 | 403 | 404 | 409, message: string);
+}
+```
+
+### ChangeControlOptions (experimental)
+
+```ts
+interface ChangeControlOptions {
+    statePath: string;
+    areas: readonly string[];
+    approversMin?: number;
+    pendingTtlMs?: number;
+    alertAfterMs?: number;
+    breakGlass?: boolean;
+    operatorLog?: OperatorLog;
+    clock?: Clock;
+    onError?: (error: Error) => void;
+    onNotice?: (message: string) => void;
+}
+```
+
+### ChangeDecision (experimental)
+
+```ts
+interface ChangeDecision {
+    status: Exclude<ChangeStatus, "pending">;
+    by: string;
+    at: string;
+    note?: string | undefined;
+}
+```
+
 ### ChangeEvent
 
 ```ts
@@ -1937,6 +3270,85 @@ interface ChangeEvent {
     part: string;
     summary: string;
     by?: string | undefined;
+}
+```
+
+### ChangePlan (experimental)
+
+```ts
+interface ChangePlan {
+    raw: Record<string, unknown>;
+    held: ChangeArea[];
+    change?: ChangeView | undefined;
+    baseline: boolean;
+    commit(actor: string): ChangeView | undefined;
+}
+```
+
+### ChangeProposer (experimental)
+
+```ts
+interface ChangeProposer {
+    name: string;
+    note?: string | undefined;
+    at: string;
+}
+```
+
+### ChangeRouteAnswer (experimental)
+
+```ts
+interface ChangeRouteAnswer {
+    status: number;
+    body: Record<string, unknown>;
+}
+```
+
+### ChangeRouteDependencies (experimental)
+
+```ts
+interface ChangeRouteDependencies {
+    changeControl?: ChangeControl | undefined;
+    accessGrants?: AccessGrants | undefined;
+    effectiveConfig?: (() => EffectiveConfigView | Promise<EffectiveConfigView>) | undefined;
+}
+```
+
+### ChangeRouteRequest (experimental)
+
+```ts
+interface ChangeRouteRequest {
+    method: string;
+    path: string;
+    key: string | undefined;
+    scopes: ReadonlySet<ManagementScope> | undefined;
+    grant: string | undefined;
+    body: () => Promise<string | undefined>;
+}
+```
+
+### ChangeStatus (experimental)
+
+```ts
+type ChangeStatus = "pending" | "approved" | "rejected" | "expired" | "superseded" | "withdrawn";
+```
+
+### ChangeView (experimental)
+
+```ts
+interface ChangeView {
+    id: string;
+    status: ChangeStatus;
+    areas: ChangeArea[];
+    proposedAt: string;
+    expiresAt: string;
+    fileHash: string;
+    source: string;
+    proposer?: ChangeProposer | undefined;
+    approvals: ChangeApproval[];
+    approvalsNeeded: number;
+    decision?: ChangeDecision | undefined;
+    diff: ConfigDiffEntry[];
 }
 ```
 
@@ -1966,6 +3378,286 @@ interface ChaosOptions {
 ```ts
 interface CheckResponseActionsOptions {
     budgetMs?: number;
+}
+```
+
+### ChronicleConfig (experimental)
+
+```ts
+interface ChronicleConfig extends SiemSinkCommonConfig {
+    customerId: string;
+    region: string;
+    endpoint: string;
+    credentialsFile: string;
+    clientEmail: string;
+    privateKey: string;
+    mode: "udm" | "unstructured";
+    logType: string;
+    namespace: string;
+}
+```
+
+### ChronicleMode (experimental)
+
+```ts
+type ChronicleMode = "udm" | "unstructured";
+```
+
+### ChronicleSink (experimental)
+
+```ts
+class ChronicleSink implements NotifySink {
+    readonly id = "chronicle";
+    private readonly opts;
+    private readonly base;
+    private readonly tokens;
+    private readonly queue;
+    private readonly mode;
+    private readonly timeoutMs;
+    constructor(options: ChronicleSinkOptions);
+    notify(event: NotifyEvent): void;
+    send(hit: HoneypotHit): void;
+    sendOperatorEntry(entry: OperatorLogEntry): void;
+    stats(): SinkStats;
+    close(): Promise<void>;
+    private entry;
+    private post;
+    private request;
+}
+```
+
+### ChronicleSinkOptions (experimental)
+
+```ts
+interface ChronicleSinkOptions extends OutgoingOptions {
+    customerId: string;
+    region?: string;
+    endpoint?: string;
+    account?: GoogleServiceAccount;
+    tokens?: TokenSource;
+    mode?: ChronicleMode;
+    logType?: string;
+    format?: SiemRecordFormat;
+    namespace?: string;
+    batchSize?: number;
+    flushMs?: number;
+    maxQueued?: number;
+    timeoutMs?: number;
+    includeBody?: boolean;
+    onError?: (error: Error) => void;
+}
+```
+
+### ClassifiedDiffEntry (experimental)
+
+```ts
+interface ClassifiedDiffEntry extends ConfigDiffEntry {
+    class: DiffClass;
+    area?: ChangeArea;
+}
+```
+
+### ClickHouseEngine (experimental)
+
+```ts
+type ClickHouseEngine = "MergeTree" | "ReplicatedMergeTree";
+```
+
+### ClickHouseEraseMode (experimental)
+
+```ts
+type ClickHouseEraseMode = "lightweight" | "mutation";
+```
+
+### ClickHouseMigration (experimental)
+
+```ts
+interface ClickHouseMigration {
+    version: number;
+    description: string;
+    statements(names: ClickHouseNames): string[];
+}
+```
+
+### ClickHouseNames (experimental)
+
+```ts
+interface ClickHouseNames {
+    hits: string;
+    annotations: string;
+    migrations: string;
+    database: string;
+    onCluster: string;
+    engine: string;
+    replacingEngine: string;
+}
+```
+
+### ClickHouseStore (experimental)
+
+```ts
+class ClickHouseStore implements HitStore {
+    private readonly url;
+    private readonly names;
+    private readonly bare;
+    private readonly authHeader;
+    private readonly timeoutMs;
+    private readonly scoreTimeoutMs;
+    private readonly scoreCacheMs;
+    private readonly maxHits;
+    private readonly batchSize;
+    private readonly maxBuffered;
+    private readonly maxAttempts;
+    private readonly asyncInsert;
+    private readonly retentionSeconds;
+    private readonly eraseMode;
+    private readonly onError;
+    private readonly doFetch;
+    private readonly now;
+    private readonly timer;
+    private readonly holds;
+    private readonly onSweep;
+    private readonly stopSweeper;
+    private untranslatableReported;
+    private buffer;
+    private sending;
+    private flushing;
+    private backoffUntil;
+    private closed;
+    private ensured;
+    private readonly scores;
+    private readonly lookups;
+    private counters;
+    constructor(options: ClickHouseStoreOptions);
+    get tableNames(): Readonly<ClickHouseNames>;
+    stats(): ClickHouseStoreStats;
+    private report;
+    private request;
+    private select;
+    ensureSchema(): Promise<void>;
+    private migrate;
+    private reconcileTtl;
+    record(hit: HoneypotHit): void;
+    flush(): Promise<void>;
+    private drain;
+    close(): Promise<void>;
+    private pending;
+    private merged;
+    list(): Promise<HoneypotHit[]>;
+    query(query: HitQuery): Promise<HoneypotHit[]>;
+    private withAnnotations;
+    scoreFor(ip: string): Promise<number>;
+    summarize(scope?: HitSummaryScope): Promise<HitSummary | undefined>;
+    timeline(options: {
+        bucketSeconds: number;
+        sinceMs?: number;
+        tenants?: readonly string[];
+    }): Promise<ClickHouseTimelineBucket[]>;
+    top(dimension: ClickHouseTopDimension, options?: {
+        limit?: number;
+        sinceMs?: number;
+        tenants?: readonly string[];
+    }): Promise<ClickHouseTopEntry[]>;
+    annotate(id: string, patch: HitAnnotation): Promise<void>;
+    exportSubject(ip: string): Promise<SubjectExport[]>;
+    eraseSubject(ip: string): Promise<SubjectErasure[]>;
+    private remove;
+    private heldClause;
+    sweep(): Promise<RetentionSweep | undefined>;
+    ping(): Promise<boolean>;
+}
+```
+
+### ClickHouseStoreConfig (experimental)
+
+```ts
+interface ClickHouseStoreConfig {
+    enabled: boolean;
+    url: string;
+    database: string;
+    table: string;
+    username: string;
+    password: string;
+    timeoutMs: number;
+    scoreTimeoutMs: number;
+    scoreCacheMs: number;
+    maxHits: number;
+    batchSize: number;
+    flushIntervalMs: number;
+    maxBuffered: number;
+    asyncInsert: boolean;
+    engine: "MergeTree" | "ReplicatedMergeTree";
+    cluster: string;
+    retentionSeconds: number;
+    eraseMode: "lightweight" | "mutation";
+}
+```
+
+### ClickHouseStoreOptions (experimental)
+
+```ts
+interface ClickHouseStoreOptions {
+    url: string;
+    database?: string;
+    table?: string;
+    username?: string;
+    password?: string;
+    timeoutMs?: number;
+    scoreTimeoutMs?: number;
+    scoreCacheMs?: number;
+    maxHits?: number;
+    batchSize?: number;
+    flushIntervalMs?: number;
+    maxBuffered?: number;
+    maxAttempts?: number;
+    asyncInsert?: boolean;
+    engine?: ClickHouseEngine;
+    cluster?: string;
+    retentionSeconds?: number;
+    eraseMode?: ClickHouseEraseMode;
+    holds?: HoldCheck;
+    sweepIntervalMs?: number;
+    exclusive?: ExclusiveRunner;
+    onSweep?: (sweep: RetentionSweep) => void;
+    onError?: (error: Error) => void;
+    fetch?: typeof fetch;
+    now?: () => number;
+}
+```
+
+### ClickHouseStoreStats (experimental)
+
+```ts
+interface ClickHouseStoreStats {
+    written: number;
+    dropped: number;
+    failed: number;
+    queued: number;
+}
+```
+
+### ClickHouseTimelineBucket (experimental)
+
+```ts
+interface ClickHouseTimelineBucket {
+    at: string;
+    count: number;
+}
+```
+
+### ClickHouseTopDimension (experimental)
+
+```ts
+type ClickHouseTopDimension = "ip" | "path" | "detector" | "fingerprint" | "response" | "sensor";
+```
+
+### ClickHouseTopEntry (experimental)
+
+```ts
+interface ClickHouseTopEntry {
+    value: string;
+    count: number;
+    score: number;
 }
 ```
 
@@ -2089,6 +3781,19 @@ interface CommandEnforcerOptions {
     maxPerWindow?: number;
     windowMs?: number;
     onError?: (error: Error) => void;
+}
+```
+
+### ComplianceConfig (experimental)
+
+```ts
+interface ComplianceConfig {
+    signingKeyFile: string;
+    hmacSecret: string;
+    backupPaths: string[];
+    maxBackupAgeSeconds: number;
+    maxKeyAgeSeconds: number;
+    serve: boolean;
 }
 ```
 
@@ -2227,6 +3932,7 @@ class CompositeStore implements HitStore {
     list(): HoneypotHit[] | Promise<HoneypotHit[]>;
     query(query: HitQuery): Promise<HoneypotHit[]>;
     scoreFor(ip: string): number | Promise<number>;
+    summarize(scope?: HitSummaryScope): Promise<HitSummary | undefined>;
     annotate(id: string, patch: HitAnnotation): Promise<void>;
     ping(): Promise<boolean>;
     exportSubject(ip: string): Promise<SubjectExport[]>;
@@ -2243,6 +3949,17 @@ interface ConfigDeprecation {
     since: string;
     removal: string;
     message: string;
+}
+```
+
+### ConfigDiffEntry (experimental)
+
+```ts
+interface ConfigDiffEntry {
+    path: string;
+    before?: unknown;
+    after?: unknown;
+    secret?: true;
 }
 ```
 
@@ -2470,6 +4187,12 @@ const DEFAULT_TO_IDS_SCORE = 40;
 const DEFAULT_TRAP_PATHS: readonly string[];
 ```
 
+### DELIVERY_BUCKETS_SECONDS (experimental)
+
+```ts
+const DELIVERY_BUCKETS_SECONDS: readonly number[];
+```
+
 ### DEPRECATED_CONFIG_KEYS
 
 ```ts
@@ -2495,6 +4218,12 @@ const DRAFT_DEFAULTS: {
     readonly blockThreshold: 40;
     readonly tarpitThreshold: 15;
 };
+```
+
+### DRILL_SCRUBBED_ENV (experimental)
+
+```ts
+const DRILL_SCRUBBED_ENV: readonly string[];
 ```
 
 ### DURATION_BUCKETS_MS
@@ -3032,6 +4761,120 @@ interface DataKeyResolution {
 }
 ```
 
+### DeceptionKit (experimental)
+
+```ts
+interface DeceptionKit {
+    name: string;
+    version: string;
+    description: string;
+    priority: number;
+    labels: string[];
+    routes: KitRoute[];
+    banners: KitBanners;
+    shell: {
+        hostname?: string | undefined;
+        files: KitShellFile[];
+    };
+    honeytokens: KitHoneytoken[];
+    robots: {
+        disallow: string[];
+        advertiseRoutes: boolean;
+    };
+    origin: string;
+    files: Record<string, string>;
+    signer?: {
+        keyId: string;
+        algorithm: PackAlgorithm;
+    } | undefined;
+}
+```
+
+### DeceptionKits (experimental)
+
+```ts
+class DeceptionKits {
+    readonly store: KitStore;
+    private readonly options;
+    private readonly now;
+    private running;
+    private current;
+    private seen;
+    private failures;
+    private changes;
+    private built;
+    private registry;
+    private operatorLog;
+    private onChange;
+    constructor(options: DeceptionKitsOptions);
+    attach(parts: {
+        registry?: HoneytokenRegistry | undefined;
+        operatorLog?: {
+            record(action: OperatorAction): void;
+        } | undefined;
+        onChange?: ((layer: DeceptionLayer) => void) | undefined;
+    }): void;
+    layer(): DeceptionLayer;
+    active(): DeceptionKit[];
+    counters(): KitCounters;
+    private event;
+    private record;
+    reload(actor?: string): KitReloadReport;
+    private unchangedOnDisk;
+    private rebuild;
+    private plantTokens;
+    private recordStoreChanges;
+    list(): KitListing[];
+    install(path: string, by: string): {
+        kit: string;
+        already: boolean;
+    };
+    activate(name: string, version: string, by: string): KitReloadReport;
+    rollback(name: string, by: string): KitReloadReport;
+    deactivate(name: string, by: string): KitReloadReport;
+    private change;
+    private safeState;
+}
+```
+
+### DeceptionKitsOptions (experimental)
+
+```ts
+interface DeceptionKitsOptions {
+    dir: string;
+    verify: KitVerifyOptions;
+    placeholders: {
+        sensor: string;
+        site: string;
+        hostname?: string;
+    };
+    registry?: HoneytokenRegistry | undefined;
+    operatorLog?: {
+        record(action: OperatorAction): void;
+    } | undefined;
+    onEvent?: ((event: Record<string, unknown>) => void) | undefined;
+    onChange?: ((layer: DeceptionLayer) => void) | undefined;
+    now?: () => number;
+}
+```
+
+### DeceptionLayer (experimental)
+
+```ts
+interface DeceptionLayer {
+    kits: Array<{
+        name: string;
+        version: string;
+        priority: number;
+    }>;
+    decoys: DecoyPath[];
+    honeytokens: Honeytoken[];
+    protocols: ProtocolOverlay;
+    sshIdent?: string | undefined;
+    robotsDisallow: string[];
+}
+```
+
 ### DecoyPath
 
 ```ts
@@ -3048,7 +4891,10 @@ interface DecoyPath {
         contentType?: string;
         body?: string;
         location?: string;
+        headers?: Record<string, string>;
     };
+    labels?: string[];
+    kit?: string;
 }
 ```
 
@@ -3209,6 +5055,12 @@ interface DetectorsConfig {
 }
 ```
 
+### DiffClass (experimental)
+
+```ts
+type DiffClass = "hot" | "restart" | "held";
+```
+
 ### DnsResolver
 
 ```ts
@@ -3242,6 +5094,89 @@ interface DriftFinding {
         hash: string;
         sensors: string[];
     }>;
+}
+```
+
+### DrillCheck (experimental)
+
+```ts
+interface DrillCheck {
+    name: "bundle" | "restore" | "oplog" | "hits" | "keys" | "state" | "config" | "service" | "rto" | "rpo";
+    ok: boolean;
+    detail: string;
+}
+```
+
+### DrillLauncher (experimental)
+
+```ts
+type DrillLauncher = (configPath: string, env: NodeJS.ProcessEnv) => DrillProcess;
+```
+
+### DrillLayout (experimental)
+
+```ts
+interface DrillLayout {
+    hits: string;
+    oplog: string;
+    honeytokens: string;
+    triage: string;
+    history: string;
+    dataKeys: string | undefined;
+    state: string;
+}
+```
+
+### DrillOptions (experimental)
+
+```ts
+interface DrillOptions {
+    bundle?: string;
+    target?: string;
+    keep?: boolean;
+    raw?: Record<string, unknown>;
+    keys?: KeyService;
+    launch?: DrillLauncher;
+    note?: (message: string) => void;
+    now?: () => Date;
+}
+```
+
+### DrillProcess (experimental)
+
+```ts
+interface DrillProcess {
+    readonly exited: Promise<number | null>;
+    stop(): Promise<void>;
+    output(): string;
+}
+```
+
+### DrillResult (experimental)
+
+```ts
+interface DrillResult {
+    ok: boolean;
+    startedAt: string;
+    bundle: string | undefined;
+    created?: string;
+    version?: string;
+    backupAgeSeconds?: number;
+    restoreSeconds?: number;
+    readySeconds?: number;
+    recoverySeconds?: number;
+    rto: {
+        targetSeconds: number;
+        met: boolean | undefined;
+    };
+    rpo: {
+        targetSeconds: number;
+        met: boolean | undefined;
+    };
+    records: Partial<Record<BackupPart, number>>;
+    checks: DrillCheck[];
+    target: string;
+    kept: boolean;
 }
 ```
 
@@ -3579,10 +5514,31 @@ const ECS_INDEX_MAPPINGS: {
 const ECS_VERSION = "8.11.0";
 ```
 
+### EMPTY_LAYER (experimental)
+
+```ts
+const EMPTY_LAYER: DeceptionLayer;
+```
+
 ### ENCRYPTED_LINE_PREFIX
 
 ```ts
 const ENCRYPTED_LINE_PREFIX = "hpe1:";
+```
+
+### EVIDENCE_FORMAT (experimental)
+
+```ts
+const EVIDENCE_FORMAT = "hackerpot-evidence/1";
+```
+
+### EVIDENCE_FRAMEWORKS (experimental)
+
+```ts
+const EVIDENCE_FRAMEWORKS: readonly [
+    "soc2",
+    "iso27001"
+];
 ```
 
 ### EdlBlockPushConfig (experimental)
@@ -3623,6 +5579,25 @@ interface EdlFeed {
 }
 ```
 
+### EffectiveConfigView (experimental)
+
+```ts
+interface EffectiveConfigView {
+    config: Record<string, unknown>;
+    configHash: string;
+    source: string;
+    changeControl: {
+        enabled: boolean;
+        areas: ChangeArea[];
+        pending?: {
+            id: string;
+            areas: ChangeArea[];
+            proposedAt: string;
+        } | undefined;
+    };
+}
+```
+
 ### ElasticSchema
 
 ```ts
@@ -3651,6 +5626,7 @@ class ElasticStore implements HitStore {
     private readonly stopSweeper;
     private policyInstalled;
     private readonly retentionTenant;
+    private readonly holds;
     private annotateRefused;
     constructor(options: ElasticStoreOptions);
     close(): void;
@@ -3715,6 +5691,7 @@ interface ElasticStoreOptions {
     onSweep?: (sweep: RetentionSweep) => void;
     now?: () => number;
     retentionTenant?: string;
+    holds?: HoldCheck;
     exclusive?: ExclusiveRunner;
 }
 ```
@@ -3778,9 +5755,39 @@ interface EngineCounters {
     detectorFailures?: Map<string, number> | Record<string, number>;
     bypassed?: Map<string, number> | Record<string, number>;
     evaluationDuration?: HistogramSnapshot;
+    storeWriteDuration?: HistogramSnapshot;
     refusedWhileBlocked?: number;
     sinks?: Record<string, SinkCounters> | undefined;
     operational?: OperationalCounters | undefined;
+}
+```
+
+### EntraTokenOptions (experimental)
+
+```ts
+interface EntraTokenOptions {
+    tenantId: string;
+    clientId: string;
+    clientSecret: string;
+    authorityUrl?: string;
+    scope?: string;
+    timeoutMs?: number;
+    now?: () => number;
+}
+```
+
+### EntraTokenSource (experimental)
+
+```ts
+class EntraTokenSource implements TokenSource {
+    private readonly opts;
+    private cached;
+    private pending;
+    constructor(options: EntraTokenOptions);
+    token(): Promise<string>;
+    invalidate(): void;
+    private fetchToken;
+    private remember;
 }
 ```
 
@@ -3820,10 +5827,292 @@ interface EvaluationResult {
 }
 ```
 
+### EvidenceAlgorithm (experimental)
+
+```ts
+type EvidenceAlgorithm = "ed25519" | "ecdsa-p256-sha256" | "ecdsa-p384-sha384" | "hmac-sha256";
+```
+
+### EvidenceAnswer (experimental)
+
+```ts
+type EvidenceAnswer = {
+    status: number;
+    json: Record<string, unknown>;
+    headers?: Record<string, string>;
+} | {
+    status: 200;
+    bytes: Buffer;
+    headers: Record<string, string>;
+};
+```
+
+### EvidenceBundle (experimental)
+
+```ts
+interface EvidenceBundle {
+    bytes: Buffer;
+    sha256: string;
+    index: EvidenceIndex;
+    controls: {
+        rows: EvidenceControlRow[];
+        checks: EvidenceCheckResult[];
+    };
+    files: Map<string, Buffer>;
+}
+```
+
+### EvidenceBundleOptions (experimental)
+
+```ts
+interface EvidenceBundleOptions {
+    framework: EvidenceFramework;
+    from: string;
+    to: string;
+    signer: EvidenceSigner;
+    sections?: readonly EvidenceSection[];
+    checks?: readonly EvidenceCheck[];
+    oldestRecords?: readonly OldestRecord[];
+    policyVersions?: readonly PolicyVersion[];
+    supplyChainFiles?: readonly string[];
+    backupPaths?: readonly string[];
+    scim?: {
+        users: readonly ScimUserView[];
+        groups: readonly ScimGroupView[];
+    } | undefined;
+    holds?: readonly LegalHold[] | undefined;
+    changes?: readonly ChangeView[] | undefined;
+    grants?: readonly AccessGrant[] | undefined;
+}
+```
+
+### EvidenceCheck (experimental)
+
+```ts
+interface EvidenceCheck {
+    id: string;
+    title: string;
+    references: ControlReference;
+    evidence: string[];
+    evaluate(context: EvidenceContext): {
+        status: EvidenceStatus;
+        note: string;
+    };
+}
+```
+
+### EvidenceCheckResult (experimental)
+
+```ts
+interface EvidenceCheckResult {
+    id: string;
+    title: string;
+    status: EvidenceStatus;
+    note: string;
+    references: string[];
+    evidence: string[];
+}
+```
+
+### EvidenceContext (experimental)
+
+```ts
+interface EvidenceContext {
+    readonly config: HackerpotConfig;
+    readonly framework: EvidenceFramework;
+    readonly period: {
+        readonly from: string;
+        readonly to: string;
+    };
+    readonly fromMs: number;
+    readonly toMs: number;
+    readonly report: ComplianceReport;
+    readonly oplog: EvidenceOperatorLog;
+    readonly oldestRecords: readonly OldestRecord[];
+    readonly options: EvidenceBundleOptions;
+    section<T = unknown>(id: string): T | undefined;
+}
+```
+
+### EvidenceControlRow (experimental)
+
+```ts
+interface EvidenceControlRow {
+    control: string;
+    title: string;
+    status: EvidenceStatus;
+    checks: string[];
+}
+```
+
+### EvidenceFramework (experimental)
+
+```ts
+type EvidenceFramework = (typeof EVIDENCE_FRAMEWORKS)[number];
+```
+
+### EvidenceIndex (experimental)
+
+```ts
+interface EvidenceIndex {
+    format: typeof EVIDENCE_FORMAT;
+    framework: EvidenceFramework;
+    period: {
+        from: string;
+        to: string;
+    };
+    generatedAt: string;
+    product: {
+        name: string;
+        version: string;
+    };
+    config: {
+        source: string;
+        hash: string;
+        sensor: string;
+        site?: string;
+        tenant?: string;
+    };
+    controls: {
+        pass: number;
+        fail: number;
+        notApplicable: number;
+        file: "controls.json";
+    };
+    sections: Array<{
+        id: string;
+        title: string;
+        file: string;
+        sha256: string;
+        bytes: number;
+    }>;
+    signature: {
+        algorithm: EvidenceAlgorithm;
+        keyId: string;
+        file: typeof SIGNATURE;
+    };
+    notice: string;
+}
+```
+
+### EvidenceOperatorLog (experimental)
+
+```ts
+interface EvidenceOperatorLog {
+    enabled: boolean;
+    files: string[];
+    entries: OperatorLogEntry[];
+    inPeriod: OperatorLogEntry[];
+    truncated: boolean;
+    verification?: OperatorLogVerification | undefined;
+    anchors?: AnchorVerification | undefined;
+    anchorRecords: OperatorLogAnchorRecord[];
+    anchorsNote?: string | undefined;
+}
+```
+
+### EvidenceProvider (experimental)
+
+```ts
+type EvidenceProvider = (request: EvidenceRequest) => Promise<{
+    bytes: Buffer;
+    sha256: string;
+}>;
+```
+
+### EvidenceRequest (experimental)
+
+```ts
+interface EvidenceRequest {
+    framework: EvidenceFramework;
+    from: string;
+    to: string;
+    actor: string;
+}
+```
+
+### EvidenceRoute (experimental)
+
+```ts
+class EvidenceRoute {
+    private readonly provider;
+    private busy;
+    constructor(provider: EvidenceProvider | undefined);
+    answer(search: URLSearchParams, actor: string, now?: number): Promise<EvidenceAnswer>;
+}
+```
+
+### EvidenceSection (experimental)
+
+```ts
+interface EvidenceSection {
+    id: string;
+    title: string;
+    file: string;
+    build(context: EvidenceContext): unknown;
+}
+```
+
+### EvidenceSigner (experimental)
+
+```ts
+type EvidenceSigner = {
+    privateKeyPem: string | Buffer;
+} | {
+    hmacSecret: string;
+};
+```
+
+### EvidenceStatus (experimental)
+
+```ts
+type EvidenceStatus = "pass" | "fail" | "not-applicable";
+```
+
 ### EvidenceTier (deprecated)
 
 ```ts
 type EvidenceTier = Certainty;
+```
+
+### EvidenceVerification (experimental)
+
+```ts
+interface EvidenceVerification {
+    ok: boolean;
+    intact: boolean;
+    signed: boolean;
+    signature?: {
+        algorithm: string;
+        keyId: string;
+    };
+    framework?: string;
+    period?: {
+        from: string;
+        to: string;
+    };
+    controls?: {
+        pass: number;
+        fail: number;
+        notApplicable: number;
+    };
+    extract?: {
+        ok: boolean;
+        entries: number;
+        problem?: string;
+    };
+    files: number;
+    problems: string[];
+}
+```
+
+### EvidenceVerifyOptions (experimental)
+
+```ts
+interface EvidenceVerifyOptions {
+    signers?: readonly (string | Buffer)[];
+    hmacSecret?: string | undefined;
+}
 ```
 
 ### ExclusiveRunner (experimental)
@@ -3940,6 +6229,7 @@ interface FakeDataOptions {
 interface FakeShellOptions {
     hostname?: string;
     user?: string;
+    files?: ReadonlyMap<string, string>;
 }
 ```
 
@@ -4185,10 +6475,13 @@ class FileStore implements HitStore {
     private readonly cipher;
     undecryptable: number;
     private readonly annotations;
+    private readonly holds;
+    private heldSegments;
     constructor(options: FileStoreOptions);
     get encrypted(): boolean;
     private decode;
     private parseRecord;
+    segmentHeld(segment: string): Promise<boolean>;
     archives(): string[];
     get dropped(): number;
     close(): Promise<void>;
@@ -4254,6 +6547,9 @@ interface FileStoreOptions {
     onError?: (error: Error) => void;
     encryption?: RecordCipherOptions;
     annotations?: boolean;
+    holds?: HoldCheck;
+    retainArchive?: (segment: string) => boolean;
+    onArchived?: (segment: string) => void;
 }
 ```
 
@@ -4443,6 +6739,7 @@ interface FtpHoneypotOptions {
     port: number;
     host?: string;
     banner?: string;
+    overlay?: () => ProtocolOverlay | undefined;
     maxAuthAttempts?: number;
     interactive?: boolean;
     acceptOnAttempt?: number;
@@ -4498,6 +6795,17 @@ interface GcpSecretsConfig {
 }
 ```
 
+### GcsTargetOptions (experimental)
+
+```ts
+interface GcsTargetOptions extends TargetTransport {
+    bucket: string;
+    endpoint?: string | undefined;
+    token: () => Promise<string>;
+    onTokenRefused?: () => void;
+}
+```
+
 ### GenerateHoneytokenOptions (experimental)
 
 ```ts
@@ -4536,6 +6844,48 @@ interface GeneratedHoneytoken {
         bytes: Buffer;
     };
 }
+```
+
+### GoogleServiceAccount (experimental)
+
+```ts
+interface GoogleServiceAccount {
+    client_email: string;
+    private_key: string;
+    token_uri?: string;
+}
+```
+
+### GoogleServiceAccountTokenSource (experimental)
+
+```ts
+class GoogleServiceAccountTokenSource implements TokenSource {
+    private readonly opts;
+    private cached;
+    private pending;
+    constructor(options: GoogleTokenOptions);
+    assertion(nowMs?: number): string;
+    token(): Promise<string>;
+    invalidate(): void;
+    private fetchToken;
+}
+```
+
+### GoogleTokenOptions (experimental)
+
+```ts
+interface GoogleTokenOptions {
+    account: GoogleServiceAccount;
+    scope?: string;
+    timeoutMs?: number;
+    now?: () => number;
+}
+```
+
+### GrantStatus (experimental)
+
+```ts
+type GrantStatus = "requested" | "active" | "rejected" | "expired" | "revoked";
 ```
 
 ### GraphqlAbuseOptions
@@ -4579,6 +6929,12 @@ interface GzipBombOptions {
     decompressedBytes?: number;
     contentType?: string;
 }
+```
+
+### HOLDS_FILE_FORMAT (experimental)
+
+```ts
+const HOLDS_FILE_FORMAT = "hackerpot-holds/1";
 ```
 
 ### HONEYTOKEN_KINDS (experimental)
@@ -4625,6 +6981,8 @@ interface HackerpotConfig {
     syslog: SyslogConfig;
     splunk: SplunkConfig;
     kafka: KafkaConfig;
+    sentinel: SentinelConfig;
+    chronicle: ChronicleConfig;
     otel: OtelConfig;
     pagerduty: PagerDutyConfig;
     opsgenie: OpsgenieConfig;
@@ -4639,12 +6997,20 @@ interface HackerpotConfig {
     secrets: SecretsConfig;
     residency: ResidencyConfig;
     blockpush: BlockPushConfig;
+    archive: ArchiveConfig;
+    holds: HoldsConfig;
     rules: RulesConfig;
+    playbooks: PlaybooksConfig;
+    compliance: ComplianceConfig;
+    kits: KitsConfig;
     triage: TriageConfig;
     cases: CasesConfig;
     tenants: Record<string, TenantSettingsConfig>;
     security: SecurityConfig;
     cluster: ClusterConfig;
+    changeControl: ChangeControlConfig;
+    access: AccessConfig;
+    backup: BackupConfig;
     deprecations: ConfigDeprecation[];
 }
 ```
@@ -4712,6 +7078,182 @@ interface HitStore {
     exportSubject?(ip: string): SubjectExport[] | Promise<SubjectExport[]>;
     eraseSubject?(ip: string): SubjectErasure[] | Promise<SubjectErasure[]>;
     annotate?(id: string, patch: HitAnnotation): void | Promise<void>;
+    summarize?(scope?: HitSummaryScope): Promise<HitSummary | undefined>;
+}
+```
+
+### HitSummary (experimental)
+
+```ts
+interface HitSummary {
+    totalIncidents: number;
+    uniqueIps: number;
+    byDetector: Record<string, number>;
+    byResponse: Record<string, number>;
+    topOffenders: Array<{
+        ip: string;
+        score: number;
+        incidents: number;
+    }>;
+    firstSeen?: string;
+    lastSeen?: string;
+}
+```
+
+### HitSummaryScope (experimental)
+
+```ts
+interface HitSummaryScope {
+    tenants?: readonly string[];
+}
+```
+
+### HoldCaseMembers (experimental)
+
+```ts
+interface HoldCaseMembers {
+    id: string;
+    incidents: string[];
+    ips: string[];
+    actors: string[];
+}
+```
+
+### HoldCheck (experimental)
+
+```ts
+interface HoldCheck {
+    isHeld(hit: HoneypotHit): boolean;
+    hasActive(): boolean;
+    active(): readonly ActiveHold[];
+    holdsNaming(ip: string): string[];
+}
+```
+
+### HoldError (experimental)
+
+```ts
+class HoldError extends Error {
+    readonly status: number;
+    name: string;
+    constructor(status: number, message: string);
+}
+```
+
+### HoldQuery (experimental)
+
+```ts
+interface HoldQuery {
+    fingerprint?: string;
+    detector?: string;
+    sensor?: string;
+    site?: string;
+    tenant?: string;
+}
+```
+
+### HoldRouteAnswer (experimental)
+
+```ts
+interface HoldRouteAnswer {
+    status: number;
+    body: Record<string, unknown>;
+}
+```
+
+### HoldRouteRequest (experimental)
+
+```ts
+interface HoldRouteRequest {
+    method: string;
+    path: string;
+    search: URLSearchParams;
+    key: string | undefined;
+    body: () => Promise<string | undefined>;
+}
+```
+
+### HoldSelector (experimental)
+
+```ts
+interface HoldSelector {
+    ips?: string[];
+    from?: string;
+    to?: string;
+    case?: HoldCaseMembers;
+    incidents?: string[];
+    query?: HoldQuery;
+}
+```
+
+### HoldService (experimental)
+
+```ts
+class HoldService implements HoldCheck {
+    private readonly options;
+    private holds;
+    private compiled;
+    private nextExpiry;
+    private mtimeMs;
+    private readonly now;
+    constructor(options: HoldServiceOptions);
+    refresh(): void;
+    private load;
+    private save;
+    private stateOf;
+    private forms;
+    private compile;
+    private current;
+    isHeld(hit: HoneypotHit): boolean;
+    hasActive(): boolean;
+    active(): readonly ActiveHold[];
+    holdsNaming(ip: string): string[];
+    list(state?: HoldState): HoldView[];
+    get(id: string): HoldView | undefined;
+    set(request: SetHoldRequest): Promise<HoldView>;
+    lift(id: string, by: string, reason?: string): HoldView;
+    private announce;
+    counts(): Record<HoldState, number>;
+    metricsText(): string;
+}
+```
+
+### HoldServiceOptions (experimental)
+
+```ts
+interface HoldServiceOptions {
+    path: string;
+    pseudonymizer?: Pseudonymizer | undefined;
+    operatorLog?: OperatorLog | undefined;
+    caseMembers?: ((id: string) => Promise<Omit<HoldCaseMembers, "id"> | undefined>) | undefined;
+    onChange?: ((change: {
+        kind: "set" | "lift";
+        hold: LegalHold;
+    }) => void) | undefined;
+    now?: () => number;
+}
+```
+
+### HoldState (experimental)
+
+```ts
+type HoldState = "active" | "lifted" | "expired";
+```
+
+### HoldView (experimental)
+
+```ts
+interface HoldView extends LegalHold {
+    state: HoldState;
+}
+```
+
+### HoldsConfig (experimental)
+
+```ts
+interface HoldsConfig {
+    enabled: boolean;
+    path: string;
 }
 ```
 
@@ -4790,6 +7332,7 @@ class HoneypotEngine {
     refusedWhileBlocked: number;
     private readonly refusalSamples;
     private readonly evaluationDuration;
+    private readonly storeWriteDuration;
     readonly clock: Clock;
     private readonly events;
     private readonly recentNotices;
@@ -4808,6 +7351,7 @@ class HoneypotEngine {
         detectorFailures: Map<string, number>;
         bypassed: Map<string, number>;
         evaluationDuration: HistogramSnapshot;
+        storeWriteDuration: HistogramSnapshot;
         refusedWhileBlocked: number;
     };
     private countBypass;
@@ -5377,6 +7921,58 @@ interface JiraSinkOptions extends PagingSinkOptions {
 }
 ```
 
+### JiraSyncOptions (experimental)
+
+```ts
+interface JiraSyncOptions {
+    baseUrl: string;
+    deployment?: "cloud" | "datacenter";
+    email?: string;
+    apiToken?: string;
+    pat?: string;
+    project: string;
+    issueType?: string;
+    labels?: readonly string[];
+    inbound: Readonly<Record<string, TriageStatus>>;
+    outbound: Readonly<Partial<Record<TriageStatus, string>>>;
+    users: Readonly<Record<string, string>>;
+    comments?: boolean;
+    webhookAuth: "hmac" | "jwt";
+    webhookSecret: string;
+    timeoutMs?: number;
+    ca?: string | Buffer;
+    dashboardUrl?: string;
+}
+```
+
+### JiraTicketConnector (experimental)
+
+```ts
+class JiraTicketConnector implements TicketConnector {
+    readonly system: "jira";
+    private readonly opts;
+    private readonly cloud;
+    private readonly base;
+    private readonly api;
+    private readonly authorization;
+    constructor(options: JiraSyncOptions);
+    get comments(): boolean;
+    urlOf(key: string): string;
+    open(record: CaseFile, assignee: string | undefined): Promise<TicketRef>;
+    lookup(idOrKey: string): Promise<TicketRef>;
+    setStatus(ticket: CaseTicket, status: TriageStatus): Promise<boolean>;
+    setAssignee(ticket: CaseTicket, owner: string | undefined): Promise<boolean>;
+    addComment(ticket: CaseTicket, comment: TriageComment, caseId: string): Promise<string | undefined>;
+    poll(tickets: readonly CaseTicket[], sinceMs: number, nowMs: number): Promise<RemoteSnapshot[]>;
+    verify(request: WebhookRequest): WebhookVerdict;
+    private verifyJwt;
+    parseWebhook(body: unknown): RemoteSnapshot | undefined;
+    private snapshot;
+    private document;
+    private call;
+}
+```
+
 ### JsonSchema
 
 ```ts
@@ -5413,6 +8009,35 @@ interface JwtWeaknessOptions {
     inspectHeaders?: string[];
     respondWith?: string;
 }
+```
+
+### KIT_CONTENT_TYPES (experimental)
+
+```ts
+const KIT_CONTENT_TYPES: readonly string[];
+```
+
+### KIT_LIMITS (experimental)
+
+```ts
+const KIT_LIMITS: Readonly<{
+    routes: 200;
+    shellFiles: 200;
+    honeytokens: 100;
+    labels: 16;
+    headersPerRoute: 16;
+    bodyBytes: number;
+    shellFileBytes: number;
+    bannerChars: 200;
+    motdChars: 4096;
+    active: 16;
+}>;
+```
+
+### KIT_PLACEHOLDERS (experimental)
+
+```ts
+const KIT_PLACEHOLDERS: readonly string[];
 ```
 
 ### KMS_SCHEMES (experimental)
@@ -5608,6 +8233,247 @@ class KeyService {
 }
 ```
 
+### KitBanners (experimental)
+
+```ts
+interface KitBanners {
+    ssh?: {
+        ident?: string | undefined;
+        hostname?: string | undefined;
+        motd?: string | undefined;
+    } | undefined;
+    ftp?: {
+        banner?: string | undefined;
+    } | undefined;
+    smtp?: {
+        banner?: string | undefined;
+        hostname?: string | undefined;
+    } | undefined;
+    telnet?: {
+        banner?: string | undefined;
+        hostname?: string | undefined;
+        motd?: string | undefined;
+    } | undefined;
+}
+```
+
+### KitCounters (experimental)
+
+```ts
+interface KitCounters {
+    active: number;
+    loadFailures: number;
+    changes: number;
+}
+```
+
+### KitDiff (experimental)
+
+```ts
+interface KitDiff {
+    from: string;
+    to: string;
+    files: {
+        added: string[];
+        removed: string[];
+        changed: string[];
+    };
+    routes: {
+        added: string[];
+        removed: string[];
+        changed: string[];
+    };
+    honeytokens: {
+        added: string[];
+        removed: string[];
+        changed: string[];
+    };
+    shellFiles: {
+        added: string[];
+        removed: string[];
+        changed: string[];
+    };
+    banners: string[];
+    settings: string[];
+}
+```
+
+### KitError (experimental)
+
+```ts
+class KitError extends RuleError {
+    constructor(message: string);
+}
+```
+
+### KitHoneytoken (experimental)
+
+```ts
+interface KitHoneytoken {
+    id: string;
+    value: string;
+    kind: (typeof KIT_TOKEN_KINDS)[number];
+    location: string;
+}
+```
+
+### KitListing (experimental)
+
+```ts
+interface KitListing {
+    name: string;
+    versions: Array<{
+        version: string;
+        installedAt: string;
+        installedBy: string;
+        keyId?: string | undefined;
+    }>;
+    active?: string | undefined;
+    running?: string | undefined;
+    history: string[];
+}
+```
+
+### KitRecord (experimental)
+
+```ts
+interface KitRecord {
+    versions: Record<string, KitVersionRecord>;
+    active?: string | undefined;
+    history: string[];
+}
+```
+
+### KitReloadReport (experimental)
+
+```ts
+interface KitReloadReport {
+    active: string[];
+    refused: Array<{
+        kit: string;
+        error: string;
+        kept?: string | undefined;
+    }>;
+    changed: boolean;
+}
+```
+
+### KitRoute (experimental)
+
+```ts
+interface KitRoute {
+    id: string;
+    description: string;
+    path: string;
+    match: "exact" | "prefix" | "anywhere";
+    method?: string | undefined;
+    score: number;
+    status: number;
+    contentType: string;
+    headers: Record<string, string>;
+    body: string;
+    respondWith: string;
+    labels: string[];
+}
+```
+
+### KitRouteAnswer (experimental)
+
+```ts
+interface KitRouteAnswer {
+    status: number;
+    body: Record<string, unknown>;
+}
+```
+
+### KitRouteRequest (experimental)
+
+```ts
+interface KitRouteRequest {
+    method: string;
+    path: string;
+    key: string | undefined;
+    body: () => Promise<string | undefined>;
+}
+```
+
+### KitShellFile (experimental)
+
+```ts
+interface KitShellFile {
+    path: string;
+    content: string;
+}
+```
+
+### KitStore (experimental)
+
+```ts
+class KitStore {
+    readonly dir: string;
+    constructor(dir: string);
+    state(): KitStoreState;
+    private write;
+    pathOf(name: string, version: string): string;
+    load(name: string, version: string, options: KitVerifyOptions): DeceptionKit;
+    activeRefs(): Array<{
+        name: string;
+        version: string;
+    }>;
+    install(path: string, options: KitVerifyOptions, by: string, now?: Date): {
+        kit: DeceptionKit;
+        already: boolean;
+    };
+    activate(name: string, version: string, options: KitVerifyOptions): {
+        kit: DeceptionKit;
+        previous: string | undefined;
+    };
+    rollback(name: string, options: KitVerifyOptions): {
+        kit: DeceptionKit;
+        from: string;
+    };
+    deactivate(name: string): {
+        from: string;
+    };
+}
+```
+
+### KitStoreState (experimental)
+
+```ts
+interface KitStoreState {
+    format: 1;
+    kits: Record<string, KitRecord>;
+}
+```
+
+### KitVerifyOptions (experimental)
+
+```ts
+type KitVerifyOptions = VerifyPackOptions;
+```
+
+### KitVersionRecord (experimental)
+
+```ts
+interface KitVersionRecord {
+    installedAt: string;
+    installedBy: string;
+    keyId?: string | undefined;
+}
+```
+
+### KitsConfig (experimental)
+
+```ts
+interface KitsConfig {
+    enabled: boolean;
+    dir: string;
+    signers: string[];
+    allowUnsigned: boolean;
+}
+```
+
 ### KmsReference (experimental)
 
 ```ts
@@ -5743,6 +8609,22 @@ type LegacyDetection = Omit<Detection, "detector" | "summary"> & {
 };
 ```
 
+### LegalHold (experimental)
+
+```ts
+interface LegalHold {
+    id: string;
+    reason: string;
+    by: string;
+    at: string;
+    expiresAt?: string;
+    selector: HoldSelector;
+    liftedAt?: string;
+    liftedBy?: string;
+    liftReason?: string;
+}
+```
+
 ### ListenerTlsOptions
 
 ```ts
@@ -5777,6 +8659,7 @@ interface LoadConfigOptions {
     env?: NodeJS.ProcessEnv;
     applyEnv?: boolean;
     enforceResidency?: boolean;
+    transform?: RawConfigTransform | undefined;
 }
 ```
 
@@ -5864,6 +8747,7 @@ const MANAGEMENT_SCOPES: readonly [
     "blocks:read",
     "blocks:write",
     "edl:read",
+    "tickets:sync",
     "admin"
 ];
 ```
@@ -5872,6 +8756,18 @@ const MANAGEMENT_SCOPES: readonly [
 
 ```ts
 const MAX_APPROVERS = 10;
+```
+
+### MAX_ARCHIVE_INDEX (experimental)
+
+```ts
+const MAX_ARCHIVE_INDEX = 10000;
+```
+
+### MAX_ARCHIVE_MANIFESTS (experimental)
+
+```ts
+const MAX_ARCHIVE_MANIFESTS = 100000;
 ```
 
 ### MAX_BACKUP_REDIS_BYTES (experimental)
@@ -5884,6 +8780,12 @@ const MAX_BACKUP_REDIS_BYTES: number;
 
 ```ts
 const MAX_BACKUP_REDIS_KEYS = 100000;
+```
+
+### MAX_BACKUP_STATE_BYTES (experimental)
+
+```ts
+const MAX_BACKUP_STATE_BYTES: number;
 ```
 
 ### MAX_BLOCK_PUSH_ENTRIES (experimental)
@@ -5922,10 +8824,34 @@ const MAX_DASHBOARD_SOURCES = 32;
 const MAX_DATA_KEYS = 32;
 ```
 
+### MAX_DIFF_ENTRIES (experimental)
+
+```ts
+const MAX_DIFF_ENTRIES = 500;
+```
+
+### MAX_EVIDENCE_OPLOG_ENTRIES (experimental)
+
+```ts
+const MAX_EVIDENCE_OPLOG_ENTRIES = 200000;
+```
+
 ### MAX_EXPORT_SOURCES
 
 ```ts
 const MAX_EXPORT_SOURCES = 10000;
+```
+
+### MAX_HOLDS (experimental)
+
+```ts
+const MAX_HOLDS = 10000;
+```
+
+### MAX_HOLD_MEMBERS (experimental)
+
+```ts
+const MAX_HOLD_MEMBERS = 10000;
 ```
 
 ### MAX_HONEYTOKENS (experimental)
@@ -6112,6 +9038,12 @@ const MAX_SUBJECT_EXPORT = 50000;
 
 ```ts
 const MAX_TENANTS_PER_BINDING = 64;
+```
+
+### MIN_EVIDENCE_HMAC_CHARS
+
+```ts
+const MIN_EVIDENCE_HMAC_CHARS = 32;
 ```
 
 ### MIN_MARKER_SECRET_LENGTH
@@ -6357,14 +9289,24 @@ class ManagementServer {
     private readonly privacy;
     private readonly revealAddress;
     private readonly outgoing;
+    private readonly serviceLevels;
     private readonly intelExport;
     private readonly sensorSummary;
     private readonly triage;
     private readonly cases;
+    private readonly caseSync;
     private policyChanges;
     private readonly honeytokens;
     private blockPush;
+    private kits;
     private edl;
+    private playbooks;
+    private evidence;
+    private changeControl;
+    private accessGrants;
+    private effectiveConfig;
+    private holds;
+    private extraMetrics;
     private readonly startedAt;
     private readonly tracer;
     private readonly admittedKeys;
@@ -6393,7 +9335,16 @@ class ManagementServer {
     expiredKeys(now?: number): string[];
     keysExpiringSoon(withinMs: number, now?: number): string[];
     usePolicyChanges(changes: PolicyChanges | undefined): void;
+    useKits(kits: DeceptionKits | undefined): void;
     useBlockPush(service: BlockPushService | undefined, edl?: EdlConnector): void;
+    usePlaybooks(service: PlaybookService | undefined): void;
+    useEvidence(provider: EvidenceProvider | undefined): void;
+    useChangeControl(parts: {
+        changeControl?: ChangeControl | undefined;
+        accessGrants?: AccessGrants | undefined;
+        effectiveConfig?: (() => EffectiveConfigView | Promise<EffectiveConfigView>) | undefined;
+    }): void;
+    useHolds(holds: HoldService | undefined, extraMetrics?: () => string): void;
     get refusals(): Readonly<Record<ManagementRefusal, number>>;
     forwardOperatorEntry: (entry: OperatorLogEntry) => void;
     private admit;
@@ -6407,6 +9358,9 @@ class ManagementServer {
     private static decodeSegment;
     private static parseUrl;
     private sendJson;
+    private static readonly TICKET_WEBHOOK_MAX_BYTES;
+    private handleTicketWebhook;
+    private handleTicketRoute;
     private handleHttp;
     private handleTriage;
     private revealIoc;
@@ -6446,9 +9400,11 @@ interface ManagementServerOptions extends ManagementConfig {
     privacy?: PrivacyRequestHandler;
     revealAddress?: (value: string) => string | undefined;
     outgoing?: (incident: Incident) => Incident;
+    serviceLevels?: ServiceLevelCounters;
     sensor?: () => SensorSummary | Promise<SensorSummary>;
     triage?: TriageService;
     cases?: CaseService;
+    caseSync?: CaseTicketSync;
     policyChanges?: PolicyChanges;
     tracer?: Tracer;
     honeytokens?: HoneytokenAdmin;
@@ -6456,6 +9412,14 @@ interface ManagementServerOptions extends ManagementConfig {
         service: BlockPushService;
         edl?: EdlConnector | undefined;
     };
+    playbooks?: PlaybookService;
+    evidence?: EvidenceProvider;
+    changeControl?: ChangeControl;
+    accessGrants?: AccessGrants;
+    effectiveConfig?: () => EffectiveConfigView | Promise<EffectiveConfigView>;
+    kits?: DeceptionKits;
+    holds?: HoldService;
+    extraMetrics?: () => string;
 }
 ```
 
@@ -6464,6 +9428,16 @@ interface ManagementServerOptions extends ManagementConfig {
 ```ts
 interface ManagementTlsOptions extends ListenerTlsOptions {
     clientCertAuthOnly?: boolean;
+}
+```
+
+### ManifestCheck (experimental)
+
+```ts
+interface ManifestCheck {
+    manifest: ArchiveManifest | undefined;
+    hash: string;
+    problem?: string;
 }
 ```
 
@@ -6655,6 +9629,7 @@ class MemoryStore implements HitStore {
     private readonly onSweep;
     private readonly stopSweeper;
     private expiredSinceReport;
+    private readonly holds;
     constructor(options?: MemoryStoreOptions);
     close(): void;
     private expire;
@@ -6689,6 +9664,7 @@ interface MemoryStoreOptions {
     sweepIntervalMs?: number;
     onSweep?: (sweep: RetentionSweep) => void;
     now?: () => number;
+    holds?: HoldCheck;
 }
 ```
 
@@ -6884,6 +9860,12 @@ interface MispTag {
 }
 ```
 
+### NO_HOLDS (experimental)
+
+```ts
+const NO_HOLDS: HoldCheck;
+```
+
 ### NO_OPERATOR_LOG
 
 ```ts
@@ -6922,6 +9904,7 @@ interface Notice {
 class NotificationHub {
     readonly broker: IncidentBroker;
     private readonly sinks;
+    private readonly unbounded;
     private readonly types;
     private readonly minScore;
     private readonly certainOnly;
@@ -6935,11 +9918,17 @@ class NotificationHub {
     private windowCount;
     private suppressed;
     private withheldCount;
+    private dedupedTotal;
+    private ceilingTotal;
     constructor(options?: NotificationHubOptions);
     get size(): number;
     get withheld(): number;
+    suppressedCounts(): {
+        dedupe: number;
+        ceiling: number;
+    };
     names(): string[];
-    add(sink: NotifySink): () => void;
+    add(sink: NotifySink, options?: NotifySinkOptions): () => void;
     publish(incident: Incident): void;
     announce(anomaly: TrafficAnomaly): void;
     reportError(source: string, message: string): void;
@@ -6947,7 +9936,8 @@ class NotificationHub {
     close(): Promise<void>;
     private listen;
     private dispatch;
-    private shouldDeliver;
+    private passesFilter;
+    private withinBounds;
     private summarise;
 }
 ```
@@ -7018,6 +10008,14 @@ interface NotifySink {
 }
 ```
 
+### NotifySinkOptions (experimental)
+
+```ts
+interface NotifySinkOptions {
+    unbounded?: boolean;
+}
+```
+
 ### OCSF_VERSION
 
 ```ts
@@ -7036,6 +10034,53 @@ const OPEN_TRIAGE_STATUSES: ReadonlySet<TriageStatus>;
 const OPSGENIE_URLS: Record<OpsgenieRegion, string>;
 ```
 
+### ObjectHttpRequest (experimental)
+
+```ts
+interface ObjectHttpRequest {
+    method: string;
+    headers?: Record<string, string>;
+    body?: Buffer | undefined;
+    timeoutMs: number;
+    maxResponseBytes: number;
+    ca?: string | Buffer | undefined;
+}
+```
+
+### ObjectHttpResponse (experimental)
+
+```ts
+interface ObjectHttpResponse {
+    status: number;
+    headers: Record<string, string>;
+    body: Buffer;
+}
+```
+
+### ObjectRetention (experimental)
+
+```ts
+interface ObjectRetention {
+    mode: "governance" | "compliance";
+    until: Date;
+}
+```
+
+### ObjectTarget (experimental)
+
+```ts
+interface ObjectTarget {
+    readonly kind: "s3" | "gcs" | "azure";
+    readonly endpoint: string;
+    readonly describe: string;
+    put(key: string, body: Buffer, options: PutObjectOptions): Promise<void>;
+    get(key: string): Promise<Buffer | undefined>;
+    list(prefix: string, limit: number): Promise<string[]>;
+    delete(key: string): Promise<void>;
+    setLegalHold(key: string, on: boolean): Promise<void>;
+}
+```
+
 ### ObservedSource
 
 ```ts
@@ -7047,6 +10092,17 @@ interface ObservedSource {
     firstSeen: string;
     lastSeen: string;
     certainty: Certainty;
+}
+```
+
+### OldestRecord (experimental)
+
+```ts
+interface OldestRecord {
+    store: string;
+    oldest?: string | undefined;
+    source: string;
+    error?: string | undefined;
 }
 ```
 
@@ -7090,6 +10146,7 @@ interface OperationalCounters {
     build?: BuildInfo | undefined;
     storeErrors?: number | undefined;
     retentionSweepFailures?: number | undefined;
+    storeWrites?: Record<string, StoreWriteCounters> | undefined;
     oplogWriteErrors?: number | undefined;
     oplogAnchors?: {
         ok: number;
@@ -7098,7 +10155,28 @@ interface OperationalCounters {
     } | undefined;
     dashboardRefusals?: Record<string, number> | undefined;
     webhookDropped?: Record<string, number> | undefined;
+    notifySuppressed?: {
+        dedupe: number;
+        ceiling: number;
+    } | undefined;
     cluster?: ClusterCounters | undefined;
+    changeControl?: {
+        pending: number;
+        oldestPendingSeconds: number;
+        overdue: number;
+        held: number;
+    } | undefined;
+    access?: {
+        active: number;
+        requested: number;
+    } | undefined;
+    kits?: {
+        active: number;
+        loadFailures: number;
+        changes: number;
+    } | undefined;
+    backupDrill?: BackupDrillCounters | undefined;
+    serviceLevels?: ServiceLevelSnapshot | undefined;
 }
 ```
 
@@ -7394,6 +10472,16 @@ interface OtlpExporterOptions extends OutgoingOptions {
 }
 ```
 
+### PACK_LIMITS (experimental)
+
+```ts
+const PACK_LIMITS: Readonly<{
+    fileBytes: number;
+    packBytes: number;
+    files: 256;
+}>;
+```
+
 ### PAGERDUTY_EVENTS_URL (experimental)
 
 ```ts
@@ -7404,6 +10492,85 @@ const PAGERDUTY_EVENTS_URL = "https://events.pagerduty.com/v2/enqueue";
 
 ```ts
 const PASS_ACTION = "pass";
+```
+
+### PLAYBOOK_LIMITS (experimental)
+
+```ts
+const PLAYBOOK_LIMITS: {
+    readonly files: 64;
+    readonly fileBytes: number;
+    readonly playbooks: 128;
+    readonly steps: 32;
+    readonly retries: 10;
+    readonly timeoutSeconds: 600;
+    readonly waitSeconds: number;
+    readonly dedupSeconds: number;
+    readonly listEntries: 64;
+    readonly textChars: 1000;
+    readonly nameChars: 64;
+};
+```
+
+### PLAYBOOK_PLACEHOLDERS (experimental)
+
+```ts
+const PLAYBOOK_PLACEHOLDERS: readonly [
+    "ip",
+    "incident",
+    "playbook",
+    "run",
+    "detectors",
+    "score",
+    "path",
+    "method",
+    "rule",
+    "action",
+    "tenant",
+    "site"
+];
+```
+
+### PLAYBOOK_RUN_OUTCOMES (experimental)
+
+```ts
+const PLAYBOOK_RUN_OUTCOMES: readonly [
+    "completed",
+    "stopped",
+    "failed",
+    "escalated",
+    "rejected",
+    "expired",
+    "cancelled",
+    "interrupted"
+];
+```
+
+### PLAYBOOK_STEP_KINDS (experimental)
+
+```ts
+const PLAYBOOK_STEP_KINDS: readonly [
+    "enrich",
+    "case",
+    "block",
+    "page",
+    "annotate",
+    "wait",
+    "condition",
+    "webhook"
+];
+```
+
+### POSTGRES_PEER_PACKAGE
+
+```ts
+const POSTGRES_PEER_PACKAGE = "pg";
+```
+
+### POSTGRES_SCHEMA_VERSION
+
+```ts
+const POSTGRES_SCHEMA_VERSION: number;
 ```
 
 ### PRESETS
@@ -7706,6 +10873,7 @@ class PagingSink implements NotifySink {
     private readonly sharedPrefix;
     private inFlight;
     private sweeping;
+    private deliveryObserver;
     constructor(adapter: PagingAdapter, options?: PagingSinkOptions);
     notify(event: NotifyEvent): void;
     send(hit: HoneypotHit): void;
@@ -7715,6 +10883,8 @@ class PagingSink implements NotifySink {
     private sharedSpend;
     private sharedSweep;
     stats(): PagingSinkStats;
+    observeDeliveries(observer: ((seconds: number) => void) | undefined): void;
+    private pageJob;
     get openGroups(): number;
     close(): Promise<void>;
     private openJob;
@@ -7844,6 +11014,560 @@ interface PendingBlockView extends Omit<PendingBlock, "createdAt" | "expiresAt" 
         at: string;
     }>;
     approversMin: number;
+}
+```
+
+### PgClientLike
+
+```ts
+interface PgClientLike {
+    query(text: string, values?: unknown[]): Promise<PgResultLike>;
+    release(error?: Error | boolean): void;
+}
+```
+
+### PgPoolLike
+
+```ts
+interface PgPoolLike {
+    query(text: string, values?: unknown[]): Promise<PgResultLike>;
+    connect(): Promise<PgClientLike>;
+    end(): Promise<void>;
+    on?(event: "error", listener: (error: Error) => void): unknown;
+}
+```
+
+### PgResultLike
+
+```ts
+interface PgResultLike {
+    rows: Array<Record<string, unknown>>;
+    rowCount?: number | null;
+}
+```
+
+### PlaceholderValues (experimental)
+
+```ts
+interface PlaceholderValues {
+    hostname: string;
+    sensor: string;
+    site: string;
+    now: number;
+}
+```
+
+### Playbook (experimental)
+
+```ts
+interface Playbook {
+    name: string;
+    description: string;
+    enabled: boolean;
+    trigger: PlaybookTrigger;
+    steps: PlaybookStep[];
+    origin: string;
+}
+```
+
+### PlaybookCondition (experimental)
+
+```ts
+interface PlaybookCondition {
+    field: string;
+    equals?: string | number | boolean | undefined;
+    notEquals?: string | number | boolean | undefined;
+    matches?: string | undefined;
+    gte?: number | undefined;
+    lte?: number | undefined;
+    otherwise: "stop" | "continue";
+}
+```
+
+### PlaybookDependencies (experimental)
+
+```ts
+interface PlaybookDependencies {
+    operatorLog?: OperatorLog;
+    isLeader?: () => boolean;
+    cases?: CaseService | undefined;
+    triage?: TriageService | undefined;
+    blockPush?: () => {
+        nominate(address: string, actor: {
+            name: string;
+            distinct: boolean;
+        }, reason?: string): {
+            id: string;
+        };
+    } | undefined;
+    pagingSinks?: () => ReadonlyArray<{
+        id: string;
+        escalate(key: string, content: PagingContent): boolean;
+    }>;
+    reputation?: ReputationService | undefined;
+    outgoingAddress?: (ip: string) => string;
+    secrets?: PlaybookSecrets | undefined;
+    shared?: {
+        client: PlaybookRedisClient;
+        keyPrefix: string;
+    } | undefined;
+    fetch?: typeof fetch;
+    onError?: (error: Error) => void;
+    onEvent?: (event: Record<string, unknown>) => void;
+}
+```
+
+### PlaybookDryRun (experimental)
+
+```ts
+interface PlaybookDryRun {
+    playbook: string;
+    matched: boolean;
+    dedupKey: string;
+    steps: PlaybookDryRunStep[];
+}
+```
+
+### PlaybookDryRunStep (experimental)
+
+```ts
+interface PlaybookDryRunStep {
+    id: string;
+    kind: string;
+    verdict: "would-run" | "would-wait-for-approval" | "skipped" | "holds" | "stops-run" | "not-reached";
+    detail: string;
+}
+```
+
+### PlaybookEffects (experimental)
+
+```ts
+interface PlaybookEffects {
+    enrich?(ip: string, options: {
+        reputation: boolean;
+        timeoutMs: number;
+    }): Promise<Record<string, unknown>>;
+    openCase?(input: {
+        title: string;
+        severity: string;
+        owner?: string | undefined;
+        group?: string | undefined;
+        tags: string[];
+    }, incident: {
+        id: string;
+        tenant?: string | undefined;
+        at: string;
+    }, by: string): Promise<{
+        caseId: string;
+    }>;
+    commentCase?(caseId: string, text: string, by: string): Promise<void>;
+    updateCase?(caseId: string, patch: {
+        severity?: string;
+        status?: string;
+        owner?: string;
+        group?: string;
+        tags?: string[];
+    }, by: string): Promise<void>;
+    nominateBlock?(ip: string, by: string, reason: string): Promise<{
+        pending?: string;
+        already?: boolean;
+    }>;
+    page?(sink: string, key: string, alert: {
+        title: string;
+        hit: PlaybookTriggerHit;
+        playbook: string;
+        run: string;
+    }): Promise<void>;
+    annotate?(hit: PlaybookTriggerHit, text: string, by: string): Promise<void>;
+    webhook?(url: string, secret: string | undefined, body: string, timeoutMs: number): Promise<{
+        status: number;
+    }>;
+    escalate?(run: PlaybookRunView): Promise<void>;
+}
+```
+
+### PlaybookError (experimental)
+
+```ts
+class PlaybookError extends ConfigError {
+    name: string;
+}
+```
+
+### PlaybookOnFailure (experimental)
+
+```ts
+type PlaybookOnFailure = "continue" | "stop" | "escalate";
+```
+
+### PlaybookRedisClient (experimental)
+
+```ts
+interface PlaybookRedisClient {
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string): Promise<unknown>;
+    rpush(key: string, ...values: string[]): Promise<number>;
+    ltrim(key: string, start: number, stop: number): Promise<unknown>;
+    lpop(key: string, count: number): Promise<string[] | null>;
+}
+```
+
+### PlaybookRouteAnswer (experimental)
+
+```ts
+interface PlaybookRouteAnswer {
+    status: number;
+    body: Record<string, unknown>;
+}
+```
+
+### PlaybookRouteRequest (experimental)
+
+```ts
+interface PlaybookRouteRequest {
+    method: string;
+    path: string;
+    search: URLSearchParams;
+    key: string | undefined;
+    body: () => Promise<string | undefined>;
+}
+```
+
+### PlaybookRunError (experimental)
+
+```ts
+class PlaybookRunError extends Error {
+    readonly status: 400 | 403 | 404 | 409;
+    constructor(status: 400 | 403 | 404 | 409, message: string);
+}
+```
+
+### PlaybookRunStatus (experimental)
+
+```ts
+type PlaybookRunStatus = "queued" | "running" | "waiting" | "approval" | "completed" | "stopped" | "failed" | "escalated" | "rejected" | "expired" | "cancelled" | "interrupted";
+```
+
+### PlaybookRunView (experimental)
+
+```ts
+interface PlaybookRunView {
+    id: string;
+    playbook: string;
+    status: PlaybookRunStatus;
+    createdAt: string;
+    updatedAt: string;
+    finishedAt?: string;
+    trigger: PlaybookTriggerHit;
+    cursor: number;
+    steps: PlaybookStepView[];
+    reason?: string;
+    caseId?: string;
+}
+```
+
+### PlaybookSecrets (experimental)
+
+```ts
+class PlaybookSecrets {
+    private readonly providers;
+    private values;
+    constructor(providers: Pick<SecretProviders, "read">);
+    load(playbooks: readonly Playbook[], options?: {
+        keep?: boolean;
+    }): Promise<{
+        kept: Array<{
+            step: string;
+            error: string;
+        }>;
+    }>;
+    value(written: string): string;
+}
+```
+
+### PlaybookService (experimental)
+
+```ts
+class PlaybookService {
+    private readonly options;
+    readonly playbooks: readonly Playbook[];
+    readonly approversMin: number;
+    private readonly byName;
+    private readonly effects;
+    private readonly oplog;
+    private readonly clock;
+    private readonly tickMs;
+    private readonly maxRunsPerMinute;
+    private readonly maxConcurrent;
+    private readonly maxActive;
+    private readonly maxRuns;
+    private readonly maxQueue;
+    private readonly approvalTtlMs;
+    private readonly runs;
+    private readonly dedup;
+    private readonly queue;
+    private readonly busy;
+    private starts;
+    private readonly outcomes;
+    private readonly stepFailures;
+    private readonly dropped;
+    private timer;
+    private ticking;
+    private leading;
+    private dirty;
+    private saving;
+    constructor(options: PlaybookServiceOptions);
+    start(): void;
+    close(): Promise<void>;
+    idle(): Promise<void>;
+    private isLeader;
+    private error;
+    private event;
+    private drop;
+    observe(hit: HoneypotHit): void;
+    tick(): Promise<void>;
+    private runTick;
+    private ready;
+    private sweep;
+    private activeFor;
+    private applyShared;
+    private consider;
+    private evict;
+    private advance;
+    private runStep;
+    private perform;
+    private next;
+    private finish;
+    private recordStep;
+    private findRun;
+    approve(runId: string, stepId: string, actor: PolicyActor, note?: string): PlaybookRunView;
+    reject(runId: string, stepId: string, actor: PolicyActor, note?: string): PlaybookRunView;
+    cancel(runId: string, actor: string, reason?: string): PlaybookRunView;
+    forward(item: {
+        t: "decide";
+        run: string;
+        step: string;
+        decision: "approve" | "reject";
+        actor: PolicyActor;
+        note?: string | undefined;
+    } | {
+        t: "cancel";
+        run: string;
+        actor: PolicyActor;
+        note?: string | undefined;
+    }): boolean;
+    refresh(): Promise<void>;
+    get leader(): boolean;
+    view(run: RunState): PlaybookRunView;
+    getRun(id: string): PlaybookRunView;
+    listRuns(query?: {
+        playbook?: string | undefined;
+        status?: string | undefined;
+        limit?: number | undefined;
+    }): PlaybookRunView[];
+    listPlaybooks(): PlaybookView[];
+    dryRun(name: string, hit: HoneypotHit, outputs?: Record<string, Record<string, unknown>>): PlaybookDryRun;
+    counters(): {
+        active: number;
+        pendingApprovals: number;
+        runs: Record<string, number>;
+        stepFailures: Record<string, number>;
+        dropped: Record<string, number>;
+    };
+    metricsText(): string;
+    private save;
+    private load;
+    private resume;
+}
+```
+
+### PlaybookServiceOptions (experimental)
+
+```ts
+interface PlaybookServiceOptions {
+    playbooks: readonly Playbook[];
+    effects?: PlaybookEffects;
+    operatorLog?: OperatorLog;
+    clock?: Clock;
+    isLeader?: () => boolean;
+    tickMs?: number;
+    maxRunsPerMinute?: number;
+    maxConcurrent?: number;
+    maxActive?: number;
+    maxRuns?: number;
+    maxQueue?: number;
+    approversMin?: number;
+    approvalTtlMs?: number;
+    resumeInFlight?: boolean;
+    state?: PlaybookStateBackend;
+    shared?: PlaybookSharedQueue;
+    onError?: (error: Error) => void;
+    onEvent?: (event: Record<string, unknown>) => void;
+}
+```
+
+### PlaybookSharedQueue (experimental)
+
+```ts
+interface PlaybookSharedQueue {
+    push(item: string): void;
+    take(max: number): Promise<string[]>;
+}
+```
+
+### PlaybookStateBackend (experimental)
+
+```ts
+interface PlaybookStateBackend {
+    load(): Promise<string | undefined>;
+    save(text: string): Promise<void>;
+}
+```
+
+### PlaybookStep (experimental)
+
+```ts
+interface PlaybookStep {
+    id: string;
+    kind: PlaybookStepKind;
+    approval: boolean;
+    timeoutSeconds: number;
+    retries: number;
+    retryDelaySeconds: number;
+    onFailure: PlaybookOnFailure;
+    onlyIf?: string | undefined;
+    reputation?: boolean | undefined;
+    caseAction?: "open" | "comment" | "update" | undefined;
+    title?: string | undefined;
+    severity?: "low" | "medium" | "high" | "critical" | undefined;
+    owner?: string | undefined;
+    group?: string | undefined;
+    tags?: string[] | undefined;
+    status?: TriageStatus | undefined;
+    text?: string | undefined;
+    sinks?: string[] | undefined;
+    waitSeconds?: number | undefined;
+    condition?: PlaybookCondition | undefined;
+    url?: string | undefined;
+    secret?: string | undefined;
+}
+```
+
+### PlaybookStepKind (experimental)
+
+```ts
+type PlaybookStepKind = (typeof PLAYBOOK_STEP_KINDS)[number];
+```
+
+### PlaybookStepStatus (experimental)
+
+```ts
+type PlaybookStepStatus = "pending" | "running" | "waiting" | "approval" | "ok" | "failed" | "skipped" | "rejected" | "expired" | "cancelled" | "interrupted";
+```
+
+### PlaybookStepView (experimental)
+
+```ts
+interface PlaybookStepView {
+    id: string;
+    kind: string;
+    status: PlaybookStepStatus;
+    attempts: number;
+    startedAt?: string;
+    finishedAt?: string;
+    wakeAt?: string;
+    approvals: Array<{
+        by: string;
+        at: string;
+    }>;
+    approvalExpiresAt?: string;
+    output?: Record<string, unknown>;
+    error?: string;
+}
+```
+
+### PlaybookTrigger (experimental)
+
+```ts
+interface PlaybookTrigger {
+    policyRule: string[];
+    action: string[];
+    detector: string[];
+    minScore: number;
+    proof: boolean;
+    honeytoken: boolean;
+    tenant: string[];
+    site: string[];
+    sensorTag: string[];
+    dedupBy: "source" | "actor" | "incident" | "playbook";
+    dedupSeconds: number;
+}
+```
+
+### PlaybookTriggerHit (experimental)
+
+```ts
+interface PlaybookTriggerHit {
+    id: string;
+    at: string;
+    ip: string;
+    method: string;
+    path: string;
+    fingerprint?: string | undefined;
+    detectors: string[];
+    score: number;
+    totalScore: number;
+    proof: boolean;
+    rule?: string | undefined;
+    action: string;
+    honeytoken: boolean;
+    tenant?: string | undefined;
+    site?: string | undefined;
+    tags: string[];
+}
+```
+
+### PlaybookView (experimental)
+
+```ts
+interface PlaybookView {
+    name: string;
+    description: string;
+    enabled: boolean;
+    origin: string;
+    trigger: Playbook["trigger"];
+    steps: Array<{
+        id: string;
+        kind: string;
+        approval: boolean;
+        timeoutSeconds: number;
+        retries: number;
+        onFailure: string;
+        onlyIf?: string;
+        summary: Record<string, unknown>;
+    }>;
+    runs: Record<string, number>;
+}
+```
+
+### PlaybooksConfig (experimental)
+
+```ts
+interface PlaybooksConfig {
+    enabled: boolean;
+    files: string[];
+    statePath: string;
+    maxRunsPerMinute: number;
+    maxConcurrent: number;
+    maxActive: number;
+    maxRuns: number;
+    maxQueue: number;
+    approversMin: number;
+    approvalTtlSeconds: number;
+    resumeInFlight: boolean;
+    webhookHosts: string[];
+    escalationPaging: Array<"pagerduty" | "opsgenie" | "servicenow" | "jira">;
+    tickMs: number;
 }
 ```
 
@@ -8214,6 +11938,141 @@ interface PortScanSentinelOptions {
 }
 ```
 
+### PostgresClientMissingError
+
+```ts
+class PostgresClientMissingError extends Error {
+    constructor(cause: unknown);
+}
+```
+
+### PostgresMigrationStatus
+
+```ts
+interface PostgresMigrationStatus {
+    table: string;
+    applied: number[];
+    pending: number[];
+    ran: number[];
+    partition?: PostgresPartition;
+    partitions: string[];
+}
+```
+
+### PostgresPartition
+
+```ts
+type PostgresPartition = "day" | "month";
+```
+
+### PostgresStore
+
+```ts
+class PostgresStore implements HitStore {
+    private readonly opts;
+    private readonly schemaName;
+    private readonly tableName;
+    private readonly qualified;
+    private readonly migrationsTable;
+    private readonly settingsTable;
+    private readonly lockName;
+    private readonly maxHits;
+    private readonly now;
+    private readonly queue;
+    private readonly retentionSeconds;
+    private readonly stopSweeper;
+    private readonly scoreRefreshMs;
+    private readonly maxScoreEntries;
+    private pool;
+    private ownsPool;
+    private creating;
+    private readying;
+    private ready;
+    private partition;
+    private readonly partitions;
+    private readonly unsent;
+    private nextSeq;
+    private inFlight;
+    private readonly scores;
+    private readonly lookups;
+    private rejected;
+    private closed;
+    private readonly holds;
+    private readonly untranslatable;
+    constructor(options: PostgresStoreOptions);
+    start(): Promise<void>;
+    close(): Promise<void>;
+    stats(): SinkStats & {
+        rejected: number;
+    };
+    get target(): string;
+    record(hit: HoneypotHit): void;
+    scoreFor(ip: string): number;
+    list(): Promise<HoneypotHit[]>;
+    query(query: HitQuery): Promise<HoneypotHit[]>;
+    annotate(id: string, patch: HitAnnotation): Promise<void>;
+    exportSubject(ip: string): Promise<SubjectExport[]>;
+    eraseSubject(ip: string): Promise<SubjectErasure[]>;
+    pseudonymTokens(limit: number): Promise<Set<string>>;
+    remapPseudonyms(mapping: ReadonlyMap<string, string>): Promise<{
+        updated: number;
+        failures: number;
+    }>;
+    ping(): Promise<boolean>;
+    migrate(): Promise<PostgresMigrationStatus>;
+    migrationStatus(): Promise<PostgresMigrationStatus>;
+    sweep(): Promise<RetentionSweep | undefined>;
+    private heldClause;
+    private write;
+    private insert;
+    private timeOf;
+    private ensurePartitions;
+    private listPartitions;
+    private ensureReady;
+    private getPoolSync;
+    private getPool;
+    private createPool;
+    private lookupScore;
+    private cacheScore;
+}
+```
+
+### PostgresStoreOptions
+
+```ts
+interface PostgresStoreOptions {
+    connectionString?: string;
+    password?: string;
+    schema?: string;
+    table?: string;
+    partition?: PostgresPartition;
+    poolSize?: number;
+    statementTimeoutMs?: number;
+    connectTimeoutMs?: number;
+    tls?: {
+        ca?: string | Buffer;
+        rejectUnauthorized?: boolean;
+    };
+    maxHits?: number;
+    batchSize?: number;
+    flushMs?: number;
+    maxQueued?: number;
+    migrateOnStart?: boolean;
+    scoreRefreshMs?: number;
+    maxScoreEntries?: number;
+    retentionSeconds?: number;
+    sweepIntervalMs?: number;
+    retentionTenant?: string;
+    exclusive?: ExclusiveRunner;
+    onSweep?: (sweep: RetentionSweep) => void;
+    holds?: HoldCheck;
+    onError?: (error: Error) => void;
+    pool?: PgPoolLike;
+    loadModule?: () => Promise<unknown>;
+    now?: () => number;
+}
+```
+
 ### PresetName
 
 ```ts
@@ -8369,6 +12228,42 @@ interface ProposalView extends PolicyProposal {
 }
 ```
 
+### ProtocolDeception (experimental)
+
+```ts
+interface ProtocolDeception {
+    overlay: () => ProtocolOverlay | undefined;
+    sshIdent?: string | undefined;
+}
+```
+
+### ProtocolOverlay (experimental)
+
+```ts
+interface ProtocolOverlay {
+    ssh?: {
+        hostname?: string | undefined;
+        motd?: string | undefined;
+    } | undefined;
+    ftp?: {
+        banner?: string | undefined;
+    } | undefined;
+    smtp?: {
+        banner?: string | undefined;
+        hostname?: string | undefined;
+    } | undefined;
+    telnet?: {
+        banner?: string | undefined;
+        hostname?: string | undefined;
+        motd?: string | undefined;
+    } | undefined;
+    shell?: {
+        hostname?: string | undefined;
+        files?: ReadonlyMap<string, string> | undefined;
+    } | undefined;
+}
+```
+
 ### PrototypePollutionOptions
 
 ```ts
@@ -8443,6 +12338,7 @@ class PseudonymizingStore implements HitStore {
     reveal(value: string): string | undefined;
     record(hit: HoneypotHit): void | Promise<void>;
     list(): HoneypotHit[] | Promise<HoneypotHit[]>;
+    summarize(scope?: HitSummaryScope): Promise<HitSummary | undefined>;
     query(query: HitQuery): Promise<HoneypotHit[]>;
     scoreFor(ip: string): number | Promise<number>;
     exportSubject(ip: string): Promise<SubjectExport[]>;
@@ -8461,10 +12357,26 @@ interface PublishedRangeSource {
 }
 ```
 
+### PutObjectOptions (experimental)
+
+```ts
+interface PutObjectOptions {
+    contentType: string;
+    sha256: string;
+    retention?: ObjectRetention | undefined;
+}
+```
+
 ### REDACTED
 
 ```ts
 const REDACTED = "[redacted]";
+```
+
+### REQUEST_BUCKETS_SECONDS (experimental)
+
+```ts
+const REQUEST_BUCKETS_SECONDS: readonly number[];
 ```
 
 ### RESIDENCY_SECTIONS (experimental)
@@ -8473,10 +12385,14 @@ const REDACTED = "[redacted]";
 const RESIDENCY_SECTIONS: readonly [
     "store.redis",
     "store.elastic",
+    "store.postgres",
+    "store.clickhouse",
     "store.file.kms",
     "syslog",
     "splunk",
     "kafka",
+    "sentinel",
+    "chronicle",
     "otel",
     "webhooks",
     "management.webhooks",
@@ -8489,11 +12405,20 @@ const RESIDENCY_SECTIONS: readonly [
     "blockpush.cloudflare",
     "blockpush.aws",
     "blockpush.azure",
+    "archive.s3",
+    "archive.gcs",
+    "archive.azure",
     "secrets.vault",
     "secrets.aws",
     "secrets.gcp",
     "secrets.azure"
 ];
+```
+
+### RETENTION_GRACE_SECONDS (experimental)
+
+```ts
+const RETENTION_GRACE_SECONDS = 86400;
 ```
 
 ### RULE_LIMITS (experimental)
@@ -8548,6 +12473,12 @@ interface RateSpikeOptions {
     score?: number;
     respondWith?: string;
 }
+```
+
+### RawConfigTransform (experimental)
+
+```ts
+type RawConfigTransform = (raw: Record<string, unknown>, text: string, source: string) => Record<string, unknown>;
 ```
 
 ### Readiness
@@ -8794,9 +12725,12 @@ class RedisStore implements HitStore {
     private readonly now;
     private readonly onSweep;
     private readonly stopSweeper;
+    private readonly holds;
     constructor(options?: RedisStoreOptions);
     sweep(): Promise<RetentionSweep | undefined>;
     private scoreKey;
+    private get heldKey();
+    private releaseHeld;
     private get hitsKey();
     record(hit: HoneypotHit): Promise<void>;
     list(): Promise<HoneypotHit[]>;
@@ -8847,6 +12781,7 @@ interface RedisStoreOptions {
     onError?: (error: Error) => void;
     now?: () => number;
     exclusive?: ExclusiveRunner;
+    holds?: HoldCheck;
 }
 ```
 
@@ -8920,6 +12855,57 @@ interface ReloadPlan {
         why: string;
     }>;
     unchanged: boolean;
+}
+```
+
+### RemoteApplyResult (experimental)
+
+```ts
+interface RemoteApplyResult {
+    applied: Array<"status" | "owner">;
+    conflicts: Array<"status" | "owner">;
+    comments: number;
+    commentsRefused: number;
+    case: CaseFile;
+}
+```
+
+### RemoteCaseChange (experimental)
+
+```ts
+interface RemoteCaseChange {
+    system: TicketSystem;
+    ticket: string;
+    updatedAt: string;
+    actor: string;
+    status?: TriageStatus;
+    owner?: string | null;
+    comments?: ReadonlyArray<{
+        remoteId: string;
+        author: string;
+        text: string;
+        at: string;
+    }>;
+}
+```
+
+### RemoteSnapshot (experimental)
+
+```ts
+interface RemoteSnapshot {
+    ticketId: string;
+    caseHint?: string;
+    updatedAt: string;
+    actor: string;
+    status?: TriageStatus;
+    owner?: string | null;
+    comments: Array<{
+        remoteId: string;
+        author: string;
+        text: string;
+        at: string;
+    }>;
+    unmapped: Array<"status" | "owner">;
 }
 ```
 
@@ -9310,6 +13296,7 @@ interface RestoreOptions {
     keys?: KeyService;
     note?: (message: string) => void;
     now?: () => Date;
+    configHash?: string;
 }
 ```
 
@@ -9380,6 +13367,8 @@ class RotatingJsonlWriter {
     private readonly onRotate;
     private readonly onDurable;
     private readonly onDrop;
+    private readonly retain;
+    private readonly onArchived;
     private handle;
     private liveBytes;
     private pending;
@@ -9400,6 +13389,7 @@ class RotatingJsonlWriter {
     private rotate;
     private nextArchivePath;
     private gzip;
+    private kept;
     private prune;
 }
 ```
@@ -9418,13 +13408,15 @@ interface RotatingJsonlWriterOptions {
     onDrop?: (count: number) => void;
     onRotate?: () => void | Promise<void>;
     onError?: (error: Error) => void;
+    retain?: (segment: string) => boolean | Promise<boolean>;
+    onArchived?: (segment: string) => void;
 }
 ```
 
 ### RouteAccess
 
 ```ts
-type RouteAccess = ManagementScope | "public";
+type RouteAccess = ManagementScope | "public" | "authenticated";
 ```
 
 ### RouteScope
@@ -9575,6 +13567,19 @@ interface RulesConfig {
 }
 ```
 
+### S3TargetOptions (experimental)
+
+```ts
+interface S3TargetOptions extends TargetTransport {
+    bucket: string;
+    region: string;
+    endpoint?: string | undefined;
+    pathStyle: boolean;
+    credentials: () => Promise<AwsCredentials>;
+    onCredentialsRefused?: () => void;
+}
+```
+
 ### SCORE_BUCKETS
 
 ```ts
@@ -9598,6 +13603,12 @@ const SECRET_SCHEMES: readonly [
 
 ```ts
 const SENSOR_NAME_PATTERN: RegExp;
+```
+
+### SENTINEL_API_VERSION (experimental)
+
+```ts
+const SENTINEL_API_VERSION = "2023-01-01";
 ```
 
 ### SIGMA_FIELD_MAPPING (experimental)
@@ -9635,6 +13646,12 @@ const STIX_MEDIA_TYPE = "application/stix+json;version=2.1";
 
 ```ts
 const STORE_CHECK_CACHE_MS = 5000;
+```
+
+### STORE_WRITE_BUCKETS_SECONDS
+
+```ts
+const STORE_WRITE_BUCKETS_SECONDS: readonly number[];
 ```
 
 ### SUSPICION_CEILING
@@ -9706,6 +13723,16 @@ interface ScimGroupRecord {
 }
 ```
 
+### ScimGroupView (experimental)
+
+```ts
+interface ScimGroupView {
+    id: string;
+    displayName: string;
+    members: readonly string[];
+}
+```
+
 ### ScimUserRecord (experimental)
 
 ```ts
@@ -9724,6 +13751,17 @@ interface ScimUserRecord {
     created: number;
     lastModified: number;
     version: number;
+}
+```
+
+### ScimUserView (experimental)
+
+```ts
+interface ScimUserView {
+    id: string;
+    userName: string;
+    active: boolean;
+    lastModified?: number | undefined;
 }
 ```
 
@@ -10020,6 +14058,65 @@ interface SensorSummary {
 }
 ```
 
+### SentinelConfig (experimental)
+
+```ts
+interface SentinelConfig extends SiemSinkCommonConfig {
+    endpoint: string;
+    dcrImmutableId: string;
+    stream: string;
+    tenantId: string;
+    clientId: string;
+    clientSecret: string;
+    authorityUrl: string;
+    scope: string;
+}
+```
+
+### SentinelSink (experimental)
+
+```ts
+class SentinelSink implements NotifySink {
+    readonly id = "sentinel";
+    private readonly opts;
+    private readonly url;
+    private readonly tokens;
+    private readonly queue;
+    private readonly timeoutMs;
+    constructor(options: SentinelSinkOptions);
+    notify(event: NotifyEvent): void;
+    send(hit: HoneypotHit): void;
+    sendOperatorEntry(entry: OperatorLogEntry): void;
+    stats(): SinkStats;
+    close(): Promise<void>;
+    private post;
+    private request;
+}
+```
+
+### SentinelSinkOptions (experimental)
+
+```ts
+interface SentinelSinkOptions extends OutgoingOptions {
+    endpoint: string;
+    dcrImmutableId: string;
+    stream?: string;
+    tenantId: string;
+    clientId: string;
+    clientSecret: string;
+    authorityUrl?: string;
+    scope?: string;
+    format?: SiemRecordFormat;
+    batchSize?: number;
+    flushMs?: number;
+    maxQueued?: number;
+    timeoutMs?: number;
+    includeBody?: boolean;
+    tokens?: TokenSource;
+    onError?: (error: Error) => void;
+}
+```
+
 ### ServerConfig
 
 ```ts
@@ -10030,6 +14127,32 @@ interface ServerConfig {
     trustedProxies?: string[];
     proxyHops?: number;
     forwardedHeader?: string;
+}
+```
+
+### ServiceLevelCounters (experimental)
+
+```ts
+class ServiceLevelCounters {
+    private readonly delivery;
+    private readonly deliveries;
+    private readonly requests;
+    delivered(channel: AlertChannel, outcome: "ok" | "failed", seconds?: number): void;
+    request(status: number, seconds: number): void;
+    snapshot(): ServiceLevelSnapshot;
+}
+```
+
+### ServiceLevelSnapshot (experimental)
+
+```ts
+interface ServiceLevelSnapshot {
+    delivery: Record<AlertChannel, HistogramSnapshot>;
+    deliveries: Record<AlertChannel, {
+        ok: number;
+        failed: number;
+    }>;
+    requests: Record<CodeClass, HistogramSnapshot>;
 }
 ```
 
@@ -10114,6 +14237,60 @@ interface ServiceNowSinkOptions extends PagingSinkOptions {
 }
 ```
 
+### ServiceNowSyncOptions (experimental)
+
+```ts
+interface ServiceNowSyncOptions {
+    instance: string;
+    username?: string;
+    password?: string;
+    clientId?: string;
+    clientSecret?: string;
+    table?: string;
+    assignmentGroup?: string;
+    category?: string;
+    inbound: Readonly<Record<string, TriageStatus>>;
+    outbound: Readonly<Partial<Record<TriageStatus, string>>>;
+    users: Readonly<Record<string, string>>;
+    commentField?: "work_notes" | "comments";
+    comments?: boolean;
+    closeCode?: string;
+    closingStates?: readonly string[];
+    webhookSecret: string;
+    timeoutMs?: number;
+    ca?: string | Buffer;
+    dashboardUrl?: string;
+}
+```
+
+### ServiceNowTicketConnector (experimental)
+
+```ts
+class ServiceNowTicketConnector implements TicketConnector {
+    readonly system: "servicenow";
+    private readonly opts;
+    private readonly base;
+    private readonly table;
+    private token;
+    constructor(options: ServiceNowSyncOptions);
+    get comments(): boolean;
+    urlOf(sysId: string): string;
+    open(record: CaseFile, assignee: string | undefined): Promise<TicketRef>;
+    lookup(idOrNumber: string): Promise<TicketRef>;
+    setStatus(ticket: CaseTicket, status: TriageStatus, caseId: string): Promise<boolean>;
+    setAssignee(ticket: CaseTicket, owner: string | undefined): Promise<boolean>;
+    addComment(ticket: CaseTicket, comment: TriageComment, caseId: string): Promise<string | undefined>;
+    poll(tickets: readonly CaseTicket[], sinceMs: number, nowMs: number): Promise<RemoteSnapshot[]>;
+    private journal;
+    verify(request: WebhookRequest): WebhookVerdict;
+    parseWebhook(body: unknown): RemoteSnapshot | undefined;
+    private snapshot;
+    private patch;
+    private call;
+    private authorization;
+}
+```
+
 ### ServiceTokenOptions
 
 ```ts
@@ -10142,6 +14319,22 @@ class ServiceTokens {
 interface ServiceTokensConfig {
     header: string;
     tokens: Record<string, string>;
+}
+```
+
+### SetHoldRequest (experimental)
+
+```ts
+interface SetHoldRequest {
+    reason: string;
+    by: string;
+    expiresAt?: string | undefined;
+    ips?: readonly string[] | undefined;
+    from?: string | undefined;
+    to?: string | undefined;
+    caseId?: string | undefined;
+    incidents?: readonly string[] | undefined;
+    query?: HoldQuery | undefined;
 }
 ```
 
@@ -10204,6 +14397,9 @@ interface ShadowSample {
 interface SharedDetectorState {
     crawlerRanges?: CrawlerRanges;
     honeytokens?: HoneytokenRegistry;
+    kits?: {
+        layer(): DeceptionLayer;
+    };
 }
 ```
 
@@ -10400,6 +14596,7 @@ interface SmtpHoneypotOptions {
     port: number;
     host?: string;
     banner?: string;
+    overlay?: () => ProtocolOverlay | undefined;
     hostname?: string;
     localDomains?: string[];
     store?: HitStore;
@@ -10587,6 +14784,7 @@ interface SshHoneypotOptions {
     interactive?: boolean;
     acceptOnAttempt?: number;
     shellHostname?: string;
+    overlay?: () => ProtocolOverlay | undefined;
     maxCommands?: number;
     maxCommandLength?: number;
     store?: HitStore;
@@ -10679,6 +14877,8 @@ interface StoreConfig {
     file: FileStoreConfig;
     redis: RedisStoreConfig;
     elastic: ElasticStoreConfig;
+    postgres: PostgresStoreConfig;
+    clickhouse: ClickHouseStoreConfig;
 }
 ```
 
@@ -10688,6 +14888,9 @@ interface StoreConfig {
 interface StoreHooks {
     onSweep?: (sweep: RetentionSweep) => void;
     exclusive?: ExclusiveRunner;
+    holds?: HoldCheck;
+    retainArchive?: (segment: string) => boolean;
+    onArchived?: (segment: string) => void;
 }
 ```
 
@@ -10700,6 +14903,18 @@ interface StoreSourceOptions {
     metrics?: () => Promise<string> | string;
     tenantMetrics?: (tenants: ReadonlySet<string>) => Promise<string> | string;
     description?: string;
+}
+```
+
+### StoreWriteCounters (experimental)
+
+```ts
+interface StoreWriteCounters {
+    sent: number;
+    dropped: number;
+    failed: number;
+    queued: number;
+    rejected?: number;
 }
 ```
 
@@ -10768,6 +14983,16 @@ interface SubjectExportReport {
 }
 ```
 
+### SubjectHoldError (experimental)
+
+```ts
+class SubjectHoldError extends Error {
+    readonly holds: string[];
+    name: string;
+    constructor(message: string, holds: string[]);
+}
+```
+
 ### SubjectNotes
 
 ```ts
@@ -10796,7 +15021,9 @@ class SubjectRequests {
     private readonly triage;
     private readonly onPrivacyAction;
     private readonly now;
+    private readonly holds;
     constructor(options: SubjectRequestsOptions);
+    private checkHolds;
     static address(value: string): string;
     private forms;
     private subject;
@@ -10816,6 +15043,7 @@ interface SubjectRequestsOptions {
     triage?: SubjectNotes | undefined;
     onPrivacyAction?: (event: PrivacyActionEvent) => void;
     now?: () => number;
+    holds?: HoldCheck | undefined;
 }
 ```
 
@@ -11041,6 +15269,15 @@ const TAXII_MAX_LIMIT = 1000;
 const TAXII_MEDIA_TYPE = "application/taxii+json;version=2.1";
 ```
 
+### TICKET_SYSTEMS (experimental)
+
+```ts
+const TICKET_SYSTEMS: readonly [
+    "jira",
+    "servicenow"
+];
+```
+
 ### TIER_WEIGHT (deprecated)
 
 ```ts
@@ -11100,6 +15337,17 @@ interface TargetIntegrityOptions {
     score?: number;
     weakScore?: number;
     respondWith?: string;
+}
+```
+
+### TargetTransport (experimental)
+
+```ts
+interface TargetTransport {
+    timeoutMs: number;
+    maxObjectBytes: number;
+    ca?: string | Buffer | undefined;
+    now?: () => number;
 }
 ```
 
@@ -11223,6 +15471,7 @@ interface TelnetHoneypotOptions {
     port: number;
     host?: string;
     banner?: string;
+    overlay?: () => ProtocolOverlay | undefined;
     hostname?: string;
     maxAuthAttempts?: number;
     interactive?: boolean;
@@ -11273,9 +15522,53 @@ class TenantStoreView implements HitStore {
     list(): Promise<HoneypotHit[]>;
     query(query: HitQuery): Promise<HoneypotHit[]>;
     scoreFor(_ip: string): number;
+    summarize(scope?: HitSummaryScope): Promise<HitSummary | undefined>;
     ping(): boolean | Promise<boolean>;
     exportSubject(ip: string): Promise<SubjectExport[]>;
 }
+```
+
+### TicketConnector (experimental)
+
+```ts
+interface TicketConnector {
+    readonly system: TicketSystem;
+    readonly comments: boolean;
+    open(record: CaseFile, assignee: string | undefined): Promise<TicketRef>;
+    lookup(idOrKey: string): Promise<TicketRef>;
+    setStatus(ticket: CaseTicket, status: TriageStatus, caseId: string): Promise<boolean>;
+    setAssignee(ticket: CaseTicket, owner: string | undefined): Promise<boolean>;
+    addComment(ticket: CaseTicket, comment: TriageComment, caseId: string): Promise<string | undefined>;
+    poll(tickets: readonly CaseTicket[], sinceMs: number, nowMs: number): Promise<RemoteSnapshot[]>;
+    verify(request: WebhookRequest): WebhookVerdict;
+    parseWebhook(body: unknown): RemoteSnapshot | undefined;
+}
+```
+
+### TicketRef (experimental)
+
+```ts
+interface TicketRef {
+    id: string;
+    key: string;
+    url?: string;
+    comments: string[];
+}
+```
+
+### TicketSyncError (experimental)
+
+```ts
+class TicketSyncError extends Error {
+    readonly status = 502;
+    constructor(message: string);
+}
+```
+
+### TicketSystem (experimental)
+
+```ts
+type TicketSystem = (typeof TICKET_SYSTEMS)[number];
 ```
 
 ### TimeStampResponse (experimental)
@@ -11319,6 +15612,15 @@ interface TokenMatch {
     record: HoneytokenRecord;
     start: number;
     end: number;
+}
+```
+
+### TokenSource (experimental)
+
+```ts
+interface TokenSource {
+    token(): Promise<string>;
+    invalidate(): void;
 }
 ```
 
@@ -11831,6 +16133,7 @@ interface WebhookConfig {
 class WebhookDispatcher {
     private webhooks;
     private readonly onError;
+    private readonly onDelivery;
     private readonly state;
     private readonly globalMaxPerMinute;
     private readonly summaryIntervalMs;
@@ -11850,6 +16153,7 @@ class WebhookDispatcher {
     private allowGlobal;
     private suppress;
     private deliver;
+    private report;
     private post;
 }
 ```
@@ -11863,6 +16167,7 @@ interface WebhookDispatcherOptions {
     globalMaxPerMinute?: number;
     summaryIntervalMs?: number;
     clock?: Clock;
+    onDelivery?: (outcome: "ok" | "failed", seconds?: number) => void;
 }
 ```
 
@@ -11905,6 +16210,22 @@ interface WebhookEscalationOptions {
 }
 ```
 
+### WebhookNonceRedisClient (experimental)
+
+```ts
+interface WebhookNonceRedisClient {
+    set(key: string, value: string, px: "PX", ms: number, nx: "NX"): Promise<"OK" | null>;
+}
+```
+
+### WebhookNonceStore (experimental)
+
+```ts
+interface WebhookNonceStore {
+    claim(key: string, ttlMs: number): Promise<boolean>;
+}
+```
+
 ### WrappedDataKey (experimental)
 
 ```ts
@@ -11920,6 +16241,18 @@ interface WrappedDataKey {
 
 ```ts
 function abuseIpdbProvider(options: AbuseIpdbOptions): ReputationProvider;
+```
+
+### activeSetProblem (experimental)
+
+```ts
+function activeSetProblem(kits: readonly DeceptionKit[]): string | undefined;
+```
+
+### addressTag (experimental)
+
+```ts
+function addressTag(indexKey: Buffer, ip: string): string;
 ```
 
 ### adfDocument (experimental)
@@ -11991,6 +16324,61 @@ function applyRegisteredToken(hit: HoneypotHit, registry: HoneytokenRegistry, sc
 function applySecurityConfig(config: HackerpotConfig, options?: EnableFipsOptions): void;
 ```
 
+### approvedChangeControl (experimental)
+
+```ts
+function approvedChangeControl(statePath: string): Record<string, unknown> | undefined;
+```
+
+### archiveKeyring (experimental)
+
+```ts
+function archiveKeyring(options: ArchiveKeyringOptions): ArchiveKeyring;
+```
+
+### archiveParts (experimental)
+
+```ts
+function archiveParts(config: HackerpotConfig, options?: {
+    env?: NodeJS.ProcessEnv;
+    onWarning?: (message: string) => void;
+    requireSigner?: boolean;
+}): ArchiveParts;
+```
+
+### archiveSensor (experimental)
+
+```ts
+function archiveSensor(config: HackerpotConfig): {
+    id: string;
+    tenant: string;
+};
+```
+
+### archiveSigner (experimental)
+
+```ts
+function archiveSigner(pem: string | Buffer): ArchiveSigner;
+```
+
+### archiveStatePath
+
+```ts
+function archiveStatePath(config: HackerpotConfig): string;
+```
+
+### archiveVerifier (experimental)
+
+```ts
+function archiveVerifier(pem: string | Buffer): ArchiveVerifier;
+```
+
+### areaOfParsedPath (experimental)
+
+```ts
+function areaOfParsedPath(path: string, areas: readonly ChangeArea[]): ChangeArea | undefined;
+```
+
 ### attackToolUserAgentPatterns
 
 ```ts
@@ -12001,6 +16389,18 @@ const attackToolUserAgentPatterns: RegExp[];
 
 ```ts
 function awsWafConnector(options: AwsWafConnectorOptions): BlockConnector;
+```
+
+### azureBlobTarget (experimental)
+
+```ts
+function azureBlobTarget(options: AzureBlobTargetOptions): ObjectTarget;
+```
+
+### azureStringToSign (experimental)
+
+```ts
+function azureStringToSign(method: string, url: URL, account: string, headers: Record<string, string>): string;
 ```
 
 ### azureWafConnector (experimental)
@@ -12063,6 +16463,12 @@ function buildDetectors(config: HackerpotConfig, shared?: SharedDetectorState): 
 function buildDocx(options: DocumentTokenOptions): Buffer;
 ```
 
+### buildEvidenceBundle (experimental)
+
+```ts
+function buildEvidenceBundle(config: HackerpotConfig, options: EvidenceBundleOptions): Promise<EvidenceBundle>;
+```
+
 ### buildHoneypotConfig
 
 ```ts
@@ -12073,6 +16479,14 @@ function buildHoneypotConfig(config: HackerpotConfig, onHit?: (hit: HoneypotHit)
 
 ```ts
 function buildHtmlDocument(options: DocumentTokenOptions): string;
+```
+
+### buildLayer (experimental)
+
+```ts
+function buildLayer(kits: readonly DeceptionKit[], values: Omit<PlaceholderValues, "hostname"> & {
+    hostname?: string;
+}): DeceptionLayer;
 ```
 
 ### buildMarkerCookie
@@ -12157,6 +16571,12 @@ function buildTimeStampRequest(digest: Buffer, options: {
 }): Buffer;
 ```
 
+### byPrecedence (experimental)
+
+```ts
+function byPrecedence(kits: readonly DeceptionKit[]): DeceptionKit[];
+```
+
 ### cachingResolver
 
 ```ts
@@ -12179,6 +16599,12 @@ function canonicalAddress(value: string): string;
 
 ```ts
 function canonicalConfig(config: HackerpotConfig): string;
+```
+
+### canonicalJson (experimental)
+
+```ts
+function canonicalJson(value: unknown): string;
 ```
 
 ### caseSlaState (experimental)
@@ -12223,6 +16649,14 @@ function certaintyOfConfidence(confidence: number): Certainty;
 function chaosAction(options?: ChaosOptions): ResponseAction;
 ```
 
+### checkManifest (experimental)
+
+```ts
+function checkManifest(bytes: Buffer, verifiers: readonly ArchiveVerifier[], options?: {
+    fips?: boolean;
+}): ManifestCheck;
+```
+
 ### checkResponseActions
 
 ```ts
@@ -12244,6 +16678,30 @@ function checkSecretReferences(config: HackerpotConfig, options?: {
 
 ```ts
 function checkSharedKeyId(redis: KeyIdRedis, keyPrefix: string, keyId: string): Promise<string | undefined>;
+```
+
+### chronicleEndpoint (experimental)
+
+```ts
+function chronicleEndpoint(region: string): string;
+```
+
+### chronicleOperatorEvent (experimental)
+
+```ts
+function chronicleOperatorEvent(entry: OperatorLogEntry): Record<string, unknown>;
+```
+
+### chronicleUdmEvent (experimental)
+
+```ts
+function chronicleUdmEvent(hit: HoneypotHit): Record<string, unknown>;
+```
+
+### classifyConfigDiff (experimental)
+
+```ts
+function classifyConfigDiff(entries: readonly ConfigDiffEntry[], held: readonly ChangeArea[]): ClassifiedDiffEntry[];
 ```
 
 ### classifyHost (experimental)
@@ -12328,10 +16786,22 @@ function confidenceOf(detections: readonly Detection[]): number;
 function configHash(config: HackerpotConfig): string;
 ```
 
+### configSecretValues (experimental)
+
+```ts
+function configSecretValues(config: HackerpotConfig): string[];
+```
+
 ### configuredDecoys
 
 ```ts
 function configuredDecoys(config: HackerpotConfig): DecoyPath[];
+```
+
+### configuredEvidenceSigner (experimental)
+
+```ts
+function configuredEvidenceSigner(config: HackerpotConfig): EvidenceSigner | undefined;
 ```
 
 ### configuredRulePacks (experimental)
@@ -12346,10 +16816,25 @@ function configuredRulePacks(config: HackerpotConfig): RulePack[];
 function consoleNotifier(options?: ConsoleNotifierOptions): NotifySink;
 ```
 
+### contentFiles (experimental)
+
+```ts
+function contentFiles(source: PackSource): Array<[
+    string,
+    Buffer
+]>;
+```
+
 ### crawlerVerificationDetector
 
 ```ts
 function crawlerVerificationDetector(options?: CrawlerVerificationOptions): Detector;
+```
+
+### createArchive (experimental)
+
+```ts
+function createArchive(config: HackerpotConfig, deps?: ArchiveDependencies): ArchiveService | undefined;
 ```
 
 ### createBackup (experimental)
@@ -12381,7 +16866,25 @@ function createCaseService(config: HackerpotConfig, triage: TriageService | unde
     onError?: (error: Error) => void;
     pagingSinks?: () => readonly PagingSink[];
     isLeader?: () => boolean;
+    onChange?: CaseServiceOptions["onChange"];
 }): CaseService | undefined;
+```
+
+### createCaseSync (experimental)
+
+```ts
+function createCaseSync(config: HackerpotConfig, cases: CaseService | undefined, options?: {
+    operatorLog?: OperatorLog | undefined;
+    onError?: (error: Error) => void;
+    isLeader?: () => boolean;
+    sharedNonces?: WebhookNonceStore;
+}): CaseTicketSync | undefined;
+```
+
+### createChronicleSink (experimental)
+
+```ts
+function createChronicleSink(config: HackerpotConfig, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): ChronicleSink | undefined;
 ```
 
 ### createClusterCoordinator (experimental)
@@ -12398,10 +16901,22 @@ function createClusterCoordinator(config: {
 function createDashboardHandler(source: DashboardSourceLike, options: DashboardHandlerOptions): DashboardRequestHandler;
 ```
 
+### createDeceptionKits (experimental)
+
+```ts
+function createDeceptionKits(config: HackerpotConfig, options?: Omit<DeceptionKitsOptions, "dir" | "verify" | "placeholders">): DeceptionKits | undefined;
+```
+
 ### createFtpHoneypot
 
 ```ts
-function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): FtpHoneypot | undefined;
+function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): FtpHoneypot | undefined;
+```
+
+### createHolds (experimental)
+
+```ts
+function createHolds(config: HackerpotConfig, options?: Omit<HoldServiceOptions, "path">): HoldService | undefined;
 ```
 
 ### createHoneytoken (experimental)
@@ -12431,7 +16946,7 @@ function createKafkaSink(config: HackerpotConfig, onError?: (error: Error) => vo
 ### createManagementServer
 
 ```ts
-function createManagementServer(config: HackerpotConfig, store: HitStore, onError?: (error: Error) => void, metrics?: () => Record<string, number> | Promise<Record<string, number>>, detectorFailures?: () => Map<string, number> | Record<string, number>, broker?: IncidentBroker, engineCounters?: () => EngineCounters, operatorLog?: ManagementServerOptions["operatorLog"], readiness?: Readiness, privacy?: Pick<ManagementServerOptions, "privacy" | "revealAddress" | "outgoing">, sensor?: ManagementServerOptions["sensor"], triage?: TriageService, tracer?: Tracer, extras?: Pick<ManagementServerOptions, "honeytokens" | "cases">): ManagementServer | undefined;
+function createManagementServer(config: HackerpotConfig, store: HitStore, onError?: (error: Error) => void, metrics?: () => Record<string, number> | Promise<Record<string, number>>, detectorFailures?: () => Map<string, number> | Record<string, number>, broker?: IncidentBroker, engineCounters?: () => EngineCounters, operatorLog?: ManagementServerOptions["operatorLog"], readiness?: Readiness, privacy?: Pick<ManagementServerOptions, "privacy" | "revealAddress" | "outgoing">, sensor?: ManagementServerOptions["sensor"], triage?: TriageService, tracer?: Tracer, extras?: Pick<ManagementServerOptions, "honeytokens" | "cases" | "caseSync" | "serviceLevels">): ManagementServer | undefined;
 ```
 
 ### createMiddleware
@@ -12470,6 +16985,12 @@ function createPagerDutySink(config: HackerpotConfig, onError?: (error: Error) =
 function createPagingSinks(config: HackerpotConfig, onError?: (sink: string, error: Error) => void, shared?: PagingSharedOptions): PagingSink[];
 ```
 
+### createPlaybooks (experimental)
+
+```ts
+function createPlaybooks(config: HackerpotConfig, deps?: PlaybookDependencies): PlaybookService | undefined;
+```
+
 ### createPolicyChanges
 
 ```ts
@@ -12484,6 +17005,12 @@ function createPolicyChanges(config: HackerpotConfig, deps: Pick<PolicyChangesOp
 function createPortScanSentinel(config: HackerpotConfig, onEvent: (event: PortScanEvent) => void, isAllowlisted?: (ip: string) => boolean): PortScanSentinel | undefined;
 ```
 
+### createSentinelSink (experimental)
+
+```ts
+function createSentinelSink(config: HackerpotConfig, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): SentinelSink | undefined;
+```
+
 ### createServiceNowSink
 
 ```ts
@@ -12493,7 +17020,7 @@ function createServiceNowSink(config: HackerpotConfig, onError?: (error: Error) 
 ### createSmtpHoneypot
 
 ```ts
-function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): SmtpHoneypot | undefined;
+function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): SmtpHoneypot | undefined;
 ```
 
 ### createSplunkSink
@@ -12505,7 +17032,7 @@ function createSplunkSink(config: HackerpotConfig, onError?: (error: Error) => v
 ### createSshHoneypot
 
 ```ts
-function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): SshHoneypot | undefined;
+function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): SshHoneypot | undefined;
 ```
 
 ### createStore
@@ -12523,7 +17050,7 @@ function createSyslogSink(config: HackerpotConfig, onError?: (error: Error) => v
 ### createTelnetHoneypot
 
 ```ts
-function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): TelnetHoneypot | undefined;
+function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): TelnetHoneypot | undefined;
 ```
 
 ### createTracer
@@ -12612,6 +17139,12 @@ function decoyPathsFor(seed: string): DecoyPath[];
 function decoySecrets(seed: string): DecoySecrets;
 ```
 
+### defaultComplianceConfig (experimental)
+
+```ts
+function defaultComplianceConfig(): ComplianceConfig;
+```
+
 ### defaultConfig
 
 ```ts
@@ -12628,6 +17161,12 @@ const defaultDecoyPaths: DecoyPath[];
 
 ```ts
 function defaultDetectors(): Detector[];
+```
+
+### defaultDrillLauncher (experimental)
+
+```ts
+const defaultDrillLauncher: DrillLauncher;
 ```
 
 ### defaultIpEnricher
@@ -12690,6 +17229,12 @@ function describeConfig(config: HackerpotConfig): string;
 function describeReputation(verdict: ReputationVerdict): string;
 ```
 
+### describeSelector (experimental)
+
+```ts
+function describeSelector(selector: HoldSelector): Record<string, unknown>;
+```
+
 ### describeSensor
 
 ```ts
@@ -12711,6 +17256,18 @@ function detectDrift(members: ReadonlyArray<{
     }>;
     behind: Set<string>;
 };
+```
+
+### diffConfigTrees (experimental)
+
+```ts
+function diffConfigTrees(before: unknown, after: unknown, prefix?: string): ConfigDiffEntry[];
+```
+
+### diffKits (experimental)
+
+```ts
+function diffKits(a: DeceptionKit, b: DeceptionKit): KitDiff;
 ```
 
 ### diffPolicies (experimental)
@@ -12743,10 +17300,46 @@ function draftRules(value: unknown): PolicyRuleConfig[];
 function draftSpec(payload: Record<string, unknown>): PolicySpec;
 ```
 
+### drillConfigTables (experimental)
+
+```ts
+function drillConfigTables(raw: Record<string, unknown>, config: HackerpotConfig, layout: DrillLayout, ports: {
+    server: number;
+    management: number;
+}, keySha256: string): {
+    tables: Record<string, unknown>;
+    skipped: string[];
+};
+```
+
+### drillEntry (experimental)
+
+```ts
+function drillEntry(result: DrillResult, actor: string): Parameters<OperatorLog["record"]>[0];
+```
+
+### drillEnvironment (experimental)
+
+```ts
+function drillEnvironment(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+```
+
+### drillLayout (experimental)
+
+```ts
+function drillLayout(config: HackerpotConfig, target: string): DrillLayout;
+```
+
 ### dripFeedAction
 
 ```ts
 function dripFeedAction(options?: DripFeedOptions): ResponseAction;
+```
+
+### dryRunPlaybook (experimental)
+
+```ts
+function dryRunPlaybook(playbook: Playbook, hit: PlaybookTriggerHit, outputs?: Record<string, Record<string, unknown>>): PlaybookDryRun;
 ```
 
 ### ecsDocument
@@ -12813,6 +17406,35 @@ function escapeDiscord(value: string): string;
 
 ```ts
 function escapeSlack(value: string): string;
+```
+
+### evaluatePlaybookCondition (experimental)
+
+```ts
+function evaluatePlaybookCondition(condition: PlaybookCondition, hit: PlaybookTriggerHit, outputs: Readonly<Record<string, Record<string, unknown> | undefined>>): {
+    matched: boolean;
+    value: unknown;
+};
+```
+
+### evidencePeriod (experimental)
+
+```ts
+function evidencePeriod(from: string, to: string): {
+    fromMs: number;
+    toMs: number;
+    from: string;
+    to: string;
+};
+```
+
+### evidenceRegistry (experimental)
+
+```ts
+function evidenceRegistry(): {
+    sections: readonly EvidenceSection[];
+    checks: readonly EvidenceCheck[];
+};
 ```
 
 ### expandTenantTemplate (experimental)
@@ -12898,6 +17520,18 @@ function fileEncryption(config: HackerpotConfig): RecordCipherOptions | undefine
 function fileKeyId(key: Buffer): string;
 ```
 
+### filePlaybookState (experimental)
+
+```ts
+function filePlaybookState(path: string): PlaybookStateBackend;
+```
+
+### fillPlaceholders (experimental)
+
+```ts
+function fillPlaceholders(text: string, kit: Pick<DeceptionKit, "name" | "version" | "honeytokens">, values: PlaceholderValues): string;
+```
+
 ### fipsConfigProblems
 
 ```ts
@@ -12908,6 +17542,12 @@ function fipsConfigProblems(config: HackerpotConfig): string[];
 
 ```ts
 function fipsMode(): boolean;
+```
+
+### formatClassifiedDiff (experimental)
+
+```ts
+function formatClassifiedDiff(entries: readonly ClassifiedDiffEntry[]): string[];
 ```
 
 ### formatExplanation
@@ -12956,6 +17596,12 @@ function formatValue(value: unknown): string;
 
 ```ts
 function forwardConfirmedReverseDns(resolver: DnsResolver, ip: string, domains: readonly string[]): Promise<VerificationOutcome>;
+```
+
+### gcsTarget (experimental)
+
+```ts
+function gcsTarget(options: GcsTargetOptions): ObjectTarget;
 ```
 
 ### generateHoneytoken (experimental)
@@ -13010,6 +17656,30 @@ function gzipBombAction(options?: GzipBombOptions): ResponseAction;
 
 ```ts
 function handleBlockPushRoute(request: BlockPushRouteRequest, service: BlockPushService | undefined, edl: EdlConnector | undefined): Promise<BlockPushRouteAnswer | undefined>;
+```
+
+### handleChangeRoute (experimental)
+
+```ts
+function handleChangeRoute(request: ChangeRouteRequest, deps: ChangeRouteDependencies): Promise<ChangeRouteAnswer | undefined>;
+```
+
+### handleHoldRoute (experimental)
+
+```ts
+function handleHoldRoute(request: HoldRouteRequest, holds: HoldService | undefined): Promise<HoldRouteAnswer | undefined>;
+```
+
+### handleKitRoute (experimental)
+
+```ts
+function handleKitRoute(request: KitRouteRequest, kits: DeceptionKits | undefined): Promise<KitRouteAnswer | undefined>;
+```
+
+### handlePlaybookRoute (experimental)
+
+```ts
+function handlePlaybookRoute(request: PlaybookRouteRequest, service: PlaybookService | undefined): Promise<PlaybookRouteAnswer | undefined>;
 ```
 
 ### handleTaxii (experimental)
@@ -13134,10 +17804,22 @@ function inTenantScope(hit: {
 function incidentSubject(incident: Pick<HoneypotHit, "id" | "ip" | "detections" | "sensor">): TriageSubject;
 ```
 
+### indexKeyFor (experimental)
+
+```ts
+function indexKeyFor(dataKey: Buffer | undefined): Buffer;
+```
+
 ### injectionSignatures
 
 ```ts
 const injectionSignatures: InjectionSignature[];
+```
+
+### inlinePlaybookSecrets (experimental)
+
+```ts
+function inlinePlaybookSecrets(playbooks: readonly Playbook[]): string[];
 ```
 
 ### insecureDeserializationDetector
@@ -13170,10 +17852,34 @@ function isBlockPushRoute(path: string): boolean;
 function isCaseSeverity(value: unknown): value is CaseSeverity;
 ```
 
+### isChangeRoute (experimental)
+
+```ts
+function isChangeRoute(path: string): boolean;
+```
+
 ### isFiltered
 
 ```ts
 function isFiltered(query: HitQuery): boolean;
+```
+
+### isHoldRoute (experimental)
+
+```ts
+function isHoldRoute(path: string): boolean;
+```
+
+### isKitRoute (experimental)
+
+```ts
+function isKitRoute(path: string): boolean;
+```
+
+### isPlaybookRoute (experimental)
+
+```ts
+function isPlaybookRoute(path: string): boolean;
 ```
 
 ### isPseudonym
@@ -13230,6 +17936,27 @@ function jwtWeaknessDetector(options?: JwtWeaknessOptions): Detector;
 function keyIdOf(key: KeyObject): string;
 ```
 
+### kitMeta (experimental)
+
+```ts
+function kitMeta(source: PackSource): {
+    name: string;
+    version: string;
+};
+```
+
+### kitTokenRecord (experimental)
+
+```ts
+function kitTokenRecord(kit: Pick<DeceptionKit, "name" | "version">, token: KitHoneytoken, now: Date): HoneytokenRecord;
+```
+
+### kitVerifyOptions (experimental)
+
+```ts
+function kitVerifyOptions(config: HackerpotConfig): KitVerifyOptions;
+```
+
 ### koaHoneypot
 
 ```ts
@@ -13246,6 +17973,15 @@ function ladderPolicy(blockThreshold?: number, tarpitThreshold?: number): Respon
 
 ```ts
 function largePayloadAction(options?: LargePayloadOptions): ResponseAction;
+```
+
+### latestBackup (experimental)
+
+```ts
+function latestBackup(dir: string): Promise<{
+    path: string;
+    header: BackupHeader;
+} | undefined>;
 ```
 
 ### leaseTimingProblem (experimental)
@@ -13275,7 +18011,25 @@ function loadConfig(options?: LoadConfigOptions): HackerpotConfig;
 ### loadConfigFile
 
 ```ts
-function loadConfigFile(path: string, cwd?: string): HackerpotConfig;
+function loadConfigFile(path: string, cwd?: string, transform?: RawConfigTransform): HackerpotConfig;
+```
+
+### loadKit (experimental)
+
+```ts
+function loadKit(path: string, options: KitVerifyOptions): DeceptionKit;
+```
+
+### loadKitSource (experimental)
+
+```ts
+function loadKitSource(source: PackSource, options: KitVerifyOptions): DeceptionKit;
+```
+
+### loadPlaybookFiles (experimental)
+
+```ts
+function loadPlaybookFiles(paths: readonly string[]): Playbook[];
 ```
 
 ### loadResolvedConfig (experimental)
@@ -13330,6 +18084,12 @@ function managementJwtProblem(options: ManagementJwtOptions): string | undefined
 function managementServerSource(server: ManagementServer, store: HitStore): DashboardSource;
 ```
 
+### manifestKey (experimental)
+
+```ts
+function manifestKey(prefix: string, sensorId: string, seq: number): string;
+```
+
 ### mapTenants
 
 ```ts
@@ -13346,6 +18106,12 @@ function markerDriftDetector(options?: MarkerDriftOptions): Detector;
 
 ```ts
 function maskIp(ip: string): string;
+```
+
+### matchesHold (experimental)
+
+```ts
+function matchesHold(hold: ActiveHold, hit: HoneypotHit): boolean;
 ```
 
 ### matchesQuery
@@ -13437,6 +18203,18 @@ function notFoundAction(): ResponseAction;
 function notifyJsSink(options: NotifyJsSinkOptions): NotifySink;
 ```
 
+### objectMayBeHeld (experimental)
+
+```ts
+function objectMayBeHeld(manifest: ArchiveManifest, holds: readonly ActiveHold[], indexKey: Buffer | undefined): boolean;
+```
+
+### objectRequest (experimental)
+
+```ts
+function objectRequest(url: string, options: ObjectHttpRequest): Promise<ObjectHttpResponse>;
+```
+
 ### observe
 
 ```ts
@@ -13453,6 +18231,12 @@ function ocsfEvent(hit: HoneypotHit, options?: SiemFormatOptions): Record<string
 
 ```ts
 function ocsfFormat(hit: HoneypotHit, options?: SiemFormatOptions): string;
+```
+
+### openObject (experimental)
+
+```ts
+function openObject(stored: Buffer, objectKey: string, dataKey: Buffer | undefined): Buffer;
 ```
 
 ### openRedirectDetector
@@ -13510,7 +18294,7 @@ function parseConfig(raw: Record<string, unknown>, source: string): HackerpotCon
 ### parseConfigText
 
 ```ts
-function parseConfigText(text: string, source: string): HackerpotConfig;
+function parseConfigText(text: string, source: string, transform?: RawConfigTransform): HackerpotConfig;
 ```
 
 ### parseCreateRequest (experimental)
@@ -13537,10 +18321,37 @@ function parseDuration(value: unknown): number | undefined;
 function parseFileKey(value: string): Buffer;
 ```
 
+### parseGoogleServiceAccount (experimental)
+
+```ts
+function parseGoogleServiceAccount(text: string): GoogleServiceAccount;
+```
+
+### parseGrantDuration (experimental)
+
+```ts
+function parseGrantDuration(value: unknown): number | undefined;
+```
+
 ### parseIps
 
 ```ts
 function parseIps(text: string): string[];
+```
+
+### parseKit (experimental)
+
+```ts
+function parseKit(source: PackSource): DeceptionKit;
+```
+
+### parseKitRef (experimental)
+
+```ts
+function parseKitRef(ref: string): {
+    name: string;
+    version: string | undefined;
+};
 ```
 
 ### parseKmsReference (experimental)
@@ -13565,6 +18376,18 @@ function parseOpsgenieResponder(spec: string): OpsgenieResponder | undefined;
 
 ```ts
 function parsePack(source: PackSource): RulePack;
+```
+
+### parsePlaybookFile (experimental)
+
+```ts
+function parsePlaybookFile(file: string): Playbook[];
+```
+
+### parsePlaybooks (experimental)
+
+```ts
+function parsePlaybooks(raw: Record<string, unknown>, origin: string): Playbook[];
 ```
 
 ### parseQuery
@@ -13657,6 +18480,18 @@ function payloadInjectionDetector(options?: PayloadInjectionOptions): Detector;
 function planReload(running: HackerpotConfig, next: HackerpotConfig): ReloadPlan;
 ```
 
+### playbookEffects (experimental)
+
+```ts
+function playbookEffects(config: HackerpotConfig, deps: PlaybookDependencies): PlaybookEffects;
+```
+
+### playbookProblems (experimental)
+
+```ts
+function playbookProblems(playbooks: readonly Playbook[], config: HackerpotConfig): string[];
+```
+
 ### policyApprovalNotices
 
 ```ts
@@ -13691,6 +18526,12 @@ function previewPolicy(incidents: readonly Incident[], policy: ResponsePolicy, o
 
 ```ts
 function protectApp(thresholds?: PresetThresholds): Rule[];
+```
+
+### protectedAreas (experimental)
+
+```ts
+function protectedAreas(listed: readonly string[]): ChangeArea[];
 ```
 
 ### prototypePollutionDetector
@@ -13750,16 +18591,36 @@ function readAnchors(path: string): {
 };
 ```
 
+### readBackupHeader (experimental)
+
+```ts
+function readBackupHeader(path: string): Promise<BackupHeader | undefined>;
+```
+
 ### readBody
 
 ```ts
 function readBody(req: IncomingMessage): Promise<string | undefined>;
 ```
 
+### readChain (experimental)
+
+```ts
+function readChain(target: ObjectTarget, prefix: string, sensorId: string, verifiers: readonly ArchiveVerifier[], options?: {
+    fips?: boolean;
+}): Promise<ArchiveChain>;
+```
+
 ### readDataKeyFile (experimental)
 
 ```ts
 function readDataKeyFile(path: string): DataKeyFile | undefined;
+```
+
+### readKitSource (experimental)
+
+```ts
+function readKitSource(path: string): PackSource;
 ```
 
 ### readLogLines
@@ -13771,7 +18632,13 @@ function readLogLines(path: string): string[];
 ### readPackSource (experimental)
 
 ```ts
-function readPackSource(path: string): PackSource;
+function readPackSource(path: string, label?: string): PackSource;
+```
+
+### readRecords (experimental)
+
+```ts
+function readRecords(target: ObjectTarget, manifest: ArchiveManifest, keyring: ArchiveKeyring): Promise<ArchivedRecords>;
 ```
 
 ### readTar (experimental)
@@ -13786,16 +18653,43 @@ function readTar(archive: Buffer, limits: TarLimits): Map<string, Buffer>;
 function readinessStatus(report: ReadinessReport): number;
 ```
 
+### redactConfigValue (experimental)
+
+```ts
+function redactConfigValue(key: string, value: unknown): unknown;
+```
+
 ### redactIncident
 
 ```ts
 function redactIncident(incident: Incident, options?: RedactionOptions): Incident;
 ```
 
+### redactPlaybookValue (experimental)
+
+```ts
+function redactPlaybookValue(value: unknown, depth?: number): unknown;
+```
+
 ### redirectAction
 
 ```ts
 function redirectAction(): ResponseAction;
+```
+
+### redisPlaybookShared (experimental)
+
+```ts
+function redisPlaybookShared(client: PlaybookRedisClient, keyPrefix: string, maxQueue: number, onError: (error: Error) => void): {
+    state: PlaybookStateBackend;
+    queue: PlaybookSharedQueue;
+};
+```
+
+### redisWebhookNonces (experimental)
+
+```ts
+function redisWebhookNonces(client: WebhookNonceRedisClient, keyPrefix: string): WebhookNonceStore;
 ```
 
 ### refreshCrawlerRanges
@@ -13808,6 +18702,24 @@ function refreshCrawlerRanges(ranges: CrawlerRanges, options?: RefreshOptions): 
 
 ```ts
 function regexProblem(source: string, flags?: string): string | undefined;
+```
+
+### registerEvidenceCheck (experimental)
+
+```ts
+function registerEvidenceCheck(check: EvidenceCheck): void;
+```
+
+### registerEvidenceSection (experimental)
+
+```ts
+function registerEvidenceSection(section: EvidenceSection): void;
+```
+
+### reloadClassOf (experimental)
+
+```ts
+function reloadClassOf(path: string): "hot" | "restart" | "none";
 ```
 
 ### renderAlert
@@ -13852,6 +18764,12 @@ function renderMetrics(store: HitStore, extra?: Record<string, number>, engine?:
 
 ```ts
 function renderOperatorEntry(format: AlertFormat, entry: OperatorLogEntry): string;
+```
+
+### renderServiceLevels (experimental)
+
+```ts
+function renderServiceLevels(s: ServiceLevelSnapshot): string;
 ```
 
 ### renderTrapField
@@ -13967,10 +18885,22 @@ function ruleDetector(pack: string, rule: DetectorRule): Detector;
 function rulePolicy(rules: readonly Rule[], options?: RulePolicyOptions): ResponsePolicy;
 ```
 
+### runBackupDrill (experimental)
+
+```ts
+function runBackupDrill(config: HackerpotConfig, options?: DrillOptions): Promise<DrillResult>;
+```
+
 ### runPackTests (experimental)
 
 ```ts
 function runPackTests(pack: RulePack): Promise<PackTestReport>;
+```
+
+### s3Target (experimental)
+
+```ts
+function s3Target(options: S3TargetOptions): ObjectTarget;
 ```
 
 ### sanitizeHoneytoken (experimental)
@@ -13997,6 +18927,18 @@ const scannerUserAgentPatterns: RegExp[];
 const scriptingClientUserAgentPatterns: RegExp[];
 ```
 
+### sealObject (experimental)
+
+```ts
+function sealObject(plain: Buffer, objectKey: string, dataKey: Buffer | undefined): Buffer;
+```
+
+### selectSeqs (experimental)
+
+```ts
+function selectSeqs(argument: string, present: readonly number[]): number[] | undefined;
+```
+
 ### sensitiveFileDetector
 
 ```ts
@@ -14013,6 +18955,12 @@ const sensitiveFilePatterns: RegExp[];
 
 ```ts
 function sensorNameProblem(value: string, max: number): string | undefined;
+```
+
+### sensorPrefix (experimental)
+
+```ts
+function sensorPrefix(prefix: string, sensorId: string): string;
 ```
 
 ### sensorStamp
@@ -14032,6 +18980,18 @@ function sensorStamp(settings: {
 function sensorTagsProblem(tags: readonly string[]): string | undefined;
 ```
 
+### sentinelOperatorRow (experimental)
+
+```ts
+function sentinelOperatorRow(entry: OperatorLogEntry): Record<string, unknown>;
+```
+
+### sentinelRow (experimental)
+
+```ts
+function sentinelRow(hit: HoneypotHit, format: SiemRecordFormat, includeBody: boolean): Record<string, unknown>;
+```
+
 ### serviceNowBaseUrl (experimental)
 
 ```ts
@@ -14042,6 +19002,26 @@ function serviceNowBaseUrl(instance: string): string;
 
 ```ts
 function serviceNowText(value: string, max?: number): string;
+```
+
+### signBundle (experimental)
+
+```ts
+function signBundle(source: PackSource, meta: {
+    name: string;
+    version: string;
+}, privateKeyPem: string | Buffer, now?: Date): {
+    manifest: Buffer;
+    signature: Buffer;
+    keyId: string;
+    algorithm: PackAlgorithm;
+};
+```
+
+### signManifest (experimental)
+
+```ts
+function signManifest(manifest: Omit<ArchiveManifest, "signature">, signer: ArchiveSigner): Buffer;
 ```
 
 ### signPack (experimental)
@@ -14107,6 +19087,12 @@ function stixConfidence(source: Pick<ObservedSource, "certainty" | "score">): nu
 
 ```ts
 function storeReadinessCheck(store: HitStore, cacheMs?: number): ReadinessCheck;
+```
+
+### storeRefusal (experimental)
+
+```ts
+function storeRefusal(what: string, response: ObjectHttpResponse): Error;
 ```
 
 ### storeSource
@@ -14239,6 +19225,18 @@ function trapFormGuard(engine: HoneypotEngine, options?: Pick<MiddlewareOptions,
 function trapRobotsEntries(paths?: readonly string[]): string;
 ```
 
+### triggerHitOf (experimental)
+
+```ts
+function triggerHitOf(hit: HoneypotHit): PlaybookTriggerHit;
+```
+
+### triggerMatches (experimental)
+
+```ts
+function triggerMatches(playbook: Pick<Playbook, "enabled" | "trigger">, hit: PlaybookTriggerHit): boolean;
+```
+
 ### truncateBytes
 
 ```ts
@@ -14288,6 +19286,24 @@ function verifyAnchors(path: string, chain: {
     hashes: ReadonlyMap<number, string>;
     lastSeq: number | undefined;
 }, trusted: string | Buffer | readonly X509Certificate[]): AnchorVerification;
+```
+
+### verifyBundle (experimental)
+
+```ts
+function verifyBundle(source: PackSource, options: VerifyPackOptions, kind: BundleKind, meta: () => {
+    name: string;
+    version: string;
+}): {
+    keyId: string;
+    algorithm: PackAlgorithm;
+} | undefined;
+```
+
+### verifyEvidenceBundle (experimental)
+
+```ts
+function verifyEvidenceBundle(bundle: Buffer, options?: EvidenceVerifyOptions): EvidenceVerification;
 ```
 
 ### verifyOperatorLog
@@ -15186,7 +20202,28 @@ function readStdin(): Promise<string>;
 
 ## @osqd/hackerpot/client
 
-50 exports.
+61 exports.
+
+### AccessGrant (experimental)
+
+```ts
+interface AccessGrant {
+    id: string;
+    identity: string;
+    scope: ManagementScope;
+    durationSeconds: number;
+    reason: string;
+    status: GrantStatus;
+    requestedAt: string;
+    requestExpiresAt: string;
+    approvedBy?: string | undefined;
+    approvedAt?: string | undefined;
+    expiresAt?: string | undefined;
+    endedBy?: string | undefined;
+    endedAt?: string | undefined;
+    note?: string | undefined;
+}
+```
 
 ### ActorGroup
 
@@ -15326,6 +20363,7 @@ interface CaseFile {
     acknowledgedAt?: string;
     resolvedAt?: string;
     breaches: CaseBreach[];
+    tickets?: CaseTicket[];
     comments: TriageComment[];
     timeline: CaseEvent[];
     timelineDropped: number;
@@ -15371,12 +20409,68 @@ interface CaseSlaState {
 }
 ```
 
+### CaseSyncState (experimental)
+
+```ts
+interface CaseSyncState {
+    systems: Array<{
+        system: TicketSystem;
+        openAt: CaseSeverity | "off";
+        comments: boolean;
+        ok: {
+            inbound: number;
+            outbound: number;
+        };
+        failed: {
+            inbound: number;
+            outbound: number;
+        };
+        conflicts: number;
+        refused: Record<string, number>;
+        unmapped: Record<string, number>;
+        lagSeconds?: number;
+        lastSuccess?: string;
+        lastPoll?: string;
+    }>;
+    polling: {
+        everySeconds: number;
+        leader: boolean;
+    };
+    queued: number;
+}
+```
+
 ### CaseView (experimental)
 
 ```ts
 type CaseView = CaseFile & {
     sla: CaseSlaState;
 };
+```
+
+### ChangeArea (experimental)
+
+```ts
+type ChangeArea = (typeof CHANGE_AREAS)[number] | "change_control";
+```
+
+### ChangeView (experimental)
+
+```ts
+interface ChangeView {
+    id: string;
+    status: ChangeStatus;
+    areas: ChangeArea[];
+    proposedAt: string;
+    expiresAt: string;
+    fileHash: string;
+    source: string;
+    proposer?: ChangeProposer | undefined;
+    approvals: ChangeApproval[];
+    approvalsNeeded: number;
+    decision?: ChangeDecision | undefined;
+    diff: ConfigDiffEntry[];
+}
 ```
 
 ### CreatedHoneytoken (experimental)
@@ -15391,6 +20485,35 @@ interface CreatedHoneytoken {
         contentType: string;
         base64: string;
     };
+}
+```
+
+### EffectiveConfigView (experimental)
+
+```ts
+interface EffectiveConfigView {
+    config: Record<string, unknown>;
+    configHash: string;
+    source: string;
+    changeControl: {
+        enabled: boolean;
+        areas: ChangeArea[];
+        pending?: {
+            id: string;
+            areas: ChangeArea[];
+            proposedAt: string;
+        } | undefined;
+    };
+}
+```
+
+### EvidenceBundleQuery (experimental)
+
+```ts
+interface EvidenceBundleQuery {
+    framework: "soc2" | "iso27001";
+    from?: string | Date | undefined;
+    to?: string | Date | undefined;
 }
 ```
 
@@ -15456,6 +20579,33 @@ interface IocEntry {
     detectors: string[];
     firstSeen: string;
     lastSeen: string;
+}
+```
+
+### KitCounters (experimental)
+
+```ts
+interface KitCounters {
+    active: number;
+    loadFailures: number;
+    changes: number;
+}
+```
+
+### KitListing (experimental)
+
+```ts
+interface KitListing {
+    name: string;
+    versions: Array<{
+        version: string;
+        installedAt: string;
+        installedBy: string;
+        keyId?: string | undefined;
+    }>;
+    active?: string | undefined;
+    running?: string | undefined;
+    history: string[];
 }
 ```
 
@@ -15552,6 +20702,13 @@ interface ManagementClient {
         breaches(query?: {
             limit?: number;
         }, options?: CallOptions): Promise<CaseBreachEntry[]>;
+        linkTicket(id: string, system: TicketSystem, ticket?: string, options?: CallOptions): Promise<CaseView>;
+        unlinkTicket(id: string, system: TicketSystem, options?: CallOptions): Promise<CaseView>;
+        sync(options?: CallOptions): Promise<CaseSyncState>;
+        pollSync(options?: CallOptions): Promise<{
+            polled: boolean;
+            changes: number;
+        }>;
     };
     suppressions: {
         list(options?: CallOptions): Promise<Suppression[]>;
@@ -15604,11 +20761,99 @@ interface ManagementClient {
         }>;
         feed(options?: CallOptions): Promise<string[]>;
     };
+    playbooks: {
+        list(options?: CallOptions): Promise<{
+            playbooks: PlaybookView[];
+            leader: boolean;
+            approversMin: number;
+            active: number;
+            pendingApprovals: number;
+            runs: Record<string, number>;
+            stepFailures: Record<string, number>;
+            dropped: Record<string, number>;
+        }>;
+        runs(query?: {
+            playbook?: string;
+            status?: string;
+            limit?: number;
+        }, options?: CallOptions): Promise<PlaybookRunView[]>;
+        run(id: string, options?: CallOptions): Promise<PlaybookRunView>;
+        approve(run: string, step: string, note?: string, options?: CallOptions): Promise<PlaybookRunView | undefined>;
+        reject(run: string, step: string, note?: string, options?: CallOptions): Promise<PlaybookRunView | undefined>;
+        cancel(run: string, reason?: string, options?: CallOptions): Promise<PlaybookRunView | undefined>;
+    };
+    changes: {
+        list(options?: CallOptions): Promise<{
+            changes: ChangeView[];
+            pending?: string;
+            areas: ChangeArea[];
+            approversMin: number;
+            breakGlass: boolean;
+        }>;
+        get(id: string, options?: CallOptions): Promise<ChangeView>;
+        claim(id: string, note: string, options?: CallOptions): Promise<ChangeView>;
+        approve(id: string, note?: string, options?: CallOptions & {
+            breakGlass?: boolean;
+        }): Promise<ChangeView>;
+        reject(id: string, note?: string, options?: CallOptions): Promise<ChangeView>;
+    };
+    access: {
+        list(options?: CallOptions): Promise<{
+            grants: AccessGrant[];
+            maxDurationSeconds: number;
+        }>;
+        get(id: string, options?: CallOptions): Promise<AccessGrant>;
+        request(scope: string, duration: number | string, reason: string, options?: CallOptions): Promise<AccessGrant>;
+        approve(id: string, note?: string, options?: CallOptions): Promise<AccessGrant>;
+        reject(id: string, note?: string, options?: CallOptions): Promise<AccessGrant>;
+        revoke(id: string, note?: string, options?: CallOptions): Promise<AccessGrant>;
+    };
+    effectiveConfig(options?: CallOptions): Promise<EffectiveConfigView>;
+    kits: {
+        list(options?: CallOptions): Promise<KitListing[]>;
+        active(options?: CallOptions): Promise<{
+            active: Array<{
+                name: string;
+                version: string;
+                priority: number;
+                routes: number;
+                honeytokens: number;
+                keyId?: string;
+            }>;
+            counters: KitCounters;
+        }>;
+        activate(kit: string, version: string, options?: CallOptions): Promise<string[]>;
+        rollback(kit: string, options?: CallOptions): Promise<string[]>;
+        deactivate(kit: string, options?: CallOptions): Promise<string[]>;
+    };
+    holds: {
+        list(query?: {
+            state?: HoldState;
+        }, options?: CallOptions): Promise<HoldView[]>;
+        get(id: string, options?: CallOptions): Promise<HoldView>;
+        set(request: {
+            reason: string;
+            ips?: string[];
+            from?: string;
+            to?: string;
+            case?: string;
+            incidents?: string[];
+            query?: HoldQuery;
+            expires?: string;
+        }, options?: CallOptions): Promise<HoldView>;
+        lift(id: string, reason?: string, options?: CallOptions): Promise<HoldView>;
+    };
     honeytokens: {
         list(options?: CallOptions): Promise<HoneytokenView[]>;
         get(id: string, options?: CallOptions): Promise<HoneytokenView>;
         plant(request: HoneytokenRequest, options?: CallOptions): Promise<CreatedHoneytoken>;
         retire(id: string, options?: CallOptions): Promise<HoneytokenView>;
+    };
+    compliance: {
+        evidence(query: EvidenceBundleQuery, options?: CallOptions): Promise<{
+            bytes: Buffer;
+            sha256: string | undefined;
+        }>;
     };
     privacy: {
         export(ip: string, options?: CallOptions & {
@@ -15680,6 +20925,47 @@ interface PendingBlockView extends Omit<PendingBlock, "createdAt" | "expiresAt" 
         at: string;
     }>;
     approversMin: number;
+}
+```
+
+### PlaybookRunView (experimental)
+
+```ts
+interface PlaybookRunView {
+    id: string;
+    playbook: string;
+    status: PlaybookRunStatus;
+    createdAt: string;
+    updatedAt: string;
+    finishedAt?: string;
+    trigger: PlaybookTriggerHit;
+    cursor: number;
+    steps: PlaybookStepView[];
+    reason?: string;
+    caseId?: string;
+}
+```
+
+### PlaybookView (experimental)
+
+```ts
+interface PlaybookView {
+    name: string;
+    description: string;
+    enabled: boolean;
+    origin: string;
+    trigger: Playbook["trigger"];
+    steps: Array<{
+        id: string;
+        kind: string;
+        approval: boolean;
+        timeoutSeconds: number;
+        retries: number;
+        onFailure: string;
+        onlyIf?: string;
+        summary: Record<string, unknown>;
+    }>;
+    runs: Record<string, number>;
 }
 ```
 
@@ -15899,6 +21185,12 @@ interface Suppression {
 
 ```ts
 type SuppressionInput = Pick<Suppression, "detector" | "reason" | "expiresAt"> & Partial<Pick<Suppression, "path" | "address" | "fingerprint" | "tenant">>;
+```
+
+### TicketSystem (experimental)
+
+```ts
+type TicketSystem = (typeof TICKET_SYSTEMS)[number];
 ```
 
 ### TlsMaterial

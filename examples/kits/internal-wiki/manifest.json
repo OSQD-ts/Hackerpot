@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "name": "internal-wiki",
+  "version": "1.0.0",
+  "created": "2026-12-14T20:22:53.778Z",
+  "files": {
+    "README.md": "eb97e1c84bc91862997b9fa3cb02cbe348b404389651943d2eec691db3ad1442",
+    "content/fs/motd.txt": "727e0b565fadefe655f9e06a5964b652dbe56fcb85fb2221b86ae4858b007b11",
+    "content/fs/notes.txt": "02b669113e677702b016a5bc33ac0024d576245fe64483f1a81158733230cd61",
+    "content/fs/ssh_config": "c910c34db44b8483a33a460bafb95468a4a96bab9e77026774fafc425fb30c22",
+    "content/wiki/index.html": "546a1483b29221714d350abe264c344d088641041b8dd2a2e0c0abf05f458231",
+    "content/wiki/login.html": "c74d87bf52f6e68043da274906aa49179269c78e34378bf058fad68e4dc15434",
+    "content/wiki/runbook.html": "df083fbc4632c0fbc8af7a26e4b54bd3091d6d91ff1b483068602b777b4efcd5",
+    "content/wiki/spaces.json": "205ca6d0e9baf0ef819263b2beab5aedbdf2b594df3668c6780eb0616d29c798",
+    "kit.toml": "d6add267d2923aa004b41469ba08c4dc59367fbf713b63af28f2f61794819eef"
+  }
+}

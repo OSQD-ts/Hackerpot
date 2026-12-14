@@ -1,0 +1,84 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "HackerPot analytics rule: HackerPot: block push activity. A starting point; tune the thresholds in the query before production."
+  },
+  "parameters": {
+    "workspace": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace Sentinel runs on."
+      }
+    },
+    "ruleId": {
+      "type": "string",
+      "defaultValue": "[guid(parameters('workspace'), 'hackerpot-blockpush-events')]",
+      "metadata": {
+        "description": "Id of the rule; stable per workspace so a redeploy updates it."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-02-01",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/', parameters('ruleId'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "HackerPot: block push activity",
+        "description": "Block push changed what the operator's edge (Cloudflare, AWS WAF, Azure WAF, the firewall feed) refuses: an address was proposed, approved, pushed, removed, unblocked or expired. Shipped through [oplog] ship. Low severity: the point is a record beside the incidents, and an unblock or a manual push is the one to read.",
+        "severity": "Low",
+        "enabled": true,
+        "query": "// Block push entries from the operator log ([oplog] ship = true).\nlet watchedActions = dynamic([\"blockpush.push\", \"blockpush.approve\", \"blockpush.remove\", \"blockpush.unblock\", \"blockpush.propose\", \"blockpush.reject\", \"blockpush.expire\"]);\nHackerPot_CL\n| where Kind == \"oplog\" and Action startswith \"blockpush.\"\n| where Action in (watchedActions)\n| project TimeGenerated, Action, Actor, Target, Sensor, Tenant, Record",
+        "queryFrequency": "PT15M",
+        "queryPeriod": "PT15M",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "DefenseEvasion"
+        ],
+        "techniques": [
+          "T1562"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "Target"
+              }
+            ]
+          },
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "Name",
+                "columnName": "Actor"
+              }
+            ]
+          }
+        ],
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT6H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        }
+      }
+    }
+  ]
+}

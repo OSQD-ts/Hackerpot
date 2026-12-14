@@ -23,6 +23,9 @@ export const EXPERIMENTAL_CONFIG_KEYS: readonly string[] = [
   "dashboard.max_concurrent_sources",
   // OpenTelemetry export: follows an upstream specification still moving for logs.
   "otel",
+  // Cloud SIEM sinks: their table and event mappings follow how detection content uses them.
+  "sentinel",
+  "chronicle",
   // FIPS mode: the approved-algorithm set follows the validated providers.
   "security",
   // Incident triage and suppressions.
@@ -82,16 +85,34 @@ export const EXPERIMENTAL_CONFIG_KEYS: readonly string[] = [
   // Pushing proven attackers to the operator's own defences, and signed rule packs.
   "blockpush",
   "rules",
+  // Hits in a time-partitioned PostgreSQL table.
+  "store.postgres",
+  // The ClickHouse hit store.
+  "store.clickhouse",
+  // Response playbooks.
+  "playbooks",
+  // The auditor evidence bundle: its signing key, backup and key-age evidence, and its route.
+  "compliance",
+  // Four-eyes approval for protected configuration areas, and time-limited elevation.
+  "change_control",
+  "access",
+  // Deception kits.
+  "kits",
+  // The object-storage archive tier and legal holds.
+  "archive",
+  "holds",
+  // Scheduled restore drills against recovery targets.
+  "backup.drill",
 ];
 
 /** Management API routes, by path prefix. */
-export const EXPERIMENTAL_ROUTE_PREFIXES: readonly string[] = ["/taxii2", "/triage", "/suppressions", "/cases", "/policy", "/honeytokens", "/openapi.json", "/blockpush"];
+export const EXPERIMENTAL_ROUTE_PREFIXES: readonly string[] = ["/taxii2", "/triage", "/suppressions", "/cases", "/policy", "/honeytokens", "/openapi.json", "/blockpush", "/playbooks", "/compliance", "/changes", "/access", "/config/effective", "/kits", "/holds"];
 
 /** Management API routes, by last path segment: the triage routes hung under `/incidents/:id`. */
 export const EXPERIMENTAL_ROUTE_SUFFIXES: readonly string[] = ["/triage", "/comments"];
 
 /** Commands, as typed after `hackerpot`. */
-export const EXPERIMENTAL_COMMANDS: readonly string[] = ["report compliance", "policy", "secrets check", "privacy rekey", "tokens", "backup", "residency check", "operator", "oplog anchor", "cases", "rules"];
+export const EXPERIMENTAL_COMMANDS: readonly string[] = ["report compliance", "policy", "secrets check", "privacy rekey", "tokens", "backup", "residency check", "operator", "oplog anchor", "cases", "rules", "store migrate", "store status", "playbooks", "report evidence", "changes", "access", "config diff", "kits", "archive", "holds", "backup drill"];
 
 /** True when a dotted config path is experimental. */
 export function isExperimentalConfigKey(path: string): boolean {

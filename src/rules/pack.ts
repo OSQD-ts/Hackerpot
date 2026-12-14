@@ -85,6 +85,32 @@ export interface PackSource {
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_PACK_BYTES = 8 * 1024 * 1024;
 const MAX_FILES = 256;
+
+/**
+ * The size limits every signed bundle is read under: rule packs, and the deception kits that
+ * share their format (src/kits).
+ * @experimental
+ */
+export const PACK_LIMITS = Object.freeze({ fileBytes: MAX_FILE_BYTES, packBytes: MAX_PACK_BYTES, files: MAX_FILES });
+
+/**
+ * What a signed bundle is called in messages, and where its trust and its signing live. Rule
+ * packs and deception kits are the same format (a manifest of hashes and a signature over it),
+ * read and verified by the same code; only these words differ.
+ * @experimental
+ */
+export interface BundleKind {
+  /** "rule pack", "deception kit". */
+  label: string;
+  /** The config key listing the trusted keys, as a message names it: "[rules] signers". */
+  signersKey: string;
+  /** The config key that admits unsigned bundles: "[rules] allow_unsigned". */
+  unsignedKey: string;
+  /** The command that signs one: "hackerpot rules sign". */
+  signCommand: string;
+}
+
+const RULE_PACK: BundleKind = { label: "rule pack", signersKey: "[rules] signers", unsignedKey: "[rules] allow_unsigned", signCommand: "hackerpot rules sign" };
 const MANIFEST = "manifest.json";
 const SIGNATURE = "manifest.sig";
 const PACK_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -97,41 +123,41 @@ const sha256 = (data: Buffer): string => createHash("sha256").update(data).diges
  * skipped; symlinks are refused.
  * @experimental
  */
-export function readPackSource(path: string): PackSource {
+export function readPackSource(path: string, label: string = RULE_PACK.label): PackSource {
   let info: ReturnType<typeof statSync>;
   try {
     info = statSync(path);
   } catch (err) {
-    throw new RuleError(`rule pack ${path} cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+    throw new RuleError(`${label} ${path} cannot be read (${(err as NodeJS.ErrnoException).code ?? "error"})`);
   }
   if (info.isFile()) {
-    if (info.size > MAX_PACK_BYTES) throw new RuleError(`rule pack ${path} is larger than ${MAX_PACK_BYTES} bytes`);
+    if (info.size > MAX_PACK_BYTES) throw new RuleError(`${label} ${path} is larger than ${MAX_PACK_BYTES} bytes`);
     try {
       return { origin: path, files: readTar(readFileSync(path), { maxFiles: MAX_FILES, maxBytes: MAX_PACK_BYTES }) };
     } catch (err) {
-      throw new RuleError(`rule pack ${path}: ${(err as Error).message}`);
+      throw new RuleError(`${label} ${path}: ${(err as Error).message}`);
     }
   }
-  if (!info.isDirectory()) throw new RuleError(`rule pack ${path} is neither a directory nor a tar archive`);
+  if (!info.isDirectory()) throw new RuleError(`${label} ${path} is neither a directory nor a tar archive`);
   const files = new Map<string, Buffer>();
   let total = 0;
   const walk = (dir: string, prefix: string, depth: number): void => {
-    if (depth > 4) throw new RuleError(`rule pack ${path} nests directories deeper than 4`);
+    if (depth > 4) throw new RuleError(`${label} ${path} nests directories deeper than 4`);
     for (const name of readdirSync(dir).sort()) {
       if (name.startsWith(".")) continue;
       const full = join(dir, name);
       const stat = lstatSync(full);
       const rel = prefix === "" ? name : `${prefix}/${name}`;
-      if (stat.isSymbolicLink()) throw new RuleError(`rule pack ${path}: ${rel} is a symbolic link, which a signature cannot cover`);
+      if (stat.isSymbolicLink()) throw new RuleError(`${label} ${path}: ${rel} is a symbolic link, which a signature cannot cover`);
       if (stat.isDirectory()) {
         walk(full, rel, depth + 1);
         continue;
       }
-      if (!stat.isFile()) throw new RuleError(`rule pack ${path}: ${rel} is not a regular file`);
-      if (stat.size > MAX_FILE_BYTES) throw new RuleError(`rule pack ${path}: ${rel} is larger than ${MAX_FILE_BYTES} bytes`);
+      if (!stat.isFile()) throw new RuleError(`${label} ${path}: ${rel} is not a regular file`);
+      if (stat.size > MAX_FILE_BYTES) throw new RuleError(`${label} ${path}: ${rel} is larger than ${MAX_FILE_BYTES} bytes`);
       total += stat.size;
-      if (files.size >= MAX_FILES) throw new RuleError(`rule pack ${path} holds more than ${MAX_FILES} files`);
-      if (total > MAX_PACK_BYTES) throw new RuleError(`rule pack ${path} holds more than ${MAX_PACK_BYTES} bytes`);
+      if (files.size >= MAX_FILES) throw new RuleError(`${label} ${path} holds more than ${MAX_FILES} files`);
+      if (total > MAX_PACK_BYTES) throw new RuleError(`${label} ${path} holds more than ${MAX_PACK_BYTES} bytes`);
       files.set(rel, readFileSync(full));
     }
   };
@@ -139,8 +165,11 @@ export function readPackSource(path: string): PackSource {
   return { origin: path, files };
 }
 
-/** The pack's own files: everything but the manifest and the signature. */
-function contentFiles(source: PackSource): Array<[string, Buffer]> {
+/**
+ * A bundle's own files: everything but the manifest and the signature, sorted by path.
+ * @experimental
+ */
+export function contentFiles(source: PackSource): Array<[string, Buffer]> {
   return [...source.files.entries()].filter(([path]) => path !== MANIFEST && path !== SIGNATURE).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -241,6 +270,15 @@ export function signPack(source: PackSource, privateKeyPem: string | Buffer, now
   const meta = packMeta(source);
   // Parsed first: signing a pack that does not load would sign a mistake.
   parsePack(source);
+  return signBundle(source, meta, privateKeyPem, now);
+}
+
+/**
+ * Writes the manifest of any signed bundle (a rule pack, a deception kit) for `meta`, and signs
+ * it. The caller checks the bundle parses first.
+ * @experimental
+ */
+export function signBundle(source: PackSource, meta: { name: string; version: string }, privateKeyPem: string | Buffer, now: Date = new Date()): { manifest: Buffer; signature: Buffer; keyId: string; algorithm: PackAlgorithm } {
   let key: KeyObject;
   try {
     key = createPrivateKey(privateKeyPem);
@@ -273,10 +311,19 @@ export interface VerifyPackOptions {
  * @experimental
  */
 export function verifyPack(source: PackSource, options: VerifyPackOptions): { keyId: string; algorithm: PackAlgorithm } | undefined {
-  const where = `rule pack ${source.origin}`;
+  return verifyBundle(source, options, RULE_PACK, () => packMeta(source));
+}
+
+/**
+ * `verifyPack` for any signed bundle: `kind` words the refusals, and `meta` reads the name and
+ * version the manifest must agree with (called only once the files match the manifest).
+ * @experimental
+ */
+export function verifyBundle(source: PackSource, options: VerifyPackOptions, kind: BundleKind, meta: () => { name: string; version: string }): { keyId: string; algorithm: PackAlgorithm } | undefined {
+  const where = `${kind.label} ${source.origin}`;
   const manifestBytes = source.files.get(MANIFEST);
   const signatureBytes = source.files.get(SIGNATURE);
-  if (signatureBytes === undefined && !options.allowUnsigned) throw new RuleError(`${where} is not signed (no ${SIGNATURE}); sign it with \`hackerpot rules sign\`, or set [rules] allow_unsigned = true to load unsigned packs`);
+  if (signatureBytes === undefined && !options.allowUnsigned) throw new RuleError(`${where} is not signed (no ${SIGNATURE}); sign it with \`${kind.signCommand}\`, or set ${kind.unsignedKey} = true to load unsigned ones`);
   if (manifestBytes === undefined) {
     if (signatureBytes !== undefined) throw new RuleError(`${where} has a signature but no ${MANIFEST}`);
     return undefined;
@@ -300,10 +347,10 @@ export function verifyPack(source: PackSource, options: VerifyPackOptions): { ke
     if (typeof signature?.keyId !== "string" || typeof signature.signature !== "string" || typeof signature.algorithm !== "string") throw new RuleError(`${where}: ${SIGNATURE} is malformed`);
     if (options.fips && signature.algorithm === "ed25519") throw new RuleError(`${where} is signed with Ed25519, and FIPS mode accepts only ECDSA (P-256 or P-384) pack signatures`);
     const trusted = options.signers.find((candidate) => candidate.keyId === signature.keyId);
-    if (trusted === undefined) throw new RuleError(`${where} is signed by key ${signature.keyId.slice(0, 16)}, which is not in [rules] signers`);
+    if (trusted === undefined) throw new RuleError(`${where} is signed by key ${signature.keyId.slice(0, 16)}, which is not in ${kind.signersKey}`);
     if (trusted.algorithm !== signature.algorithm) throw new RuleError(`${where} claims ${signature.algorithm}, but key ${trusted.keyId} is ${trusted.algorithm}`);
     const ok = cryptoVerify(digestOf(trusted.algorithm), manifestBytes, trusted.algorithm === "ed25519" ? trusted.key : { key: trusted.key, dsaEncoding: "der" }, Buffer.from(signature.signature, "base64"));
-    if (!ok) throw new RuleError(`${where}: the signature does not match ${MANIFEST}; the pack was changed after it was signed, or signed by another key`);
+    if (!ok) throw new RuleError(`${where}: the signature does not match ${MANIFEST}; the ${kind.label} was changed after it was signed, or signed by another key`);
     signer = { keyId: trusted.keyId, algorithm: trusted.algorithm };
   }
 
@@ -316,8 +363,8 @@ export function verifyPack(source: PackSource, options: VerifyPackOptions): { ke
     listed.delete(path);
   }
   if (listed.size > 0) throw new RuleError(`${where}: ${[...listed.keys()].join(", ")} ${listed.size === 1 ? "is" : "are"} listed in ${MANIFEST} but missing`);
-  const meta = packMeta(source);
-  if (manifest.name !== meta.name || manifest.version !== meta.version) throw new RuleError(`${where}: ${MANIFEST} names ${manifest.name} ${manifest.version}, pack.toml ${meta.name} ${meta.version}`);
+  const named = meta();
+  if (manifest.name !== named.name || manifest.version !== named.version) throw new RuleError(`${where}: ${MANIFEST} names ${manifest.name} ${manifest.version}, the ${kind.label} itself ${named.name} ${named.version}`);
   for (const path of Object.keys(manifest.files)) if (cleanPackPath(path) !== path) throw new RuleError(`${where}: ${MANIFEST} lists an unusable path "${path}"`);
   return signer;
 }

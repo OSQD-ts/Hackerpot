@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Jump Host Runbook - OPS - Internal Wiki</title></head>
+<body>
+<h1>Jump Host Runbook</h1>
+<p>Last updated {{date}}. All production access goes through <code>jump01.corp.internal</code>.</p>
+<h2>Access</h2>
+<pre>ssh ops@jump01.corp.internal
+password: {{token:jump-password}}</pre>
+<h2>Backups</h2>
+<p>Nightly dumps go to the backup bucket. The uploader runs as:</p>
+<pre>AWS_ACCESS_KEY_ID={{token:backup-key}}
+AWS_DEFAULT_REGION=eu-central-1</pre>
+<p>Ask in #ops before rotating anything.</p>
+</body>
+</html>

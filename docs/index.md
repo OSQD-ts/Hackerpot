@@ -44,6 +44,7 @@ Read these once and everything else follows from them.
 | [Shadow mode](detection/shadow-mode.md) | Run a detector on real traffic without letting it decide anything. |
 | [Writing a detector](detection/writing-a-detector.md) | The contract, the rules, and the tests a new detector has to pass. |
 | [Rules as code](detection/rules-as-code.md) | The signatures as Sigma rules, and signed, tested rule packs loaded at startup. |
+| [Deception kits](detection/deception-kits.md) | Signed, versioned packs of decoy pages, banners, fake shell files and honeytokens, installed and rolled back by version. |
 
 ## Responses
 
@@ -54,6 +55,7 @@ Read these once and everything else follows from them.
 | [Writing a policy](responses/policy.md) | The default ladder, `respondWith`, and a policy of your own. |
 | [Writing a response](responses/writing-a-response.md) | The action contract and the resource bounds a new one must keep. |
 | [Block push](responses/block-push.md) | Proven attackers onto your Cloudflare list, AWS WAF IP set, Azure WAF rule or firewall feed, with expiry and approval. |
+| [Response playbooks](responses/playbooks.md) | Ordered steps after an incident, kept as TOML: enrich, open a case, nominate a block, page, wait, webhook, each optionally behind approval. |
 
 ## Protocol honeypots
 
@@ -83,7 +85,7 @@ Read these once and everything else follows from them.
 | [Alerts](operations/alerts.md) | Ready-made Prometheus rules and Grafana dashboards, with runbooks. |
 | [Performance](operations/performance.md) | Measured throughput and latency, how to reproduce them, and sizing. |
 | [The traffic audit](operations/audit.md) | Noticing when traffic changes shape, and probe campaigns. |
-| [Stores](operations/stores.md) | Memory, file with rotation, Redis, Elasticsearch, composites, and querying. |
+| [Stores](operations/stores.md) | Memory, file with rotation, Redis, Elasticsearch, PostgreSQL, composites, and querying. |
 | [Privacy and data governance](operations/privacy.md) | Pseudonymised addresses, retention by age, access and erasure requests, an encrypted hit log. |
 | [Secrets and key rotation](operations/secrets.md) | Secrets from files, Vault, AWS, Google and Azure, and a rotation runbook for each. |
 | [Backup and restore](operations/backup.md) | A verified, sealed bundle of what an installation keeps, and the restore drill. |
@@ -96,7 +98,7 @@ Read these once and everything else follows from them.
 | [Running many sensors](operations/fleet.md) | Sensor identity, `GET /sensor`, the config hash, and one dashboard over a fleet. |
 | [Supply chain](operations/supply-chain.md) | SLSA Level 3 provenance, signatures, SBOMs and reproducible builds, with the commands that verify them. |
 | [FIPS mode](operations/fips.md) | Approved cryptography only, every use of it audited, and a refusal without a FIPS provider. |
-| [Compliance evidence](operations/compliance.md) | An evidence pack for auditors, with a SOC 2 and ISO 27001 control mapping. |
+| [Compliance evidence](operations/compliance.md) | An evidence pack for auditors, with a SOC 2 and ISO 27001 control mapping, and a signed evidence bundle for an audit period. |
 | [Incident triage](operations/triage.md) | Status, owner and comments on incidents, and expiring suppressions for known traffic. |
 | [Case management](operations/cases.md) | Explicit cases with merge and split, response-time targets that escalate, and assignment rules. |
 

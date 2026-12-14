@@ -2,6 +2,7 @@ import { ScoreLedger } from "./scores.js";
 import { matchesQuery } from "./query.js";
 import { DEFAULT_SWEEP_INTERVAL_MS, startSweeper, type RetentionSweep } from "./retention.js";
 import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HoldCheck } from "../holds/index.js";
 
 export interface MemoryStoreOptions {
   /**
@@ -28,6 +29,12 @@ export interface MemoryStoreOptions {
   onSweep?: (sweep: RetentionSweep) => void;
   /** Where "now" comes from for retention. Default `Date.now`. */
   now?: () => number;
+  /**
+   * Legal holds: an expired hit an active hold covers is kept past the retention age. The count
+   * cap (`maxHits`) still applies; a memory store keeps nothing past the process anyway.
+   * @experimental
+   */
+  holds?: HoldCheck;
 }
 
 
@@ -42,12 +49,14 @@ export class MemoryStore implements HitStore {
   private readonly stopSweeper: (() => void) | undefined;
   /** Removed by the lazy pruning on reads and writes since the last report. */
   private expiredSinceReport = 0;
+  private readonly holds: HoldCheck | undefined;
 
   constructor(options: MemoryStoreOptions = {}) {
     this.maxHits = Math.max(1, options.maxHits ?? 10_000);
     this.retentionMs = Math.max(0, options.retentionMs ?? 0);
     this.now = options.now ?? Date.now;
     this.onSweep = options.onSweep;
+    this.holds = options.holds;
     this.scores = new ScoreLedger(options.maxScoreEntries ?? 100_000, { trackAge: this.retentionMs > 0, now: this.now });
     if (this.retentionMs > 0) this.stopSweeper = startSweeper(options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS, async () => this.sweep());
   }
@@ -71,10 +80,18 @@ export class MemoryStore implements HitStore {
       if (!Number.isNaN(at) && at >= cutoff) break;
       drop += 1;
     }
-    if (drop > 0) {
-      this.hits.splice(0, drop);
-      this.expiredSinceReport += drop;
+    if (drop === 0) return;
+    if (this.holds?.hasActive()) {
+      // Held hits stay at the head, in order; only the rest of the expired prefix goes.
+      const head = this.hits.slice(0, drop);
+      const kept = head.filter((hit) => this.holds!.isHeld(hit));
+      if (kept.length === head.length) return;
+      this.hits.splice(0, drop, ...kept);
+      this.expiredSinceReport += head.length - kept.length;
+      return;
     }
+    this.hits.splice(0, drop);
+    this.expiredSinceReport += drop;
   }
 
   /** One retention pass: expired hits and stale scores removed, and reported when there were any. */

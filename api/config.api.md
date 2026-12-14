@@ -4,7 +4,7 @@
 
 Every key `hackerpot.toml` may contain, with the type the schema reads it as and its built-in default, found by watching the schema read a config. `[]` marks an array of tables. `(unset)` means the key has no default of its own: it is required where its section is used, or the library's default applies. Environment overrides are in docs/reference/environment.md.
 
-1052 keys.
+1266 keys.
 
 ## Stable
 
@@ -23,6 +23,7 @@ Every key `hackerpot.toml` may contain, with the type the schema reads it as and
 | `audit.interval_seconds` | integer | `60` |
 | `audit.min_samples` | integer | `50` |
 | `audit.window_seconds` | integer | `300` |
+| `backup` | table |  |
 | `blocklist` | table |  |
 | `blocklist.backend` | "memory" \| "redis" | `"memory"` |
 | `blocklist.enforcer` | table |  |
@@ -649,6 +650,57 @@ May change in a minor release (src/internal/stability.ts).
 
 | Key | Type | Default |
 | --- | --- | --- |
+| `access` | table |  |
+| `access.enabled` | boolean | `false` |
+| `access.max_duration` | duration | `14400` |
+| `access.request_ttl` | duration | `3600` |
+| `access.state_path` | string | `"data/access-grants.json"` |
+| `archive` | table |  |
+| `archive.azure` | table |  |
+| `archive.azure.account` | string | `""` |
+| `archive.azure.account_key` | string | `""` |
+| `archive.azure.container` | string | `""` |
+| `archive.azure.endpoint` | string | `""` |
+| `archive.azure.sas_token` | string | `""` |
+| `archive.ca_file` | string | `""` |
+| `archive.delete_local` | boolean | `false` |
+| `archive.enabled` | boolean | `false` |
+| `archive.expire_after` | duration | `0` |
+| `archive.gcs` | table |  |
+| `archive.gcs.bucket` | string | `""` |
+| `archive.gcs.endpoint` | string | `"https://storage.googleapis.com"` |
+| `archive.max_attempts` | integer | `8` |
+| `archive.max_object_bytes` | integer | `1073741824` |
+| `archive.max_pending_segments` | integer | `50` |
+| `archive.max_queue` | integer | `1000` |
+| `archive.object_legal_hold` | boolean | `false` |
+| `archive.prefix` | string | `"hackerpot/"` |
+| `archive.provider` | "s3" \| "gcs" \| "azure" | `"s3"` |
+| `archive.retry_base_ms` | integer | `2000` |
+| `archive.s3` | table |  |
+| `archive.s3.access_key_id` | string | `""` |
+| `archive.s3.bucket` | string | `""` |
+| `archive.s3.endpoint` | string | `""` |
+| `archive.s3.path_style` | boolean | `false` |
+| `archive.s3.region` | string | `""` |
+| `archive.s3.secret_access_key` | string | `""` |
+| `archive.scan_interval` | duration | `60` |
+| `archive.signing_key` | string | `""` |
+| `archive.state_path` | string | `""` |
+| `archive.timeout_ms` | integer | `60000` |
+| `archive.verify_keys` | string[] | `[]` |
+| `archive.write_once` | table |  |
+| `archive.write_once.enabled` | boolean | `false` |
+| `archive.write_once.mode` | "governance" \| "compliance" | `"governance"` |
+| `archive.write_once.retain` | duration | `0` |
+| `backup.drill` | table |  |
+| `backup.drill.dir` | string | `""` |
+| `backup.drill.enabled` | boolean | `false` |
+| `backup.drill.ready_timeout` | duration | `120` |
+| `backup.drill.rpo_seconds` | duration | `0` |
+| `backup.drill.rto_seconds` | duration | `0` |
+| `backup.drill.schedule` | duration | `604800` |
+| `backup.drill.scratch` | string | `""` |
 | `blockpush` | table |  |
 | `blockpush.approval_ttl` | duration | `86400` |
 | `blockpush.approvers_min` | integer | `1` |
@@ -748,11 +800,91 @@ May change in a minor release (src/internal/stability.ts).
 | `cases.sla.medium` | table |  |
 | `cases.sla.medium.acknowledge` | duration | `0` |
 | `cases.sla.medium.resolve` | duration | `0` |
+| `cases.sync` | table |  |
+| `cases.sync.enabled` | boolean | `false` |
+| `cases.sync.jira` | table |  |
+| `cases.sync.jira.api_token` | string | `""` |
+| `cases.sync.jira.base_url` | string | `""` |
+| `cases.sync.jira.ca` | string | `""` |
+| `cases.sync.jira.comments` | boolean | `true` |
+| `cases.sync.jira.deployment` | "cloud" \| "datacenter" | `"cloud"` |
+| `cases.sync.jira.email` | string | `""` |
+| `cases.sync.jira.enabled` | boolean | `false` |
+| `cases.sync.jira.inbound` | table of strings | (unset) |
+| `cases.sync.jira.issue_type` | string | `"Task"` |
+| `cases.sync.jira.labels` | string[] | `[]` |
+| `cases.sync.jira.open_at` | "off" \| "low" \| "medium" \| "high" \| "critical" | `"off"` |
+| `cases.sync.jira.outbound` | table of strings | (unset) |
+| `cases.sync.jira.pat` | string | `""` |
+| `cases.sync.jira.project` | string | `""` |
+| `cases.sync.jira.timeout_ms` | integer | `10000` |
+| `cases.sync.jira.users` | table of strings | (unset) |
+| `cases.sync.jira.webhook_auth` | "hmac" \| "jwt" | `"hmac"` |
+| `cases.sync.jira.webhook_secret` | string | `""` |
+| `cases.sync.max_queue` | integer | `1000` |
+| `cases.sync.max_retries` | integer | `3` |
+| `cases.sync.poll_seconds` | duration | `0` |
+| `cases.sync.servicenow` | table |  |
+| `cases.sync.servicenow.assignment_group` | string | `""` |
+| `cases.sync.servicenow.ca` | string | `""` |
+| `cases.sync.servicenow.category` | string | `"security"` |
+| `cases.sync.servicenow.client_id` | string | `""` |
+| `cases.sync.servicenow.client_secret` | string | `""` |
+| `cases.sync.servicenow.close_code` | string | `"Resolved by caller"` |
+| `cases.sync.servicenow.comment_field` | "work_notes" \| "comments" | `"work_notes"` |
+| `cases.sync.servicenow.comments` | boolean | `true` |
+| `cases.sync.servicenow.enabled` | boolean | `false` |
+| `cases.sync.servicenow.inbound` | table of strings | (unset) |
+| `cases.sync.servicenow.instance` | string | `""` |
+| `cases.sync.servicenow.open_at` | "off" \| "low" \| "medium" \| "high" \| "critical" | `"off"` |
+| `cases.sync.servicenow.outbound` | table of strings | (unset) |
+| `cases.sync.servicenow.password` | string | `""` |
+| `cases.sync.servicenow.table` | string | `"incident"` |
+| `cases.sync.servicenow.timeout_ms` | integer | `10000` |
+| `cases.sync.servicenow.username` | string | `""` |
+| `cases.sync.servicenow.users` | table of strings | (unset) |
+| `cases.sync.servicenow.webhook_secret` | string | `""` |
+| `cases.sync.webhook_window_seconds` | duration | `300` |
+| `change_control` | table |  |
+| `change_control.alert_after` | duration | `86400` |
+| `change_control.approvers_min` | integer | `1` |
+| `change_control.areas` | string[] | `["auth","blockpush","privacy","rules","cluster","stores","oplog"]` |
+| `change_control.break_glass` | boolean | `false` |
+| `change_control.enabled` | boolean | `false` |
+| `change_control.pending_ttl` | duration | `604800` |
+| `change_control.state_path` | string | `"data/change-control.json"` |
+| `chronicle` | table |  |
+| `chronicle.batch_size` | integer | `200` |
+| `chronicle.client_email` | string | `""` |
+| `chronicle.credentials_file` | string | `""` |
+| `chronicle.customer_id` | string | `""` |
+| `chronicle.enabled` | boolean | `false` |
+| `chronicle.endpoint` | string | `""` |
+| `chronicle.flush_ms` | integer | `5000` |
+| `chronicle.format` | "json" \| "ecs" \| "ocsf" | `"json"` |
+| `chronicle.include_body` | boolean | `false` |
+| `chronicle.log_type` | string | `""` |
+| `chronicle.mask_ip` | boolean | `false` |
+| `chronicle.max_queued` | integer | `4000` |
+| `chronicle.min_score` | integer | `0` |
+| `chronicle.mode` | "udm" \| "unstructured" | `"udm"` |
+| `chronicle.namespace` | string | `""` |
+| `chronicle.private_key` | string | `""` |
+| `chronicle.redact` | boolean | `true` |
+| `chronicle.region` | string | `"us"` |
+| `chronicle.timeout_ms` | integer | `10000` |
 | `cluster` | table |  |
 | `cluster.enabled` | boolean | `false` |
 | `cluster.lease_ms` | integer | `15000` |
 | `cluster.renew_ms` | integer | `5000` |
 | `cluster.replica_id` | string | `""` |
+| `compliance` | table |  |
+| `compliance.backup_paths` | string[] | `[]` |
+| `compliance.hmac_secret` | string | `""` |
+| `compliance.max_backup_age` | duration | `604800` |
+| `compliance.max_key_age` | duration | `7776000` |
+| `compliance.serve` | boolean | `false` |
+| `compliance.signing_key_file` | string | `""` |
 | `dashboard.controls.retire_honeytokens` | boolean | `false` |
 | `dashboard.controls.suppress` | boolean | `false` |
 | `dashboard.controls.triage` | boolean | `false` |
@@ -800,6 +932,9 @@ May change in a minor release (src/internal/stability.ts).
 | `dashboard.sources[].name` | string | (unset) |
 | `dashboard.sources[].tenants` | string[] | `[]` |
 | `dashboard.tenants` | string[] | `[]` |
+| `holds` | table |  |
+| `holds.enabled` | boolean | `false` |
+| `holds.path` | string | `"data/holds.json"` |
 | `honeytokens` | table |  |
 | `honeytokens.backend` | "file" \| "redis" | `"file"` |
 | `honeytokens.database_host` | string | `""` |
@@ -842,6 +977,11 @@ May change in a minor release (src/internal/stability.ts).
 | `jira.resolve_after` | duration | `0` |
 | `jira.timeout_ms` | integer | `10000` |
 | `jira.update_window` | duration | `3600` |
+| `kits` | table |  |
+| `kits.allow_unsigned` | boolean | `false` |
+| `kits.dir` | string | `"data/kits"` |
+| `kits.enabled` | boolean | `false` |
+| `kits.signers` | string[] | `[]` |
 | `management.jwt` | table |  |
 | `management.jwt.algorithms` | string[] | `[]` |
 | `management.jwt.audience` | any | (unset) |
@@ -937,6 +1077,21 @@ May change in a minor release (src/internal/stability.ts).
 | `pagerduty.timeout_ms` | integer | `10000` |
 | `pagerduty.update_window` | duration | `3600` |
 | `pagerduty.url` | string | `"https://events.pagerduty.com/v2/enqueue"` |
+| `playbooks` | table |  |
+| `playbooks.approval_ttl` | duration | `86400` |
+| `playbooks.approvers_min` | integer | `1` |
+| `playbooks.enabled` | boolean | `false` |
+| `playbooks.escalation_paging` | string[] | `[]` |
+| `playbooks.files` | string[] | `[]` |
+| `playbooks.max_active` | integer | `1000` |
+| `playbooks.max_concurrent` | integer | `4` |
+| `playbooks.max_queue` | integer | `1000` |
+| `playbooks.max_runs` | integer | `1000` |
+| `playbooks.max_runs_per_minute` | integer | `30` |
+| `playbooks.resume_in_flight` | boolean | `false` |
+| `playbooks.state_path` | string | `""` |
+| `playbooks.tick_ms` | integer | `1000` |
+| `playbooks.webhook_hosts` | string[] | `[]` |
 | `policy.change` | table |  |
 | `policy.change.approvers_min` | integer | `1` |
 | `policy.change.proposal_ttl` | duration | `86400` |
@@ -1020,6 +1175,25 @@ May change in a minor release (src/internal/stability.ts).
 | `security` | table |  |
 | `security.fips` | boolean | `false` |
 | `sensor.tenant` | string | `""` |
+| `sentinel` | table |  |
+| `sentinel.authority_url` | string | `"https://login.microsoftonline.com"` |
+| `sentinel.batch_size` | integer | `200` |
+| `sentinel.client_id` | string | `""` |
+| `sentinel.client_secret` | string | `""` |
+| `sentinel.dcr_immutable_id` | string | `""` |
+| `sentinel.enabled` | boolean | `false` |
+| `sentinel.endpoint` | string | `""` |
+| `sentinel.flush_ms` | integer | `5000` |
+| `sentinel.format` | "json" \| "ecs" \| "ocsf" | `"json"` |
+| `sentinel.include_body` | boolean | `false` |
+| `sentinel.mask_ip` | boolean | `false` |
+| `sentinel.max_queued` | integer | `4000` |
+| `sentinel.min_score` | integer | `0` |
+| `sentinel.redact` | boolean | `true` |
+| `sentinel.scope` | string | `"https://monitor.azure.com/.default"` |
+| `sentinel.stream` | string | `"Custom-HackerPot_CL"` |
+| `sentinel.tenant_id` | string | `""` |
+| `sentinel.timeout_ms` | integer | `10000` |
 | `servicenow` | table |  |
 | `servicenow.assignment_group` | string | `""` |
 | `servicenow.auto_close` | boolean | `false` |
@@ -1051,10 +1225,50 @@ May change in a minor release (src/internal/stability.ts).
 | `servicenow.update_window` | duration | `3600` |
 | `servicenow.urgency` | table of strings | (unset) |
 | `servicenow.username` | string | `""` |
+| `store.clickhouse` | table |  |
+| `store.clickhouse.async_insert` | boolean | `false` |
+| `store.clickhouse.batch_size` | integer | `1000` |
+| `store.clickhouse.cluster` | string | `""` |
+| `store.clickhouse.database` | string | `"default"` |
+| `store.clickhouse.enabled` | boolean | `false` |
+| `store.clickhouse.engine` | "MergeTree" \| "ReplicatedMergeTree" | `"MergeTree"` |
+| `store.clickhouse.erase_mode` | "lightweight" \| "mutation" | `"lightweight"` |
+| `store.clickhouse.flush_interval_ms` | integer | `1000` |
+| `store.clickhouse.max_buffered` | integer | `10000` |
+| `store.clickhouse.max_hits` | integer | `1000` |
+| `store.clickhouse.password` | string | `""` |
+| `store.clickhouse.retention` | duration | `0` |
+| `store.clickhouse.score_cache_ms` | integer | `5000` |
+| `store.clickhouse.score_timeout_ms` | integer | `1000` |
+| `store.clickhouse.table` | string | `"hackerpot_hits"` |
+| `store.clickhouse.timeout_ms` | integer | `10000` |
+| `store.clickhouse.url` | string | `""` |
+| `store.clickhouse.username` | string | `""` |
 | `store.file.annotations` | boolean | `false` |
 | `store.file.kms` | string | `""` |
 | `store.file.kms_key_file` | string | `""` |
 | `store.file.kms_per_tenant` | boolean | `false` |
+| `store.postgres` | table |  |
+| `store.postgres.batch_size` | integer | `100` |
+| `store.postgres.connect_timeout_ms` | integer | `5000` |
+| `store.postgres.enabled` | boolean | `false` |
+| `store.postgres.flush_ms` | integer | `1000` |
+| `store.postgres.max_hits` | integer | `1000` |
+| `store.postgres.max_queued` | integer | `10000` |
+| `store.postgres.max_score_entries` | integer | `100000` |
+| `store.postgres.migrate_on_start` | boolean | `true` |
+| `store.postgres.partition` | "day" \| "month" | `"day"` |
+| `store.postgres.password` | string | `""` |
+| `store.postgres.pool_size` | integer | `10` |
+| `store.postgres.retention` | duration | `0` |
+| `store.postgres.schema` | string | `"public"` |
+| `store.postgres.score_refresh` | duration | `30` |
+| `store.postgres.statement_timeout_ms` | integer | `5000` |
+| `store.postgres.table` | string | `"hackerpot_hits"` |
+| `store.postgres.tls` | boolean | `false` |
+| `store.postgres.tls_ca` | string | `""` |
+| `store.postgres.tls_verify` | boolean | `true` |
+| `store.postgres.url` | string | `""` |
 | `store.redis.tenant_namespacing` | boolean | `false` |
 | `tenants` | table |  |
 | `triage` | table |  |

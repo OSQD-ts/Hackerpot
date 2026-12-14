@@ -1,6 +1,6 @@
 import { MAX_SENSOR_ID_CHARS, sensorNameProblem } from "./sensor.js";
 import { queryHits } from "./stores/query.js";
-import type { HitQuery, HitStore, HoneypotHit, SubjectExport } from "./types.js";
+import type { HitQuery, HitStore, HitSummary, HitSummaryScope, HoneypotHit, SubjectExport } from "./types.js";
 
 /**
  * Several customers on one installation: the tenant, and the filter that keeps them apart.
@@ -155,6 +155,13 @@ export class TenantStoreView implements HitStore {
 
   scoreFor(_ip: string): number {
     return 0;
+  }
+
+  /** The backend's aggregates narrowed to these tenants, or undefined (and `list()`) when it has none. */
+  async summarize(scope: HitSummaryScope = {}): Promise<HitSummary | undefined> {
+    if (!this.inner.summarize) return undefined;
+    const tenants = scope.tenants === undefined ? this.tenantList : scope.tenants.filter((tenant) => this.tenants.has(tenant));
+    return this.inner.summarize({ tenants });
   }
 
   ping(): boolean | Promise<boolean> {

@@ -16,6 +16,8 @@
 #   HP_IT_IMAGE=name:tag          check an image already built instead of building one
 #   HP_IT_KEEP=1                  leave the container running afterwards
 #   HP_IT_SECCOMP=path            seccomp profile (default deploy/security/seccomp-hackerpot.json; "unconfined" to compare)
+#   HP_IT_PLATFORM=linux/arm64    build and run for another platform (needs buildx and QEMU binfmt; scripts/arm64-it.sh sets it)
+#   HP_IT_WAIT=30                 seconds to wait for the service and the healthcheck (raise it under emulation)
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,6 +32,10 @@ ssh_port=14022
 metrics_port=14502
 mgmt_port=14500
 key="image-it-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+platform="${HP_IT_PLATFORM:-}"
+wait_s="${HP_IT_WAIT:-30}"
+platform_flag=()
+if [ -n "$platform" ]; then platform_flag=(--platform "$platform"); fi
 
 say() { printf '\n== %s\n' "$*"; }
 pass() { printf '   ok  %s\n' "$*"; }
@@ -56,7 +62,7 @@ pass "BUILDER_IMAGE and RUNTIME_IMAGE carry @sha256 digests"
 if [ -z "${HP_IT_IMAGE:-}" ]; then
   say "build $image"
   epoch="$(git log -1 --format=%ct 2>/dev/null || date +%s)"
-  docker buildx build --load --build-arg SOURCE_DATE_EPOCH="$epoch" -t "$image" . >"$work/build.log" 2>&1 || {
+  docker buildx build --load ${platform_flag[@]+"${platform_flag[@]}"} --build-arg SOURCE_DATE_EPOCH="$epoch" -t "$image" . >"$work/build.log" 2>&1 || {
     tail -40 "$work/build.log" >&2
     fail "docker build failed"
   }
@@ -93,7 +99,7 @@ chmod 0755 "$work"
 say "run with a read-only root, no capabilities, no-new-privileges and seccomp ($(basename "$seccomp"))"
 docker rm -f "$name" >/dev/null 2>&1 || true
 docker volume create "$name-data" >/dev/null
-docker run -d --name "$name" \
+docker run -d --name "$name" ${platform_flag[@]+"${platform_flag[@]}"} \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
   --cap-drop ALL --security-opt no-new-privileges:true --security-opt "seccomp=$seccomp" \
   --memory 512m --pids-limit 256 \
@@ -107,7 +113,7 @@ docker run -d --name "$name" \
 
 say "the service answers"
 served=no
-for _ in $(seq 1 30); do
+for _ in $(seq 1 "$wait_s"); do
   body="$(curl -fsS "http://127.0.0.1:$http_port/.env" 2>/dev/null || true)"
   if grep -q APP_ENV <<<"$body"; then served=yes; break; fi
   sleep 1
@@ -128,7 +134,7 @@ say "healthcheck"
 docker exec "$name" node dist/standalone.js healthcheck --timeout 3000 >"$work/hc" 2>&1 || { cat "$work/hc" >&2; fail "hackerpot healthcheck failed"; }
 pass "$(cat "$work/hc")"
 status=starting
-for _ in $(seq 1 30); do
+for _ in $(seq 1 "$wait_s"); do
   status="$(docker inspect -f '{{.State.Health.Status}}' "$name")"
   [ "$status" = healthy ] && break
   sleep 1

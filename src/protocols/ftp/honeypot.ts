@@ -3,6 +3,7 @@ import { traceSession } from "../session-trace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
+import { readOverlay } from "../overlay.js";
 import type { FtpFinding, FtpHoneypotOptions, FtpIncident } from "./types.js";
 
 const MAX_LINE = 4096;
@@ -252,7 +253,7 @@ export class FtpHoneypot {
     const write = (line: string): void => void socket.write(`${line}\r\n`);
 
     socket.setTimeout(IDLE_MS, () => socket.destroy());
-    write(`220 ${this.banner}`);
+    write(`220 ${readOverlay(this.opts.overlay).ftp?.banner ?? this.banner}`);
 
     // Incremental decode: a UTF-8 character split across TCP segments would otherwise
     // decode to replacement characters, corrupting the very credential text this

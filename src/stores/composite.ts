@@ -1,5 +1,5 @@
 import { queryHits } from "./query.js";
-import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HitSummary, HitSummaryScope, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 
 /**
  * Fans every hit out to several stores at once, reading back from the first
@@ -32,6 +32,11 @@ export class CompositeStore implements HitStore {
 
   scoreFor(ip: string): number | Promise<number> {
     return this.primary.scoreFor(ip);
+  }
+
+  /** The primary's aggregates, the source `list()` reads; undefined when it has none. */
+  async summarize(scope?: HitSummaryScope): Promise<HitSummary | undefined> {
+    return this.primary.summarize ? this.primary.summarize(scope) : undefined;
   }
 
   /** Annotates every member that can be annotated; the rest are append-only and skipped. */

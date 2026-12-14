@@ -4,7 +4,7 @@ import { openApiStale } from "../scripts/openapi.js";
 import { validateJsonSchema, type JsonSchema } from "../src/internal/json-schema.js";
 import { DEFAULT_ROUTE_SCOPES, MANAGEMENT_OPERATIONS, MANAGEMENT_SCHEMAS, RouteScopes, buildOpenApiDocument, operationAccess, unversionedPath } from "../src/management/index.js";
 import { samplePath } from "../src/management/openapi.js";
-import { ADMIN_KEY, SECOND_ADMIN_KEY, startFixture, type ManagementFixture } from "./management-fixture.js";
+import { ADMIN_KEY, READER_KEY, SECOND_ADMIN_KEY, startFixture, type ManagementFixture } from "./management-fixture.js";
 
 /**
  * The OpenAPI document against the server it describes.
@@ -147,6 +147,15 @@ describe("the OpenAPI document", () => {
     await call("splitCase", `/cases/${opened.case.id}/split`, { body: { incidents: ["a2"], into: { title: "second wave" } } });
     await call("bulkCases", "/cases/bulk", { body: { ids: [other.case.id], severity: "low" } });
     await call("listCaseBreaches", "/cases/breaches");
+    // Ticket sync, against the fixture's in-memory Jira stand-in.
+    const ticketed = (await call("linkCaseTicket", `/cases/${other.case.id}/tickets`, { body: { system: "jira" } })).body as { case: { tickets: Array<{ id: string; key: string }> } };
+    expect(ticketed.case.tickets[0]?.key).toMatch(/^FX-/);
+    const applied = (await call("jiraTicketWebhook", "/cases/sync/jira", { body: { ticket: ticketed.case.tickets[0]?.id, status: "acknowledged" } })).body as { applied?: string[] };
+    expect(applied.applied).toEqual(["status"]);
+    await call("serviceNowTicketWebhook", "/cases/sync/servicenow", { body: {} });
+    await call("getCaseSync", "/cases/sync");
+    await call("pollCaseSync", "/cases/sync/poll");
+    await call("unlinkCaseTicket", `/cases/${other.case.id}/tickets/jira`);
     const created = (await call("createSuppression", "/suppressions", { body: { detector: "decoy-path", reason: "test", expiresAt: new Date(Date.now() + 86_400_000).toISOString() } })).body as { suppression: { id: string } };
     await call("listSuppressions", "/suppressions");
     await call("deleteSuppression", `/suppressions/${created.suppression.id}`);
@@ -184,6 +193,60 @@ describe("the OpenAPI document", () => {
     const again = (await call("nominateBlock", "/blockpush/pending", { body: { address: "203.0.113.51" } })).body as { pending: { id: string } };
     await call("rejectPendingBlock", `/blockpush/pending/${again.pending.id}/reject`, { body: { note: "no" }, key: SECOND_ADMIN_KEY });
     await call("unblockAddress", "/blockpush/entries/203.0.113.50");
+
+    // Playbooks: two runs waiting for approval; one approved then cancelled, one rejected.
+    await call("listPlaybooks", "/playbooks");
+    const scanned = fixture.store.list().find((entry) => entry.id === "a2")!;
+    fixture.playbooks.observe(scanned);
+    fixture.playbooks.observe({ ...scanned, id: "a2-again" });
+    await fixture.playbooks.tick();
+    await fixture.playbooks.idle();
+    const runs = (await call("listPlaybookRuns", "/playbooks/runs?status=active")).body as { runs: Array<{ id: string }> };
+    const [first, latter] = runs.runs;
+    await call("getPlaybookRun", `/playbooks/runs/${first!.id}`);
+    await call("approvePlaybookStep", `/playbooks/runs/${first!.id}/steps/note/approve`, { body: { note: "fine" } });
+    await call("rejectPlaybookStep", `/playbooks/runs/${latter!.id}/steps/note/reject`, { body: { note: "no" } });
+    await fixture.playbooks.tick();
+    await fixture.playbooks.idle();
+    await call("cancelPlaybookRun", `/playbooks/runs/${first!.id}/cancel`, { body: { reason: "done" } });
+    // The evidence bundle: 404 until a builder is attached, then the bytes (a stand-in builder:
+    // the bundle's content is tested in compliance-evidence.test.ts).
+    await call("getEvidenceBundle", "/compliance/evidence?framework=soc2");
+    fixture.server.useEvidence(async () => ({ bytes: Buffer.from([0x1f, 0x8b]), sha256: "0".repeat(64) }));
+    expect((await call("getEvidenceBundle", "/compliance/evidence?framework=nope")).status).toBe(400);
+    expect((await call("getEvidenceBundle", "/compliance/evidence?framework=soc2&from=2026-11-01T00:00:00Z&to=2026-12-01T00:00:00Z")).status).toBe(200);
+    fixture.server.useEvidence(undefined);
+    // Change control: a change held by a reload, claimed, approved by another admin; another rejected.
+    const changeId = fixture.proposeChange("next");
+    await call("listChanges", "/changes");
+    await call("getChange", `/changes/${changeId}`);
+    await call("claimChange", `/changes/${changeId}/claim`, { body: { note: "rotating the ops key" } });
+    await call("approveChange", `/changes/${changeId}/approve`, { body: { note: "agreed" }, key: SECOND_ADMIN_KEY });
+    const otherChange = fixture.proposeChange("other");
+    await call("rejectChange", `/changes/${otherChange}/reject`, { body: { note: "no" } });
+    await call("getEffectiveConfig", "/config/effective");
+
+    // Time-limited access: the reader asks, an admin approves and revokes; another is turned down.
+    const requested = (await call("requestAccessGrant", "/access/grants", { body: { scope: "admin", duration: "30m", reason: "incident 42" }, key: READER_KEY })).body as { grant: { id: string } };
+    await call("listAccessGrants", "/access/grants");
+    await call("getAccessGrant", `/access/grants/${requested.grant.id}`, { key: READER_KEY });
+    await call("approveAccessGrant", `/access/grants/${requested.grant.id}/approve`, { body: { note: "ok" } });
+    await call("revokeAccessGrant", `/access/grants/${requested.grant.id}/revoke`, { body: { note: "done" } });
+    const declined = (await call("requestAccessGrant", "/access/grants", { body: { scope: "ioc:read", duration: 600, reason: "feed check" }, key: READER_KEY })).body as { grant: { id: string } };
+    await call("rejectAccessGrant", `/access/grants/${declined.grant.id}/reject`, {});
+    // Deception kits: list, the active set, a rollback, an activation, a refusal, a deactivation.
+    await call("listKits", "/kits");
+    await call("getActiveKits", "/kits/active");
+    await call("rollbackKit", "/kits/wiki/rollback");
+    await call("activateKit", "/kits/activate", { body: { kit: "wiki", version: "1.1.0" } });
+    expect((await call("activateKit", "/kits/activate", { body: { kit: "wiki", version: "9.9.9" } })).status).toBe(409);
+    await call("deactivateKit", "/kits/wiki/deactivate");
+    // Legal holds: one set, read, refused an erasure, then lifted.
+    const hold = (await call("setHold", "/holds", { body: { reason: "matter 1", ips: ["198.51.100.9"] } })).body as { hold: { id: string } };
+    await call("listHolds", "/holds?state=active");
+    await call("getHold", `/holds/${hold.hold.id}`);
+    await call("eraseSubject", "/privacy/subjects/198.51.100.9");
+    await call("liftHold", `/holds/${hold.hold.id}?reason=closed`);
 
     // Data-subject requests last: the erasure removes the address.
     await call("exportSubject", "/privacy/subjects/198.51.100.9");

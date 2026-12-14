@@ -721,6 +721,34 @@ yet filtered by it, so tenant-bound readers are refused rather than shown their 
 
 See [case management](../operations/cases.md).
 
+## Ticket sync resolves conflicts by last writer wins
+
+**The decision.** When a case and its Jira issue or ServiceNow incident both changed one field, the
+change with the later time wins: the ticket's own update time against the time of the newest change
+made here to that field. The loser on the ticket side is recorded as a `conflict` line and an
+operator-log entry, and our value is pushed back. Each system has its own `[cases.sync.<system>]`
+connection rather than reusing the paging sink's, and the inbound webhooks are public at the
+management API's key layer, verified by each system's own shared-secret scheme instead.
+
+**Why.** Neither side can be the master: analysts close tickets in Jira and acknowledge cases on the
+dashboard in the same hour, and a rule such as "the ticket always wins" turns a stale webhook into a
+reopened case. Last writer wins is the rule both sides' users already expect from either tool alone,
+it needs no vector clock or shared state, and every decision it makes is visible on the timeline and
+in the log where somebody can undo it. Webhooks cannot carry a management key (Jira's system webhooks
+send no custom header), so asking for one would have made polling the only way in; a secret checked
+in constant time, a timestamp window and a nonce cache give the same assurance for one route.
+
+**The cost.** The rule trusts two clocks: a ticketing system whose clock runs a minute fast wins
+every race shorter than a minute. Only status and assignee are compared; a field changed on both
+sides by people who meant different things loses one of them, recorded but not merged. Without
+`[cluster]` the nonce cache is per process, so a replay sent to another replica inside the window is
+caught only by the window and by being a no-op the second time; with it the nonces are shared (see
+[below](#shared-webhook-nonces-fail-closed)). Comments are copied, not reconciled: an edit or deletion
+on either side does not follow. The user table is the only way an assignee travels; somebody missing
+from it is left alone on both sides.
+
+See [ticket sync](../operations/cases.md#ticket-sync).
+
 ## SAML and SCIM without libraries, on the dashboard
 
 **The decision.** SAML 2.0 sign-in is verified by code in this repository: a strict XML reader with no
@@ -778,6 +806,55 @@ lowers the bar for one connector. The state is per process. Entries pushed by a 
 entry the operator added to the same list by hand is removed too when the honeypot expires the
 same address.
 
+## A held change keeps the approved values across a restart
+
+**Decision.** With [change control](../operations/change-control.md) on, a reload or a start whose
+file changes a protected area runs that area's last approved values, which are kept in a state
+file, and holds the file's values as a pending change until a second person approves. A restart
+does not apply what nobody approved: it starts with the approved values and logs a warning that
+says so. A state file that cannot be read refuses the start; a missing one adopts the file as
+approved and records it (`change.baseline`). `[change_control]` itself is always protected, and a
+file that switches it off while the state file says it was on is held like any other change.
+
+**Why.** The alternatives were to apply the file at a restart (so any held change applies the
+moment somebody restarts the process, and the hold is decoration) or to refuse to start while a
+change is pending (so an unrelated crash, a node drain or an upgrade takes the sensor down until a
+second person is found). Running the approved values keeps the sensor up and keeps the control
+meaningful. The hold works on the parsed TOML before the schema reads it, so no part of the
+service needs to know about it, and a restart and a reload take exactly the same path. Proposals
+come from a file, which does not say who edited it: an unclaimed change needs one approval more
+than `approvers_min`, because nobody can show the approver is not its author; claiming it with a
+note puts a name to it, and that name cannot approve.
+
+**The cost.** The node runs something other than its file says, and somebody reading the file is
+misled until the change is decided; the warning, `config diff --live`, the startup line and the
+`HackerpotChangePendingTooLong` alert exist to say so. The state file holds the protected tables as
+the file writes them, credentials included where the file has them in clear, so it is as sensitive
+as the config file. Somebody with write access to the host can still move the state file aside and
+restart (the break-glass path): change control separates people who can edit the file and send
+SIGHUP from people who approve, not root from everybody else, and that path leaves a
+`change.baseline` entry in the operator log. Environment variables still override protected keys,
+and a secret behind an unchanged reference rotates without approval: what is approved is the file.
+
+## Elevation is a grant by name, and a grant never approves
+
+**Decision.** [Time-limited access](../operations/change-control.md#time-limited-access) grants a
+scope to an identity name (a key's name, or `jwt:<subject>`) for at most `max_duration`, approved by
+somebody else who holds `admin` through their own key. The admit step checks a grant only after the
+identity's own scopes fail, and records every request a grant lets through as `access.use`.
+Approving a grant or a change is refused to a request admitted through a grant.
+
+**Why.** Granting by name needs no new credential and works the same for keys and bearer tokens.
+Recording each use, rather than only the approval, is what answers "who did this, with what right"
+for a given call. Refusing approval through a grant stops elevation chaining: two people with
+narrow keys cannot each grant the other admin and then act as the second pair of eyes for each
+other's changes.
+
+**The cost.** Grants live in one process's state file: replicas behind a load balancer each need
+the grant, or the identity must reach the replica that holds it. A busy elevated client writes one
+operator-log entry per request. An identity bound to tenants cannot ask for elevation at all,
+because every route here is process-wide.
+
 ## Rule packs are declarative, signed, and limited to safe regexes
 
 **Decision.** A rule pack holds data only: conditions on the request's fields and tests. Its
@@ -798,6 +875,318 @@ because EdDSA is not an approved signature algorithm in every validated module.
 Some correct regexes are refused and have to be rewritten with bounded repeats. A pack's rules
 cannot be shadowed by name. Replacing a pack's contents at the same path needs a restart or a new
 path, because a reload rebuilds detectors only when the configuration changed.
+
+## The Postgres store queues writes, caches scores, and drops partitions
+
+**Decision.** `PostgresStore` never makes a request wait on the database. Writes go through the
+bounded batch queue the SIEM sinks use; `scoreFor` answers from an in-process cache of per-address
+totals that is refreshed in the background. The table is range-partitioned by day or month, and
+retention drops whole partitions rather than deleting rows, except for a tenant sharing the table,
+whose old rows are deleted. Migrations are versioned, `IF NOT EXISTS`, and run in one transaction
+under an advisory lock. `pg` is an optional peer dependency.
+
+**Why.** Every other remote store awaits its backend in `scoreFor`, with a deadline. A deadline
+bounds the damage but still spends it on every flagged request while the database is slow, and a
+pool of ten connections behind a scan the attacker paces is easy to exhaust. A cached score that
+lags by `score_refresh` is the smaller loss for a store whose job is the long-term record, and
+Redis beside it gives exact shared scores to the deployments that need them. Dropping a partition
+is instant and leaves nothing for vacuum; deleting a month of rows from a busy table is neither.
+The lock and `IF NOT EXISTS` make a rolling deploy of several replicas, or `hackerpot store migrate`
+beside them, safe without a migration tool. Bundling `pg` would make every deployment carry a driver
+for the few that use it, as with `kafkajs`.
+
+**The cost.** A replica's first request from an address scores without history recorded on another
+replica, until the background lookup lands. A hit is readable up to `flush_ms` after it was
+recorded, and dropped (counted, alerted) when the queue is full. Retention is granular to one
+partition, so a row can outlive `retention` by up to a day or a month. The partition size cannot be
+changed once the table exists. Values Postgres cannot store (NUL, unpaired surrogates) are replaced
+by U+FFFD, so such a hit is kept but not byte-for-byte.
+## The ClickHouse store buffers its writes and aggregates in the server
+
+**Decision.** `ClickHouseStore.record()` appends to a bounded in-process buffer and returns; batches
+go out as one `INSERT … FORMAT JSONEachRow` per `batch_size` rows or `flush_interval_ms`, retried
+under one deduplication token, and dropped and counted when the buffer is full or every attempt
+failed. `/stats` is computed by the server over the whole table through an optional
+`HitStore.summarize()`, not over `list()`'s window. Retention is the tables' TTL, and late
+reputation verdicts are rows in an annotations table merged on read.
+
+**Why.** At the volumes this store is for, waiting on an insert per hit would put a database round
+trip on the request path, and ClickHouse makes a part per insert: thousands of single-row inserts a
+second end in "too many parts" refusals. The bounded buffer is the same trade the SIEM sinks make.
+A `/stats` over the newest 1,000 rows of a billion-row table describes almost nothing, and the
+server answers the real question in milliseconds. A TTL drops whole parts as the engine merges, for
+free; a sweep would be a mutation rewriting parts. An update per verdict would be a mutation too;
+an append is what the engine is built for.
+
+**The cost.** A crash loses up to `max_buffered` hits, and a full buffer loses new ones (counted,
+and alerted on). `/stats` means "everything stored" on this backend and "the retained window" on
+the others, and its distinct-address count is approximate past 65,536. A TTL is table-wide, so a
+tenant with its own retention needs its own table. Erasure is asynchronous on disk whichever delete
+is used, and only the masking of rows is immediate.
+## Playbooks are unsigned data with a fixed set of steps, run by the leader
+
+**Decision.** A [response playbook](../responses/playbooks.md) is a TOML file of steps drawn from a
+fixed set (enrich, case, block, page, annotate, wait, condition, webhook), each calling a part of the
+service that already exists, with its own limits. There is no shell, script or expression step. A
+block step *nominates* through block push, so the address still waits for block push's own four-eyes
+approval; a page step uses the paging sink's one-off `escalate`. Playbook files are not signed. A
+webhook step may only POST to a host in `[playbooks] webhook_hosts`, and never follows a redirect.
+Every step a file names is checked against the configuration at startup. Runs are deduplicated
+per playbook and key, capped per minute across every playbook, and saved after every change.
+With `[cluster]`, runs and a trigger queue live in Redis and only the lease holder starts and
+advances them. A step cut short by a restart marks its run `interrupted` unless
+`resume_in_flight` is set. The routes are process-wide: reads need `incidents:read`, decisions
+`blocks:write`, and a tenant-bound key is refused.
+
+**Why.** A playbook decides what the service does without a person present, so the set of things
+it can do is kept to what an operator could already do by hand through the API, under the same
+approval rules. Data with no expression language cannot run code in the process. Signing (as rule
+packs are) was left out because a playbook runs no code and sits beside `hackerpot.toml`. Someone
+who can edit it can also edit the config, and the cross-check at startup refuses a playbook that
+asks for something the config does not allow. Retrying a step cut short is unsafe for steps that are
+not idempotent (a webhook, a comment), so the default is to say it was interrupted and let a person
+look. A shared queue lets an incident seen by any replica, and a decision taken on any replica, reach
+the one replica that runs playbooks, without a second lock. Runs mix tenants' incidents and act on
+the shared edge and the shared on-call, so filtering them per tenant would hide exactly the
+cross-tenant effects an operator needs to see. Deciding a step acts outside the process, so it needs
+the scope that already means that.
+
+**The cost.** A playbook cannot compute anything a condition cannot compare, and there is no
+loop or branch beyond `only_if` and `else`. Anyone who can write a playbook file can send redacted
+incident summaries to an allowed webhook host. When leadership changes hands mid-step, the new
+leader marks that step's run `interrupted` (or runs the step again, with `resume_in_flight`), while
+the old leader may still finish it. The Redis state is one key rewritten on every change, which suits
+hundreds of runs, not millions. A tenant's analysts cannot see or decide the runs their incidents
+started without an unbound key.
+## The evidence bundle is signed like a rule pack, and statuses are computed, not claimed
+
+**Decision.** `hackerpot report evidence` writes a gzipped tar of JSON files with a `manifest.json`
+of SHA-256 hashes and a `manifest.sig` over it, the rule packs' layout and signature format, signed
+with an operator key (Ed25519, ECDSA in FIPS mode) or an HMAC key. Every control status is the
+result of a check run over the config and the records at build time; a check with nothing to look
+at says `not-applicable`. The bundle's own time is the end of the period, so the same inputs give
+the same bytes. Secrets are kept out twice: sections list keys by name and a fingerprint of their
+digest, and every file is scrubbed of every value the config redaction would hide before it is
+hashed.
+
+**Why.** An auditor keeps evidence and has to be able to show later that it was not edited, by
+anybody, the operator included; a signature with a key whose public half the auditor holds does
+that, and one manifest format means one verifier to trust. A status asserted in code ("encryption:
+pass") is a claim an auditor cannot use; a status derived from `[store.file] encrypt` is evidence,
+and it changes the day the config does. Determinism lets the operator and the auditor compare two
+bundles by hash, and lets an auditor rebuild one from a restored backup. The scrub is a second net
+for what the sections should never have contained: an operator-log detail can quote anything.
+
+**The cost.** An HMAC-signed bundle proves nothing to somebody who does not hold the key, and anybody
+who does could have made it; the documentation says to prefer a key pair. An ECDSA signature is
+randomised, so with ECDSA only `manifest.sig` differs between two runs. Scrubbing by value can
+over-redact (a secret that equals an ordinary word is removed wherever the word appears), and a
+scrubbed operator-log entry no longer recomputes, which verification reports rather than hides.
+The retention proof sees only what can be read from where the bundle is built: the file store
+offline, the network stores with `--probe-stores` or from the running service.
+
+See [the evidence bundle](../operations/compliance.md#the-evidence-bundle).
+## Deception kits reuse the rule pack format, live in a store, and fail safe per kit
+
+**Decision.** A [deception kit](../detection/deception-kits.md) is read, hashed, signed and verified by
+the rule packs' own code and under their size limits; only its contents (`kit.toml` and text under
+`content/`) are new. Installed kits are kept by version in a store on disk (`[kits] dir`, with
+`kits.json` naming the active version of each), not listed in the config file. A version is never
+rewritten. Activation, rollback and deactivation change the store; the service reads it at startup,
+on every `SIGHUP` and after an API change. A kit that fails to load is refused whole and the version
+of it already running stays. Several kits are active at once, ordered by `priority` then name, and
+the first in that order wins wherever two set the same thing; kit routes come before the file's
+decoys and kit banners replace the configured ones. Kits have their own `[kits] signers`. Bodies are
+static text with eight placeholders filled in once, at activation.
+
+**Why.** Two signing formats would be two things to review and two to get wrong; a kit author who
+already signs rule packs signs kits the same way. Keeping the active set out of the config file is
+what lets a rollout and a rollback be one command each, with a history to walk back, without editing
+and reviewing a file for a version bump, and it is what makes "1.0.0" mean the same bytes on every
+sensor. Failing per kit, keeping the running version, follows the rule that a reload never makes the
+honeypot worse: a broken kit must not take the working ones, or the built-in decoys, down with it.
+Bait is not detection logic, so the people who may sign it can differ from those who sign rules,
+hence separate signers. A template language would be code in the request path; a fixed set of
+placeholders filled once cannot read the request or run anything.
+
+**The cost.** A kit cannot vary its answer by request: no echoing the path, no per-visitor tokens
+(the [honeytoken registry](../detection/honeytoken-registry.md) does those). The store is per host: a fleet
+installs and activates on each sensor, and per-tenant or per-sensor assignment is not modelled.
+Kit honeytokens planted in the registry are never retired by a rollback, so bait handed out by an
+old version stays watched until retired by hand. The SSH identification string a kit sets applies
+only from the next start. `hackerpot kits` changes are written to the operator log only when the
+service reads them (the command line does not append to a chain the service is writing), so the
+entry's actor is `signal`, with the installing user kept in `kits.json`.
+## The soak proves "no hit lost" with canaries, and provenance is rehearsed on a fork
+
+**Decision.** `npm run soak` judges lost hits by sending canaries, each a decoy probe from an
+address used once, and looking for each by address in the Redis hit log and in what the harness's
+own Splunk endpoint received, rather than by comparing counters. Release signing and provenance are
+rehearsed by a separate, dispatch-only workflow that pushes a throwaway image to the fork owner's
+GHCR, not by a `dry_run` input on `publish.yml`.
+
+**Why.** A count cannot show a loss: the log is trimmed at `max_hits`, a refused request records
+nothing by design, and a killed replica forgets its counters. A canary is either there or not, and
+the store write is awaited before the response, so an answered canary missing from Redis is a real
+loss unless a counted store error explains it. For the release, the jobs that sign push to the real
+image and package names, so a dry-run switch inside them is one wrong condition away from a
+release; a workflow that can only push elsewhere, and refuses the upstream repository, cannot make
+that mistake.
+
+**The cost.** The canary check reads the retained log every interval, which costs Redis a read of up
+to `max_hits` entries; a canary older than the retained log is unverifiable, not proven. The sink
+check can only bound the loss once the notification hub's per-window ceiling is reached, which at
+soak rates is within seconds. The fork rehearsal leaves a throwaway package and public Rekor
+entries, and still does not exercise npm's acceptance of a provenance statement, which only a real
+publish does.
+## The archive tier signs a chain of manifests, and speaks each vendor without an SDK
+
+**Decision.** Each rolled segment of the file store becomes one object (gzip, then AES-256-GCM
+under a data key of its own when the store encrypts) and one manifest that names the object's
+SHA-256 and the previous manifest's SHA-256, signed with `[archive] signing_key` (Ed25519 or ECDSA).
+The key is required: there is no unsigned mode. S3 is spoken with the SigV4 signer the secrets
+providers already use, Cloud Storage with a bearer token from the `[secrets.gcp]` provider, and
+Azure with SharedKey or a SAS token, all over `node:http(s)` rather than `fetch`. Expiry deletes
+objects and never manifests. Write-once retention is the vendor's own (Object Lock, object
+retention, immutability policies), off by default.
+
+**Why.** A bucket is written by credentials that also tend to be able to delete and overwrite, so
+the bucket's contents alone prove nothing. A chain signed by a key the bucket's credentials do not
+hold shows that what `archive verify` reads is what this tier wrote, in order, with nothing taken
+out; keeping the manifests after an object expires keeps that proof whole. An SDK per vendor would
+add three large dependency trees for five calls each. `node:http(s)` takes a CA bundle directly,
+which a self-hosted MinIO behind an internal CA needs, where `fetch` would need undici.
+
+**The cost.** The signing key is one more secret to keep and rotate (retired public halves go in
+`verify_keys`). Only the file store is archived. One writer per sensor id: two replicas archiving
+the same sensor would fork the chain. The vendor signatures are tested against local fakes written
+from the vendors' documentation, not against the services.
+
+## Legal holds are a file, checked in every deleting path, and matched conservatively
+
+**Decision.** Holds live in one JSON file that the service, its replicas and the CLI read and
+write atomically; they are never deleted, only lifted. A `HoldCheck` (`isHeld`, `active`,
+`holdsNaming`) is handed to each store: memory retention keeps held hits, the file store keeps any
+segment holding a held record, Redis moves held expired entries to a separate list inside its sweep
+script and releases them later, Elasticsearch adds a `must_not` per hold to its sweep and erasure,
+and the archive tier skips any object whose time span and keyed address index may overlap a hold.
+An erasure reaching held records is refused (409) before any store is touched.
+
+**Why.** A hold that one path forgets is not a hold, so the check sits in each store's own
+deleting code rather than in one caller. A file needs no new backend and survives the same
+backups as the rest of the state; a hold changes rarely, so a 30-second re-read is enough. Matching
+archived objects by their manifests only, never by downloading them, keeps expiry cheap, and
+erring toward "held" is the safe side: keeping an object too long is recoverable, deleting a held
+one is not. Refusing the whole erasure instead of erasing the unheld part keeps the answer to the
+requester simple and leaves the decision to whoever set the hold.
+
+**The cost.** The memory and Redis stores' count cap (`max_hits`) still trims held hits; holds
+govern deletion by age and erasure, not capacity. Elasticsearch ILM deletes whole
+indices and cannot honour a hold. A case hold takes the case's members when it is set. Rekey cannot
+tell held Redis and Elasticsearch records apart under a time, case or query hold, so it skips those
+stores entirely while one is active. A hold set by the CLI reaches the operator log only when the
+running service next reads the file.
+
+## Under legal holds, ClickHouse retention is a sweep and Postgres keeps held partitions
+
+**Decision.** With `[holds]` enabled the ClickHouse store removes its table TTL and runs a
+retention sweep instead: every five minutes it reads up to 10,000 ids of rows past the age that no
+active hold covers, and deletes them and their annotations in the configured `erase_mode`. The
+Postgres store still drops an expired partition, unless a row in it is held: then it deletes the
+partition's other rows (10,000 a pass) and drops the partition once nothing in it is held. Both
+translate every hold selector into a parameterised `NOT (…)` condition on their own columns, and a
+hold they cannot translate (a range that does not parse, or for ClickHouse more members than one
+request carries) stops deletion until it is lifted.
+
+**Why.** A TTL drops parts as they merge and cannot be told about a hold, and a partition drop
+cannot keep one row; the only way to honour a hold there is to delete row by row. Turning the
+TTL off as soon as holds are enabled, not when the first hold is set, means a hold never waits for
+a startup to take effect. Postgres keeps the cheap drop for every partition with nothing held in
+it, so the cost falls only on the partitions a hold touches. A row whose stored timestamp did not
+parse counts as inside every hold's range, as `isHeld` treats it.
+
+**The cost.** ClickHouse retention under holds is mutations or lightweight deletes every pass,
+heavier than a TTL, and rows outlive the age by up to one interval plus the merge that removes
+them. A hold set between the sweep's read of ids and its delete keeps its rows, but their
+annotations may already be gone. Postgres retention on a partition with a held row is row
+deletion, with the bloat that brings until the partition is dropped.
+
+## A restore drill starts the real service, apart from the real one
+
+**Decision.** `hackerpot backup drill` restores the newest bundle into a scratch directory and
+starts `hackerpot serve` on it as a child process, with a configuration derived from the
+production file through an allowlist of sections: loopback listeners on free ports, the file
+store only, no webhooks, sinks, paging, cluster or outbound feeds, a one-off management key, and
+the environment variables that point at shared systems removed. It passes only when the service
+answers `/ready` and `/stats` agrees with the bundle, inside the RTO, from a bundle no older than
+the RPO. The service schedules it on the leader only; the CLI writes to the operator log only with
+`--record`.
+
+**Why.** A restore that verifies hashes proves the bundle is intact, not that the service comes up
+on it. Starting the real binary is the only check that covers config drift, a missing key or a
+format the current release cannot read. An allowlist rather than a denylist means a section added
+later is left out of the drill until someone decides it is safe, instead of reaching a real
+receiver from a test restore. The CLI does not write to the operator log by default because a
+second writer beside a running service breaks the hash chain.
+
+**The cost.** Redis-backed parts (shared triage, honeytokens, policy history) are not restored
+into the drill, so those backends are not proven. The drill runs on the same host as the service
+and takes its CPU and disk for the length of a start. A section the allowlist does not know is
+silently absent from the drill.
+
+## Service-level targets live in the monitoring generator
+
+**Decision.** The SLOs (objective, window, the SLI as an error ratio) are one table in
+`scripts/monitoring.mjs`, which generates the recording rules, the multi-window burn-rate alerts
+(1 h and 5 min at 14.4 times the budget rate, 6 h and 30 min at 6 times), the Grafana section and
+the Helm copies. [Service levels](../operations/slo.md) documents them and a test keeps the two in
+step. Latency SLIs come from closed-label histograms; paging availability is read from the paging
+sinks' own counters, and only webhooks get a new deliveries counter.
+
+**Why.** A target is an operator's decision, and the rules, alerts and dashboard must agree on it;
+generating all three from one table makes a mismatch impossible rather than reviewed for. Reusing
+the paging counters avoids two counts of one event that could disagree. Histograms rather than
+summaries because they aggregate across replicas.
+
+**The cost.** Changing a target means editing the generator and regenerating, not a config key;
+the targets are not per deployment. The latency SLIs are bucket-bounded: a threshold between two
+buckets is read at the next bucket up.
+
+## Upgrades are tested against the previous release's own build
+
+**Decision.** `scripts/upgrade-it.sh` unpacks the newest tag before HEAD from git, installs its
+own locked dependencies and runs it and this tree over one data directory: previous writes,
+current reads under the unchanged config, current writes with every section, previous reads
+again. Sections the previous release refuses are found by asking it (`hackerpot config`), not
+listed by hand. The triage and policy history files gained format markers that this release reads
+but does not write yet.
+
+**Why.** Every release refuses unknown config keys, so whether a rollback needs a config edit is
+a fact about the old binary, and asking it keeps the test right as sections are added. Reading a
+marker one release before writing it is what makes the release that writes it roll back cleanly;
+writing it now would make 0.4.1-era readers count it as a damaged line.
+
+**The cost.** The CI job downloads the previous release's dependencies on every run. Only one
+step back is tested, and only the file store and Redis; Elasticsearch, a KMS and the Redis-backed
+triage, honeytoken and policy backends are not in the scenario.
+
+## Shared webhook nonces fail closed
+
+**Decision.** With `[cluster]` on, case ↔ ticket sync records inbound delivery nonces in the
+store's Redis with `SET … NX PX <2 × window>`, instead of in each replica's memory. If Redis cannot
+be reached (or does not answer within 2 s), the delivery is refused with `503` and `Retry-After`,
+counted as `unavailable`; the local cache is not used as a fallback while `[cluster]` is on.
+Without `[cluster]` the per-process cache stays as it was.
+
+**Why.** A per-process cache behind N replicas takes a replay once per replica. Shared paging
+groups fail open on a Redis outage because there the failure is a second page, and a missing page
+is worse; here the failure is a replayed ticket change applied to a case, an integrity problem,
+and refusing costs little: both senders retry failed deliveries, and polling reads the change
+anyway. Falling back to the local cache would also turn the sender's retry into a false replay on
+the replica that saw it first, so a refused delivery records nothing anywhere.
+
+**The cost.** A Redis outage stops inbound webhooks for its length (polling, if configured, keeps
+reading changes on the leader). Each delivery costs one Redis round trip.
 
 ## Related
 

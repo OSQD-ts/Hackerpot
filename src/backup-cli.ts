@@ -8,6 +8,8 @@
 import { ConfigError } from "./config/reader.js";
 import type { HackerpotConfig } from "./config/schema.js";
 import { createBackup, restoreBackup } from "./backup.js";
+import { drillEntry, runBackupDrill, type DrillOptions } from "./backup-drill.js";
+import { createOperatorLog } from "./config/build.js";
 import { residencyReport } from "./residency.js";
 
 export const BACKUP_USAGE = `backup commands
@@ -17,7 +19,12 @@ export const BACKUP_USAGE = `backup commands
                                          encrypted whenever the store has a key
   hackerpot backup restore <file> [--yes]
                                          Verify a bundle and say what it would replace; --yes
-                                         restores it (see docs/operations/backup.md)`;
+                                         restores it (see docs/operations/backup.md)
+  hackerpot backup drill [<file>] [--target <dir>] [--keep] [--record]
+                                         Restore the newest bundle in [backup.drill] dir (or <file>)
+                                         into a scratch directory, start an isolated service on it,
+                                         check it and time it against rto_seconds and rpo_seconds;
+                                         --record writes backup.drill to the operator log`;
 
 export const RESIDENCY_USAGE = `residency commands
   hackerpot residency check [--json]     Every endpoint data is sent to, and its region`;
@@ -57,7 +64,7 @@ function takeFlag(args: string[], name: string): boolean {
  * `hackerpot backup <create|restore> …`. Resolves to the exit code.
  * @experimental
  */
-export async function backupCommand(config: HackerpotConfig, argv: string[], io: Io = defaultIo): Promise<number> {
+export async function backupCommand(config: HackerpotConfig, argv: string[], io: Io = defaultIo, drillOptions: DrillOptions = {}): Promise<number> {
   const [verb, ...rest] = argv;
   const args = [...rest];
   const note = (message: string): void => io.err(`note: ${message}\n`);
@@ -87,6 +94,24 @@ export async function backupCommand(config: HackerpotConfig, argv: string[], io:
     }
     io.err(`restored ${report.parts.filter((part) => part.restored).length} part(s)${report.movedAside.length > 0 ? `; ${report.movedAside.length} existing file(s) moved aside` : ""}. Start the service and check it (docs/operations/backup.md, "Restore drill").\n`);
     return 0;
+  }
+  if (verb === "drill") {
+    const target = takeOption(args, "target");
+    const keep = takeFlag(args, "keep");
+    const record = takeFlag(args, "record");
+    const [file, ...extra] = args;
+    if (extra.length > 0 || file?.startsWith("-")) throw new ConfigError(`backup drill: unexpected argument "${extra[0] ?? file}"`);
+    const result = await runBackupDrill(config, { ...drillOptions, ...(file !== undefined ? { bundle: file } : {}), ...(target !== undefined ? { target } : {}), keep, note });
+    io.out(`${JSON.stringify(result, null, 2)}\n`);
+    for (const c of result.checks) io.err(`${c.ok ? "ok    " : "FAILED"} ${c.name.padEnd(8)} ${c.detail}\n`);
+    if (record) {
+      // Off by default: a second process appending to the chain the service writes would break it.
+      const log = createOperatorLog(config, (error) => note(`operator log: ${error.message}`));
+      if (log === undefined) note("--record: the operator log is off ([oplog] path), so nothing was recorded");
+      else log.record(drillEntry(result, "cli"));
+    }
+    io.err(`${result.ok ? "drill passed" : "drill FAILED"}${result.recoverySeconds !== undefined ? `: recovered in ${result.recoverySeconds} s` : ""}${result.backupAgeSeconds !== undefined ? ` from a bundle ${result.backupAgeSeconds} s old` : ""}${result.kept ? `; the restore is kept in ${result.target}` : ""}\n`);
+    return result.ok ? 0 : 1;
   }
   io.err(`${verb === undefined ? "backup: expects a command" : `backup: unknown command "${verb}"`}\n\n${BACKUP_USAGE}\n`);
   return 1;

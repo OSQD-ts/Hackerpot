@@ -1,3 +1,4 @@
+import type { ProtocolOverlay } from "../overlay.js";
 import type { Tracer } from "../../notify/trace.js";
 import type { HitStore, HoneypotHit } from "../../types.js";
 import type { SensorStamp } from "../../sensor.js";
@@ -32,6 +33,11 @@ export interface SmtpHoneypotOptions {
   host?: string;
   /** Greeting banner. A realistic one draws more interaction. */
   banner?: string;
+  /**
+   * The active deception kits' overlay, read when a connection opens. See `ProtocolOverlay`.
+   * @experimental
+   */
+  overlay?: () => ProtocolOverlay | undefined;
   /** Hostname advertised in EHLO/HELO responses. Default "mail". */
   hostname?: string;
   /**

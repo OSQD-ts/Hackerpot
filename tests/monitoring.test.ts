@@ -13,7 +13,12 @@ import { ManagementServer } from "../src/management/server.js";
 import { FileOperatorLog } from "../src/oplog.js";
 import { isRetentionSweepFailure, startSweeper } from "../src/stores/retention.js";
 import { MemoryStore } from "../src/stores/index.js";
+import { CaseService } from "../src/triage/case-service.js";
+import { MemoryTriageStore } from "../src/triage/memory.js";
+import { CaseTicketSync } from "../src/triage/ticket-sync.js";
 import { VERSION } from "../src/version.js";
+import { ServiceLevelCounters } from "../src/management/service-levels.js";
+import { BURN_RATES, SLO_WINDOWS, SLOS, helmRules, plainRules, sloGroups } from "../scripts/monitoring.mjs";
 
 /**
  * The monitoring pack: the series the alert rules and dashboards read exist from the first scrape,
@@ -35,8 +40,16 @@ const OPERATIONAL: EngineCounters = {
     oplogWriteErrors: 0,
     oplogAnchors: { ok: 0, failed: 0 },
     cluster: { leader: true, acquired: 1, lost: 0, skipped: 0, redisErrors: 0, pagingFallbacks: 0 },
+    kits: { active: 1, loadFailures: 0, changes: 0 },
     webhookDropped: { webhooks: 0 },
+    storeWrites: { postgres: { sent: 0, dropped: 0, failed: 0, queued: 0, rejected: 0 }, clickhouse: { sent: 0, dropped: 0, failed: 0, queued: 0 } },
+    changeControl: { pending: 0, oldestPendingSeconds: 0, overdue: 0, held: 0 },
+    access: { active: 0, requested: 0 },
+    notifySuppressed: { dedupe: 0, ceiling: 0 },
+    backupDrill: { ok: 1, failed: 0, intervalSeconds: 604_800, rtoTargetSeconds: 900, rpoTargetSeconds: 86_400, lastRunSeconds: 1, lastSuccessSeconds: 1, lastSuccess: 1, restoreSeconds: 1, readySeconds: 1, recoverySeconds: 2, backupAgeSeconds: 60 },
+    serviceLevels: new ServiceLevelCounters().snapshot(),
   },
+  storeWriteDuration: { count: 0, total: 0, max: 0, buckets: new Array(11).fill(0) },
 };
 
 async function managementMetrics(engine?: EngineCounters): Promise<string> {
@@ -74,6 +87,8 @@ describe("the series alerts watch, from the first scrape", () => {
       'hackerpot_oplog_anchors_total{outcome="failed"} 0',
       'hackerpot_webhook_dropped_total{source="webhooks"} 0',
       'hackerpot_webhook_dropped_total{source="management"} 0',
+      'hackerpot_notify_suppressed_total{reason="dedupe"} 0',
+      'hackerpot_notify_suppressed_total{reason="ceiling"} 0',
       'hackerpot_management_refused_total{reason="throttled"} 0',
       "hackerpot_stream_dropped_total 0",
       "hackerpot_downgrades_total 0",
@@ -164,6 +179,11 @@ function seriesIn(expr: string): string[] {
   return [...found];
 }
 
+function recordExprs(): Array<{ record: string; expr: string }> {
+  const text = readFileSync("deploy/monitoring/prometheus/hackerpot.rules.yml", "utf8");
+  return [...text.matchAll(/\n\s+- record: (\S+)\n\s+expr: (".*")/g)].map((m) => ({ record: m[1]!, expr: JSON.parse(m[2]!) as string }));
+}
+
 function ruleExprs(): Array<{ alert: string; expr: string; runbook: string }> {
   const text = readFileSync("deploy/monitoring/prometheus/hackerpot.rules.yml", "utf8");
   const out: Array<{ alert: string; expr: string; runbook: string }> = [];
@@ -197,24 +217,80 @@ describe("the monitoring pack", () => {
       const base = name.replace(/_(bucket|sum|count)$/, "");
       if (base !== name) exposed.add(base);
     }
-    // Present only once an incident or a sink exists (or a case breach is escalated), so absent from an idle scrape.
-    for (const later of ["hackerpot_incidents_by_detector", "hackerpot_incidents_by_response", "hackerpot_score_bucket", "hackerpot_evaluation_duration_ms_bucket", "hackerpot_bypassed_total", "hackerpot_refused_blocked_total", "hackerpot_active_blocks", "hackerpot_detector_failures_total", "hackerpot_case_escalations_total"]) exposed.add(later);
+    // Present only once an incident or a sink exists (or a case breach is escalated, or [playbooks] is on), so absent from an idle scrape.
+    for (const later of ["hackerpot_incidents_by_detector", "hackerpot_incidents_by_response", "hackerpot_score_bucket", "hackerpot_evaluation_duration_ms_bucket", "hackerpot_bypassed_total", "hackerpot_refused_blocked_total", "hackerpot_active_blocks", "hackerpot_detector_failures_total", "hackerpot_case_escalations_total", "hackerpot_playbook_runs_total"]) exposed.add(later);
+    // Present only when the archive tier is configured ([archive] enabled = true).
+    for (const archive of ["hackerpot_archive_lag_seconds", "hackerpot_archive_lost_total"]) exposed.add(archive);
     exposed.add("up");
+    // Exposed only with [cases.sync] on; the sync's own exposition is checked in case-ticket-sync.test.ts.
+    for (const line of new CaseTicketSync({ cases: new CaseService({ store: new MemoryTriageStore() }), connectors: [] }).metricsText().split("\n")) {
+      const help = /^# TYPE ([a-z_]+) /.exec(line);
+      if (help !== null) exposed.add(help[1]!);
+    }
     const unknown: string[] = [];
     for (const rule of ruleExprs()) for (const name of seriesIn(rule.expr)) if (!exposed.has(name)) unknown.push(`${rule.alert}: ${name}`);
+    for (const rule of recordExprs()) for (const name of seriesIn(rule.expr)) if (!exposed.has(name)) unknown.push(`${rule.record}: ${name}`);
     for (const target of dashboardExprs()) for (const name of seriesIn(target.expr)) if (!exposed.has(name)) unknown.push(`${target.file} "${target.title}": ${name}`);
     expect(unknown).toEqual([]);
   });
 
   it("links every rule to a runbook section that exists", () => {
-    const alerts = readFileSync("docs/operations/alerts.md", "utf8");
-    const headings = new Set([...alerts.matchAll(/^#{2,3} (.+)$/gm)].map((match) => match[1]!.trim().toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-")));
+    const headings = (file: string) => new Set([...readFileSync(file, "utf8").matchAll(/^#{2,3} (.+)$/gm)].map((match) => match[1]!.trim().toLowerCase().replace(/[^a-z0-9 -]/g, "").replace(/ /g, "-")));
+    const docs = { "alerts.md": headings("docs/operations/alerts.md"), "slo.md": headings("docs/operations/slo.md") };
     const rules = ruleExprs();
     expect(rules.length).toBeGreaterThanOrEqual(15);
     for (const rule of rules) {
-      expect(rule.runbook).toMatch(/docs\/operations\/alerts\.md#/);
-      expect(headings, `no runbook section for ${rule.alert}`).toContain(rule.runbook.split("#")[1]);
+      const match = /docs\/operations\/(alerts|slo)\.md#(.+)$/.exec(rule.runbook);
+      expect(match, `${rule.alert} links ${rule.runbook}`).not.toBeNull();
+      expect(docs[`${match![1]}.md` as keyof typeof docs], `no runbook section for ${rule.alert}`).toContain(match![2]);
     }
+  });
+
+  it("generates a recording rule per SLO and window, and a fast and a slow burn-rate alert per SLO", () => {
+    const groups = sloGroups();
+    const records = groups.find((g: { group: string }) => g.group === "hackerpot.slo.records")!.rules as Array<{ record: string; expr: string; labels: Record<string, string> }>;
+    const alerts = groups.find((g: { group: string }) => g.group === "hackerpot.slo.alerts")!.rules as Array<{ alert: string; expr: string; for: string; severity: string; runbook: string }>;
+    expect(SLOS.length).toBeGreaterThanOrEqual(6);
+    for (const slo of SLOS) {
+      expect(slo.objective).toBeGreaterThan(0.9);
+      expect(slo.objective).toBeLessThan(1);
+      expect(slo.name).toMatch(/^[a-z]+(-[a-z]+)*$/);
+      const mine = records.filter((r) => r.labels["slo"] === slo.name);
+      expect(mine.map((r) => r.record)).toEqual(SLO_WINDOWS.map((w: string) => `hackerpot:slo_error_ratio:rate${w}`));
+      for (const [i, r] of mine.entries()) expect(r.expr).toContain(`[${SLO_WINDOWS[i]}]`);
+      for (const burn of BURN_RATES) {
+        const alert = alerts.find((a) => a.alert === `HackerpotSlo${slo.name.replace(/(^|-)([a-z])/g, (_: string, __: string, c: string) => c.toUpperCase())}${burn.kind}Burn`)!;
+        expect(alert, `${slo.name} ${burn.kind}`).toBeDefined();
+        const limit = burn.factor * (1 - slo.objective);
+        const [long, short] = [...alert.expr.matchAll(/rate(\w+)\{slo="([^"]+)"\} > ([0-9.e-]+)/g)];
+        expect([long![1], short![1]]).toEqual([burn.long, burn.short]);
+        expect([long![2], short![2]]).toEqual([slo.name, slo.name]);
+        expect(Number(long![3])).toBeCloseTo(limit, 9);
+        expect(Number(short![3])).toBeCloseTo(limit, 9);
+        expect(alert.expr).toContain(" and ");
+        expect(alert.runbook).toMatch(new RegExp(`slo\\.md#${slo.name}$`));
+      }
+    }
+    // The objectives table in slo.md states the same targets the generator alerts on.
+    const doc = readFileSync("docs/operations/slo.md", "utf8");
+    for (const slo of SLOS) {
+      const row = doc.split("\n").find((line) => line.startsWith(`| [\`${slo.name}\`]`));
+      expect(row, slo.name).toBeDefined();
+      expect(row!.split("|")[2]!.trim().startsWith(`${Number((slo.objective * 100).toFixed(3))}%`), `${slo.name}: ${row}`).toBe(true);
+    }
+    // The workbook's two pairs: 2% of the budget in an hour pages, 5% in six hours tickets.
+    expect(BURN_RATES.map((b: { factor: number; long: string; short: string; severity: string }) => [b.factor, b.long, b.short, b.severity])).toEqual([
+      [14.4, "1h", "5m", "critical"],
+      [6, "6h", "30m", "warning"],
+    ]);
+    // Every alert reads only recording rules that exist.
+    const recorded = new Set(records.map((r) => r.record));
+    for (const alert of alerts) for (const name of alert.expr.match(/hackerpot:[a-z_:0-9]+/g) ?? []) expect(recorded).toContain(name);
+    // Rendered into both files, with the job selector applied and Prometheus templating escaped for Helm.
+    expect(plainRules()).toContain("- record: hackerpot:slo_error_ratio:rate30d");
+    expect(plainRules()).not.toContain("{{JOB}}");
+    expect(helmRules()).toContain('job=~\\"{{ $job }}\\"');
+    expect(helmRules()).toContain("{{`{{ $labels.job }}`}}");
   });
 
   it("uses a datasource variable everywhere, with no hard-coded UID", () => {

@@ -302,6 +302,7 @@ export class PagingSink implements NotifySink {
   private readonly sharedPrefix: string;
   private inFlight = 0;
   private sweeping = false;
+  private deliveryObserver: ((seconds: number) => void) | undefined;
 
   constructor(adapter: PagingAdapter, options: PagingSinkOptions = {}) {
     this.adapter = adapter;
@@ -383,7 +384,7 @@ export class PagingSink implements NotifySink {
         const group: GroupState = { key, count: 1, lastSeen: now, updates: 0, updateWindowStart: now, folded: 0, last: content };
         this.remember(group);
         this.counts.opened += 1;
-        this.queue.push({ run: () => this.openJob(group, content) });
+        this.queue.push(this.pageJob(group, content, outgoing));
         this.armSweeper();
         return;
       }
@@ -452,7 +453,7 @@ export class PagingSink implements NotifySink {
       if (this.closed) return;
       this.counts.opened += 1;
       const group: PagingGroupRef = { key };
-      this.queue.push({ run: () => this.openJob(group, content) });
+      this.queue.push(this.pageJob(group, content, outgoing));
       return;
     }
     const [count] = await Promise.all([c.incr(`${p}c:${key}`), c.pexpire(`${p}g:${key}`, ttl), c.zadd(`${p}active`, now, key)]);
@@ -548,6 +549,32 @@ export class PagingSink implements NotifySink {
 
   stats(): PagingSinkStats {
     return { ...this.queue.snapshot(), ...this.counts };
+  }
+
+  /**
+   * Told, for every alert this sink opens about an incident, how many seconds after the incident
+   * the service accepted it: the page latency SLI. Updates and resolves are not pages. Must not throw.
+   * @experimental
+   */
+  observeDeliveries(observer: ((seconds: number) => void) | undefined): void {
+    this.deliveryObserver = observer;
+  }
+
+  /** An open job that reports its latency once it succeeds; a retry runs it again and reports once. */
+  private pageJob(group: PagingGroupRef, content: PagingContent, incident: HoneypotHit): PagingJob {
+    return {
+      run: async () => {
+        await this.openJob(group, content);
+        const at = Date.parse(incident.timestamp);
+        if (this.deliveryObserver !== undefined && Number.isFinite(at)) {
+          try {
+            this.deliveryObserver((Date.now() - at) / 1000);
+          } catch {
+            // An observer must never fail a delivery.
+          }
+        }
+      },
+    };
   }
 
   /** Groups open now, in this process. Shared groups live in Redis and are not counted here. */

@@ -1,3 +1,4 @@
+import type { ProtocolOverlay } from "../overlay.js";
 import type { Tracer } from "../../notify/trace.js";
 import type { HitStore, HoneypotHit } from "../../types.js";
 import type { SensorStamp } from "../../sensor.js";
@@ -29,6 +30,11 @@ export interface TelnetHoneypotOptions {
   host?: string;
   /** Banner printed before the login prompt. A device-shaped one draws the IoT botnets. */
   banner?: string;
+  /**
+   * The active deception kits' overlay, read when a connection opens. See `ProtocolOverlay`.
+   * @experimental
+   */
+  overlay?: () => ProtocolOverlay | undefined;
   /** Hostname in the login and shell prompts. Default "srv01". */
   hostname?: string;
   /** Close the connection after this many credential attempts. Default 3 — what telnetd does. */

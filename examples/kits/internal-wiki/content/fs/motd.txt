@@ -1,0 +1,3 @@
+Welcome to Ubuntu 22.04.3 LTS (GNU/Linux 5.15.0-91-generic x86_64)
+
+  jump01 - production bastion. Authorised use only; sessions are recorded.

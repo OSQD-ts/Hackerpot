@@ -102,7 +102,8 @@ describe("dashboard page", () => {
     const missing = defaultDetectors().map((detector) => detector.id).filter((id) => !explained.has(id));
     expect(missing, "detectors with no entry on the Reference screen").toEqual([]);
     expect(responseList().length).toBeGreaterThan(0);
-  });
+    // The package root is imported cold here, every module of it transformed on first use.
+  }, 20_000);
 
   it("exports the shown incidents in a format hackerpot replay reads", async () => {
     // The export is a JSON line per incident; replay's JSON reader takes ip, method, path,

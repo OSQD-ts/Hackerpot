@@ -25,7 +25,7 @@
  * to be closed by `hackerpot privacy rekey` or by retention, and the keys then removed.
  */
 import { queryHits } from "../stores/query.js";
-import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
+import type { HitAnnotation, HitQuery, HitStore, HitSummary, HitSummaryScope, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { isPseudonym, type Pseudonymizer } from "./pseudonym.js";
 
 /**
@@ -71,6 +71,11 @@ export class PseudonymizingStore implements HitStore {
 
   list(): HoneypotHit[] | Promise<HoneypotHit[]> {
     return this.inner.list();
+  }
+
+  /** The backend's aggregates, over tokens as `list()` is. */
+  async summarize(scope?: HitSummaryScope): Promise<HitSummary | undefined> {
+    return this.inner.summarize ? this.inner.summarize(scope) : undefined;
   }
 
   async query(query: HitQuery): Promise<HoneypotHit[]> {

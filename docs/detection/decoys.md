@@ -127,6 +127,10 @@ body = "<html><body><h1>Jenkins</h1></body></html>"
 - `score` and `respond_with` are per decoy, so the `[detectors.decoy-path]` section itself
   does not accept them.
 
+To roll decoys out as a signed, versioned bundle with banners, fake shell files and honeytokens to
+match, and roll them back by version, use a [deception kit](deception-kits.md). Kit routes are
+matched before the decoys above.
+
 In code:
 
 ```ts

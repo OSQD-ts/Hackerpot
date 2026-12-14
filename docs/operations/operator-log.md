@@ -27,7 +27,7 @@ syslog = true                             # also send each entry to [syslog]
 | --- | --- | --- |
 | `service.start` | `system` | the service is listening |
 | `service.stop` | `signal` | `SIGTERM` or `SIGINT`; the target is the signal |
-| `config.reload` | `signal` | every `SIGHUP`: `outcome` `ok`, or `failed` for a file that did not validate. `detail` has `applied`, `requiresRestart`, and what changed: `policy` before and after, `allowlist` entries added and removed, `detectors` enabled and disabled, management `keys` added and removed (names only) |
+| `config.reload` | `signal`, or the approver of a change | every `SIGHUP`, and the re-read after an approved [change](change-control.md) (`detail.change`): `outcome` `ok`, or `failed` for a file that did not validate. `detail` has `applied`, `requiresRestart`, `held` (protected areas kept at their approved values), and what changed: `policy` before and after, `allowlist` entries added and removed, `detectors` enabled and disabled, management `keys` added, removed and `rotated` (a key whose name stayed and whose secret changed; names only) |
 | `secrets.rotate` | `secrets-refresh` | `[secrets] refresh_seconds` found rotated secret values: `detail.rotated` names the keys (never the values), with `applied` and `requiresRestart` as for a reload. See [secrets and key rotation](secrets.md#periodic-refresh) |
 | `keys.expired` | `system` or `signal` | a management key is past its `expires`, at startup and on a reload that touched keys |
 | `policy.apply` | the dashboard viewer or key name; with approval, the last approver | a policy applied with the dashboard's `edit_policy` control or the management API; `detail` has the version, its hash, the reason, who proposed and approved it, and `after` the rules. `outcome` `failed` when an approved proposal could not be applied |
@@ -37,6 +37,24 @@ syslog = true                             # also send each entry to [syslog]
 | `policy.reload` | `signal` | a `SIGHUP` that changed `[policy]`, recorded as a version; `detail.replaced` names a runtime version it overwrote |
 | `blockpush.propose`, `blockpush.approve`, `blockpush.reject`, `blockpush.expire` | `system`, or the key's name | a [block push](../responses/block-push.md#four-eyes-approval) candidate queued, decided or expired; a refused approval is `blockpush.approve` with `outcome` `refused` |
 | `blockpush.push`, `blockpush.remove`, `blockpush.unblock` | the last approver, `system`, or the key's name | a batch sent to a connector (`target`), with the count, the first addresses, a removal's reason and `dryRun`; `outcome` `failed` with the error. `unblock` is an address taken off by hand |
+| `playbook.run` | `system` | a [playbook](../responses/playbooks.md) run started (`detail.phase` `started`, with the incident, address and detectors) or finished (`finished`, with its status, the reason and each step's state); `outcome` `failed` for a run that failed, escalated, expired or was interrupted. `target` is the playbook |
+| `playbook.step` | `system` | one step settled, waiting for approval, skipped or failed, with its input and output redacted: secret-named fields `[redacted]`, URLs without their query, text clipped to 200 characters; `outcome` `failed` with the error and attempts |
+| `playbook.approve`, `playbook.reject`, `playbook.cancel` | the key's name | a gated step approved or rejected, or a run cancelled; a refused approval (the same person twice, a name several people share, a step not waiting) is `playbook.approve` with `outcome` `refused` |
+| `change.baseline` | `system` or `signal` | experimental: [change control](change-control.md) adopted the file's values as approved for `detail.areas`: the first start with it on, an area newly listed, or a missing state file (break-glass) |
+| `change.propose` | `signal`, `system`, or the key's name | experimental: a reload or a start found the file changing a [protected area](change-control.md#protected-areas) and held it; `target` is the change id, `detail` has `areas`, `fileHash` and the changed paths (never a value). A claim is a second `change.propose` by the claimer, with `claimed: true` and the note |
+| `change.approve` | the approver's key name, or `jwt:<subject>` | experimental: an approval; once enough are in, `detail.approvedBy` lists them, the areas take the change's values and a `config.reload` by the same actor follows. `breakGlass: true` for a proposer approving their own change under `break_glass` |
+| `change.reject` | the key's name, or `system` | experimental: a change rejected, or ended by the file (`status` `superseded` when the file changed again, `withdrawn` when it was put back) |
+| `change.expire` | `system` | experimental: a change past `[change_control] pending_ttl` without enough approvals; the areas keep their approved values |
+| `access.request`, `access.grant`, `access.reject`, `access.revoke`, `access.expire` | the requester, the approver, or `system` | experimental: [time-limited access](change-control.md#time-limited-access): a request for a scope, its approval (with `expiresAt`), a refusal, an early end, and the lapse of a grant or an unanswered request (`detail.stage`) |
+| `access.use` | the identity the grant is for | experimental: one request admitted through a grant rather than the identity's own scopes; `target` is the route, `detail` has `grant`, `scope`, `method` and `approvedBy` |
+| `kit.install` | the key's name, or `signal` / `system` for a change made with `hackerpot kits` and picked up by a `SIGHUP` or at startup | a [deception kit](../detection/deception-kits.md) version added to the store (`target` is `name@version`); `detail` has the signing key id, or `installedBy` and `via: "store"` for a command-line install. A refused install through code is `outcome` `refused` with the error |
+| `kit.activate`, `kit.rollback`, `kit.deactivate` | as `kit.install` | the active version of a kit changed; `detail.from` is the version before it and `detail.active` the `name@version` list now served. A refused change is `outcome` `refused`; one recorded in the store but not served (it failed to load) is `failed` with the error |
+| `kit.load` | `system`, `signal` or the key's name | always `outcome` `failed`: a kit in the store's active set was refused on load (verification, validation, or a honeytoken another active kit plants). `detail.kept` names the version still served, when there is one |
+| `cases.sync` | `jira:<name>` or `servicenow:<user>`, the person who changed the ticket | experimental: a change read from a linked Jira issue or ServiceNow incident and applied to a case by [ticket sync](cases.md#ticket-sync); `target` is the case, `detail` the ticket, its update time, the fields `applied`, the `conflicts` and the comment count |
+| `cases.sync-conflict` | `system` | a ticket change that lost to a newer change made here (last writer wins); `detail.kept` names the fields pushed back |
+| `case.ticket-link`, `case.ticket-unlink` | the key's name, or `system` for an issue opened by `open_at` | a ticket opened for a case, linked to it, or unlinked; `detail` has the system and the ticket key |
+| `hold.set`, `hold.lift` | the key's name, or the CLI's `--by` | a [legal hold](legal-holds.md) set or lifted: `target` is the hold id, `detail` has the reason and counts of what it names (addresses, incidents, case members; never the addresses), `expiresAt`, and `source: "file"` when the change was read from the holds file another process wrote |
+| `retention.sweep` with target `archive` | `system` | the [archive tier](archive.md#expiry) deleted objects past `expire_after`: `detail.removedObjects` and `cutoff` |
 | `policy.follow` | `system` | this replica adopted a newer version another replica applied through the shared Redis history |
 | `auth.refused` | `anonymous`, or the key's name if it expired | a management call with no key, a wrong key or an expired one, or a [bearer token](management-api.md#bearer-tokens-from-your-identity-provider) that did not verify (`reason` `jwt`, `jwt-expired`, `jwt-unavailable`, with `why`); `detail` has the peer address and the reason. Never the presented secret |
 | `auth.forbidden` | the key's name, or `jwt:<subject>` | a valid key or token used outside its scopes; `detail.needs` names the scope. A token mapping to no scope or tenant is `anonymous` with `reason: "jwt"` |
@@ -46,6 +64,8 @@ syslog = true                             # also send each entry to [syslog]
 | `dashboard.login-failed`, `dashboard.denied` | `anonymous`, or the viewer | a refused sign-in, or a control the viewer's role does not allow (`target` names it); bounded like `auth.refused` |
 | `scim.user.create`, `scim.user.update`, `scim.user.delete`, `scim.group.create`, `scim.group.update`, `scim.group.delete` | `scim` | experimental: a [SCIM provisioning](scim.md) change; `target` is the userName or group name, `detail` the id, `deactivated`/`reactivated`/`renamedFrom` when they apply, and `sessionsEnded` when the change ended any |
 | `privacy.export`, `privacy.erase` | the admitted key's name, with `?by=` in brackets | an [access or erasure request](privacy.md#access-and-erasure-requests) through the management API; `target` is the token when pseudonymising, never the address; `outcome` `failed` when a store could not erase. The offline `hackerpot privacy` command does not write here: two processes appending to one chain would break it |
+| `compliance.evidence` | the admitted key's name | experimental: an [evidence bundle](compliance.md#the-evidence-bundle) served by `GET /compliance/evidence`; `target` is the framework, `detail` has `from`, `to`, the bundle's `sha256` and the pass and fail counts. The offline `hackerpot report evidence` does not write here |
+| `backup.drill` | `system`, or `cli` for `hackerpot backup drill --record` | experimental: a [restore drill](backup.md#automated-restore-drills); `target` is the bundle's file name, `outcome` `ok` or `failed`; `detail` has when the bundle was `created`, `backupAgeSeconds`, `restoreSeconds`, `readySeconds`, `rto` and `rpo` (target and whether met), `records` per part and every `failed` check with its reason |
 | `retention.sweep` | `system` | a store's [retention](privacy.md#retention) sweep removed records; `target` is the store, `detail` has `removedHits`, `removedScores` and the `cutoff`. Only sweeps that removed something are recorded. [`hackerpot report compliance`](compliance.md) reads these as retention evidence |
 
 Each line is one JSON object:
@@ -195,12 +215,14 @@ damaged (a torn write), the file is rotated aside whole and a new chain starts.
 
 ## Shipping to a SIEM
 
-Experimental. With `[oplog] ship = true`, every entry also goes to the `[splunk]` and `[kafka]`
-sinks, as its own event kind, whole: `{"kind":"oplog", "seq", "ts", "actor", "action", "target",
+Experimental. With `[oplog] ship = true`, every entry also goes to the `[splunk]`, `[kafka]`,
+`[sentinel]` and `[chronicle]` sinks, as its own event kind, whole: `{"kind":"oplog", "seq", "ts", "actor", "action", "target",
 "detail", "outcome", "prev", "hash"}`. Splunk receives it as sourcetype `hackerpot:oplog` (a
 `{tenant}` index pattern sends it to the token's default index: an operator action belongs to no
 tenant); Kafka on the incident topic with the record key `hackerpot-oplog`, so every entry lands on
-one partition, in chain order. Syslog keeps its own switch, `syslog = true`.
+one partition, in chain order; Sentinel as a `HackerPot_CL` row with `Kind = "oplog"` and the entry
+in `Record`; Chronicle as a UDM `GENERIC_EVENT` whose `product_event_type` is the action. Syslog
+keeps its own switch, `syslog = true`.
 
 A collector can then check continuity without the file: each entry's `prev` must equal the `hash`
 of the entry before it, and `seq` must rise by one. A gap means an entry was lost on the way (the

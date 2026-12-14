@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { HitStore } from "../types.js";
 import { extractApiKey } from "./auth.js";
-import { hasScope, KeyRing, RouteScopes, unversionedPath, type AuthenticatedKey, type KeyCheck, type ManagementKey, type RouteAccess, type RouteTenancy } from "./keys.js";
+import { hasScope, KeyRing, RouteScopes, unversionedPath, type AuthenticatedKey, type KeyCheck, type ManagementKey, type ManagementScope, type RouteAccess, type RouteTenancy } from "./keys.js";
 import { looksLikeJwt, ManagementJwtVerifier } from "./jwt.js";
 import { ManagementRateLimiter } from "./rate-limit.js";
 import { AuthFailureRecorder, type OperatorLog, type OperatorLogEntry, type OperatorLogQuery } from "../oplog.js";
@@ -14,6 +14,7 @@ import { WebhookDispatcher } from "./webhooks.js";
 import { computeActors, computeIoc, computeSessions, computeStats, getIncident, listIncidents } from "./rest.js";
 import { IncidentCounters, renderKeyExpiry, renderReadinessMetrics } from "./metrics.js";
 import type { EngineCounters } from "./metrics.js";
+import type { ServiceLevelCounters } from "./service-levels.js";
 import { SpanKind, type Tracer } from "../notify/trace.js";
 import { hardenHttpServer } from "../internal/http-hardening.js";
 import type { ManagementConfig, ManagementTlsOptions } from "./types.js";
@@ -34,10 +35,22 @@ import { caseSubject, caseTenant, incidentSubject, TriageError, TriageService, t
 import { isTriageStatus, TRIAGE_LIMITS, type TriageQuery } from "../triage/types.js";
 import type { PolicyChanges } from "../policy/changes.js";
 import { handlePolicyRoute } from "./policy-routes.js";
+import { EvidenceRoute, type EvidenceProvider } from "./evidence-route.js";
 import { handleHoneytokenRoute } from "./honeytokens.js";
 import { handleCaseRoute } from "./case-routes.js";
 import type { CaseService } from "../triage/case-service.js";
+import type { CaseFile } from "../triage/cases.js";
+import { TicketSyncError, type CaseTicketSync } from "../triage/ticket-sync.js";
 import { handleBlockPushRoute } from "../blockpush/routes.js";
+import { handlePlaybookRoute } from "../playbooks/routes.js";
+import type { PlaybookService } from "../playbooks/service.js";
+import { handleChangeRoute, type EffectiveConfigView } from "./change-routes.js";
+import type { ChangeControl } from "../change-control/index.js";
+import type { AccessGrant, AccessGrants } from "../change-control/access.js";
+import { handleKitRoute } from "../kits/routes.js";
+import type { DeceptionKits } from "../kits/service.js";
+import { handleHoldRoute } from "../holds/routes.js";
+import type { HoldService } from "../holds/index.js";
 import type { BlockPushService } from "../blockpush/service.js";
 import type { EdlConnector } from "../blockpush/edl.js";
 import type { HoneytokenAdmin } from "../honeytokens/admin.js";
@@ -116,6 +129,14 @@ export interface ManagementServerOptions extends ManagementConfig {
    */
   outgoing?: (incident: Incident) => Incident;
   /**
+   * Where request durations by status class and `[[management.webhooks]]` deliveries are
+   * counted, for the service-level indicators. Rendered by whoever renders the operational
+   * counters (`EngineCounters.operational.serviceLevels`); the standalone service shares one
+   * with its top-level webhooks and paging sinks.
+   * @experimental
+   */
+  serviceLevels?: ServiceLevelCounters;
+  /**
    * What `GET /sensor` answers. The standalone service passes its full summary (identity, config
    * hash, listeners, stores, reload state). Without one the route still answers, from what this
    * server knows itself: the hostname as the id, the version, the uptime and its own counters,
@@ -134,6 +155,12 @@ export interface ManagementServerOptions extends ManagementConfig {
    * @experimental
    */
   cases?: CaseService;
+  /**
+   * Two-way ticket sync: the inbound webhooks (`POST /cases/sync/jira`, `/cases/sync/servicenow`),
+   * `/cases/sync`, `/cases/:id/tickets`, and its series on `/metrics`. See `CaseTicketSync`.
+   * @experimental
+   */
+  caseSync?: CaseTicketSync;
   /**
    * Controlled policy changes: what `/policy/versions`, `/policy/diff`, `/policy/proposals`
    * and `/policy/rollback/:id` read and write. Without it those routes answer 404. See
@@ -156,6 +183,41 @@ export interface ManagementServerOptions extends ManagementConfig {
    * `/blockpush/edl.txt` serves. Without it those routes answer 404. See `BlockPushService`.
    */
   blockPush?: { service: BlockPushService; edl?: EdlConnector | undefined };
+  /** Response playbooks: what `/playbooks` and its routes read and decide. Without it those routes answer 404. */
+  playbooks?: PlaybookService;
+  /**
+   * The auditor evidence bundle behind `GET /compliance/evidence`. Without it the route answers
+   * 404. See src/compliance-bundle.ts.
+   * @experimental
+   */
+  evidence?: EvidenceProvider;
+  /**
+   * Change control: what `/changes` reads and decides. Without it those routes answer 404.
+   * @experimental
+   */
+  changeControl?: ChangeControl;
+  /**
+   * Time-limited elevation: what `/access/grants` reads and decides, and what `admit` consults
+   * when an identity lacks a route's scope. Without it no identity is ever elevated.
+   * @experimental
+   */
+  accessGrants?: AccessGrants;
+  /**
+   * What `GET /config/effective` answers: the running configuration with every credential
+   * redacted. Without it that route answers 404.
+   * @experimental
+   */
+  effectiveConfig?: () => EffectiveConfigView | Promise<EffectiveConfigView>;
+  /**
+   * Deception kits: what `/kits` and its routes read and change. Without them those routes
+   * answer 404. See `DeceptionKits`.
+   * @experimental
+   */
+  kits?: DeceptionKits;
+  /** Legal holds behind `/holds`. Without them those routes answer 404. @experimental */
+  holds?: HoldService;
+  /** More `/metrics` lines from a part built outside the server: the archive tier. @experimental */
+  extraMetrics?: () => string;
 }
 
 /** The one route that takes a key as an HTTP Basic password: firewalls polling the EDL feed send nothing else. */
@@ -197,14 +259,24 @@ export class ManagementServer {
   private readonly privacy: PrivacyRequestHandler | undefined;
   private readonly revealAddress: ((value: string) => string | undefined) | undefined;
   private readonly outgoing: ((incident: Incident) => Incident) | undefined;
+  private readonly serviceLevels: ServiceLevelCounters | undefined;
   private readonly intelExport: ResolvedIntelExportOptions;
   private readonly sensorSummary: (() => SensorSummary | Promise<SensorSummary>) | undefined;
   private readonly triage: TriageService | undefined;
   private readonly cases: CaseService | undefined;
+  private readonly caseSync: CaseTicketSync | undefined;
   private policyChanges: PolicyChanges | undefined;
   private readonly honeytokens: HoneytokenAdmin | undefined;
   private blockPush: BlockPushService | undefined;
+  private kits: DeceptionKits | undefined;
   private edl: EdlConnector | undefined;
+  private playbooks: PlaybookService | undefined;
+  private evidence: EvidenceRoute;
+  private changeControl: ChangeControl | undefined;
+  private accessGrants: AccessGrants | undefined;
+  private effectiveConfig: (() => EffectiveConfigView | Promise<EffectiveConfigView>) | undefined;
+  private holds: HoldService | undefined;
+  private extraMetrics: (() => string) | undefined;
   private readonly startedAt = Date.now();
   private readonly tracer: Tracer | undefined;
   /** Requests admitted with a key or certificate, so their span may continue the caller's trace. */
@@ -271,14 +343,24 @@ export class ManagementServer {
     this.sensorSummary = options.sensor;
     this.triage = options.triage;
     this.cases = options.cases;
+    this.caseSync = options.caseSync;
     this.policyChanges = options.policyChanges;
     this.tracer = options.tracer;
     this.honeytokens = options.honeytokens;
     this.blockPush = options.blockPush?.service;
     this.edl = options.blockPush?.edl;
+    this.playbooks = options.playbooks;
+    this.evidence = new EvidenceRoute(options.evidence);
+    this.changeControl = options.changeControl;
+    this.accessGrants = options.accessGrants;
+    this.effectiveConfig = options.effectiveConfig;
+    this.kits = options.kits;
+    this.holds = options.holds;
+    this.extraMetrics = options.extraMetrics;
     this.privacy = options.privacy;
     this.revealAddress = options.revealAddress;
     this.outgoing = options.outgoing;
+    this.serviceLevels = options.serviceLevels;
     this.intelExport = resolveIntelExportOptions(options.intelExport);
     this.readiness = options.readiness ?? new Readiness().add(storeReadinessCheck(options.store));
     this.tls = options.tls;
@@ -365,12 +447,58 @@ export class ManagementServer {
   }
 
   /**
+   * Attaches the deception kits after construction, for the standalone service, which builds
+   * them once the operator log and the engine exist. Without them `/kits` answers 404.
+   */
+  useKits(kits: DeceptionKits | undefined): void {
+    this.kits = kits;
+  }
+
+  /**
    * Attaches block push after construction, for the standalone service, which builds it once the
    * operator log and the engine exist.
    */
   useBlockPush(service: BlockPushService | undefined, edl?: EdlConnector): void {
     this.blockPush = service;
     this.edl = edl;
+  }
+
+  /**
+   * Attaches the playbook service after construction, for the standalone service, which builds it
+   * once the cases, block push and the paging sinks its steps call exist.
+   */
+  usePlaybooks(service: PlaybookService | undefined): void {
+    this.playbooks = service;
+  }
+
+  /**
+   * Attaches the evidence bundle's builder after construction, for the standalone service, which
+   * builds it once the operator log and the policy history exist.
+   * @experimental
+   */
+  useEvidence(provider: EvidenceProvider | undefined): void {
+    this.evidence = new EvidenceRoute(provider);
+  }
+
+  /**
+   * Attaches change control, time-limited access and the effective configuration after
+   * construction, for the standalone service, which builds them once the operator log exists.
+   * @experimental
+   */
+  useChangeControl(parts: { changeControl?: ChangeControl | undefined; accessGrants?: AccessGrants | undefined; effectiveConfig?: (() => EffectiveConfigView | Promise<EffectiveConfigView>) | undefined }): void {
+    this.changeControl = parts.changeControl;
+    this.accessGrants = parts.accessGrants;
+    this.effectiveConfig = parts.effectiveConfig;
+  }
+
+  /**
+   * Attaches legal holds and the archive tier's metrics after construction, for the standalone
+   * service, which builds the archive tier once the store and this server exist.
+   * @experimental
+   */
+  useHolds(holds: HoldService | undefined, extraMetrics?: () => string): void {
+    this.holds = holds;
+    if (extraMetrics) this.extraMetrics = extraMetrics;
   }
 
   /** Requests refused so far, by reason. */
@@ -400,7 +528,10 @@ export class ManagementServer {
     access: RouteAccess,
     tenancy: RouteTenancy = "refused",
     search?: URLSearchParams,
-  ): Promise<{ status: 400 | 401 | 403 | 429 | 503; error: string; retryAfter?: number } | { status: 200; key: string | undefined; tenants: ReadonlySet<string> | undefined }> {
+  ): Promise<
+    | { status: 400 | 401 | 403 | 429 | 503; error: string; retryAfter?: number }
+    | { status: 200; key: string | undefined; tenants: ReadonlySet<string> | undefined; scopes?: ReadonlySet<ManagementScope> | undefined; grant?: string | undefined }
+  > {
     if (access === "public") return { status: 200, key: undefined, tenants: undefined };
     // Rate-limit API-key brute force per peer IP. Keyed on the real socket address
     // (never a client header — this API is private and directly connected), so it
@@ -459,12 +590,22 @@ export class ManagementServer {
       }
       key = check.key;
     }
-    if (!hasScope(key, access)) {
-      this.refused.forbidden += 1;
-      this.authRecorder?.record({ actor: key.name, action: "auth.forbidden", target: path, peer: peerIp, detail: { needs: access } });
-      return { status: 403, error: `this ${key.name.startsWith("jwt:") ? "token" : "key"} does not have the ${access} scope` };
+    // `[access]`: an identity without the scope may hold it for a while through an approved
+    // grant. The grant is checked only after the identity's own scopes fail, so a key never
+    // spends a grant it does not need, and each request it does let through is recorded.
+    let grant: AccessGrant | undefined;
+    if (access !== "authenticated" && !hasScope(key, access)) {
+      grant = this.accessGrants?.covering(key.name, access);
+      if (grant === undefined) {
+        this.refused.forbidden += 1;
+        this.authRecorder?.record({ actor: key.name, action: "auth.forbidden", target: path, peer: peerIp, detail: { needs: access } });
+        return { status: 403, error: `this ${key.name.startsWith("jwt:") ? "token" : "key"} does not have the ${access} scope` };
+      }
     }
-    return this.throttle(path, peerIp, this.scopeTenants(req, path, key.name, key.tenants, tenancy, search), key);
+    const admitted = this.throttle(path, peerIp, this.scopeTenants(req, path, key.name, key.tenants, tenancy, search), key);
+    if (admitted.status !== 200) return admitted;
+    if (grant !== undefined) this.accessGrants?.recordUse(grant, path, req.method ?? "GET");
+    return { ...admitted, scopes: key.scopes, ...(grant !== undefined ? { grant: grant.id } : {}) };
   }
 
   /**
@@ -538,6 +679,11 @@ export class ManagementServer {
   async listen(): Promise<void> {
     const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
       if (this.tracer !== undefined) this.traceRequest(this.tracer, req, res);
+      const levels = this.serviceLevels;
+      if (levels !== undefined) {
+        const started = performance.now();
+        res.once("finish", () => levels.request(res.statusCode, (performance.now() - started) / 1000));
+      }
       void this.handleHttp(req, res);
     };
     this.server = this.tls ? https.createServer(serverTlsOptions(this.tls), handler) : http.createServer(handler);
@@ -553,6 +699,7 @@ export class ManagementServer {
         webhooks: this.webhookConfigs,
         ...(this.webhookGlobalMaxPerMinute ? { globalMaxPerMinute: this.webhookGlobalMaxPerMinute } : {}),
         onError: (url, err) => this.onError?.(new Error(`webhook ${url}: ${err.message}`)),
+        ...(this.serviceLevels !== undefined ? { onDelivery: (outcome: "ok" | "failed", seconds?: number) => this.serviceLevels?.delivered("webhook", outcome, seconds) } : {}),
       });
       if (this.outgoing) {
         // A broker of its own, fed transformed copies: the live feed and the counters keep the
@@ -659,6 +806,91 @@ export class ManagementServer {
     res.end(payload);
   }
 
+  /** Most bytes of a ticket webhook read: Jira sends the whole issue, which passes 64 KB easily. */
+  private static readonly TICKET_WEBHOOK_MAX_BYTES = 1024 * 1024;
+
+  /**
+   * One inbound ticket webhook. The body is read whole (up to 1 MB, refused past it rather than
+   * cut, because a signature over a cut body never verifies), and every refusal for a bad
+   * signature or secret counts against the peer like a refused key.
+   */
+  private async handleTicketWebhook(req: http.IncomingMessage, res: http.ServerResponse, system: string, url: URL): Promise<void> {
+    if (this.caseSync === undefined) {
+      this.sendJson(res, 404, { error: "ticket sync is off: set [cases.sync] enabled = true" });
+      return;
+    }
+    const peerIp = req.socket.remoteAddress ?? "unknown";
+    if (this.tooManyAuthFailures(peerIp)) {
+      this.refused.throttled += 1;
+      res.setHeader("Retry-After", "60");
+      this.sendJson(res, 429, { error: "too many failed authentications" });
+      return;
+    }
+    const raw = await new Promise<string | undefined>((resolve) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let over = false;
+      req.on("data", (chunk: Buffer) => {
+        if (over) return;
+        size += chunk.length;
+        if (size > ManagementServer.TICKET_WEBHOOK_MAX_BYTES) {
+          over = true;
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => resolve(over ? undefined : Buffer.concat(chunks).toString("utf8")));
+      req.on("error", () => resolve(undefined));
+      req.on("aborted", () => resolve(undefined));
+    });
+    if (raw === undefined) {
+      this.sendJson(res, 413, { error: "the delivery is over 1 MB or was cut off" });
+      return;
+    }
+    const answer = await this.caseSync.webhook(system, { headers: req.headers, rawBody: raw, rawPath: url.pathname, query: url.searchParams, nowMs: Date.now() });
+    if (answer.status === 401) {
+      this.recordAuthFailure(peerIp);
+      this.refused.unauthenticated += 1;
+      this.authRecorder?.record({ actor: "anonymous", action: "auth.refused", target: url.pathname, peer: peerIp, detail: { reason: `ticket-webhook:${system}` } });
+    }
+    for (const [name, value] of Object.entries(answer.headers ?? {})) res.setHeader(name, value);
+    this.sendJson(res, answer.status, answer.body);
+  }
+
+  /** `/cases/sync`, `/cases/sync/poll` and `/cases/:id/tickets…`, at `tickets:sync`. */
+  private async handleTicketRoute(req: http.IncomingMessage, method: string, path: string, actor: string): Promise<{ status: number; body: unknown }> {
+    const sync = this.caseSync;
+    if (sync === undefined) return { status: 404, body: { error: "ticket sync is off: set [cases.sync] enabled = true (it needs [cases])" } };
+    // The same case shape the case routes answer, targets included.
+    const full = (record: CaseFile): Record<string, unknown> => ({ ...record, ...(this.cases !== undefined ? { sla: this.cases.slaState(record) } : {}) });
+    try {
+      if (path === "/cases/sync") return method === "GET" ? { status: 200, body: sync.state() } : { status: 405, body: { error: "that method is not served on this path" } };
+      if (path === "/cases/sync/poll") return method === "POST" ? { status: 200, body: await sync.poll() } : { status: 405, body: { error: "that method is not served on this path" } };
+      const match = /^\/cases\/(c_[^/]+)\/tickets(?:\/([^/]+))?$/.exec(path) as RegExpExecArray;
+      const id = match[1] as string;
+      const system = match[2];
+      if (system === undefined && method === "POST") {
+        let body: unknown;
+        try {
+          body = JSON.parse((await readBody(req)) ?? "");
+        } catch {
+          throw new TriageError("this endpoint takes a JSON object: { system, id? }");
+        }
+        if (typeof body !== "object" || body === null || Array.isArray(body)) throw new TriageError("expected a JSON object: { system, id? }");
+        const v = body as Record<string, unknown>;
+        if (typeof v["system"] !== "string") throw new TriageError('system is required: "jira" or "servicenow"');
+        if (v["id"] !== undefined && (typeof v["id"] !== "string" || v["id"] === "" || v["id"].length > 128)) throw new TriageError("id, when given, is the issue key or record to link");
+        const linked = await sync.link(id, v["system"], v["id"] as string | undefined, actor);
+        return { status: v["id"] === undefined ? 201 : 200, body: { case: full(linked) } };
+      }
+      if (system !== undefined && method === "DELETE") return { status: 200, body: { case: full(await sync.unlink(id, system, actor)) } };
+      return { status: 405, body: { error: "that method is not served on this path" } };
+    } catch (error) {
+      if (error instanceof TriageError || error instanceof TicketSyncError) return { status: error.status, body: { error: error.message } };
+      throw error;
+    }
+  }
+
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     try {
       const url = ManagementServer.parseUrl(req);
@@ -699,6 +931,14 @@ export class ManagementServer {
         return;
       }
 
+      // Ticket webhooks: Jira and ServiceNow hold no management key, so these are verified by the
+      // sync's own shared secret instead, behind the same per-peer failure budget as a key.
+      const webhook = method === "POST" ? /^\/cases\/sync\/(jira|servicenow)$/.exec(path) : null;
+      if (webhook) {
+        await this.handleTicketWebhook(req, res, webhook[1] as string, url);
+        return;
+      }
+
       // 401 is "who are you", 403 is "not with this key": a client told 403 knows its key
       // works and needs a scope, rather than rotating a credential that was never the problem.
       const route = this.routes.lookup(method, path);
@@ -732,6 +972,19 @@ export class ManagementServer {
         const limit = Number(url.searchParams.get("limit") ?? "");
         if (Number.isFinite(limit) && limit > 0) filter.limit = limit;
         this.sendJson(res, 200, { entries: this.operatorLog.query(filter) });
+        return;
+      }
+
+      // Scope `admin`, refused to a tenant-bound key: the bundle describes the whole installation.
+      if (method === "GET" && path === "/compliance/evidence") {
+        const answer = await this.evidence.answer(url.searchParams, admitted.key ?? "management-api");
+        for (const [name, value] of Object.entries(answer.headers ?? {})) res.setHeader(name, value);
+        if ("bytes" in answer) {
+          res.statusCode = 200;
+          res.end(answer.bytes);
+        } else {
+          this.sendJson(res, answer.status, answer.json);
+        }
         return;
       }
 
@@ -835,6 +1088,12 @@ export class ManagementServer {
         }
       }
 
+      if (path === "/cases/sync" || path === "/cases/sync/poll" || /^\/cases\/c_[^/]+\/tickets(\/[^/]+)?$/.test(path)) {
+        const answer = await this.handleTicketRoute(req, method, path, admitted.key ?? "management-api");
+        this.sendJson(res, answer.status, answer.body);
+        return;
+      }
+
       // Explicit cases, ahead of triage: `/cases/c_…/comments` is a case file's thread, and
       // everything this does not claim (`/cases/ip:…/triage`) falls through to triage below.
       const caseAnswer = await handleCaseRoute(
@@ -901,8 +1160,20 @@ export class ManagementServer {
             this.sendJson(res, 403, { error: err.message });
             return;
           }
+          // So is one that would reach records a legal hold keeps, until the hold is lifted.
+          if (err instanceof Error && err.name === "SubjectHoldError") {
+            this.sendJson(res, 409, { error: err.message, holds: (err as Error & { holds?: string[] }).holds ?? [] });
+            return;
+          }
           throw err;
         }
+        return;
+      }
+
+      // Legal holds, admin only (the route table); never tenant-filtered.
+      const holdAnswer = await handleHoldRoute({ method, path, search: url.searchParams, key: admitted.key, body: () => readBody(req) }, this.holds);
+      if (holdAnswer) {
+        this.sendJson(res, holdAnswer.status, holdAnswer.body);
         return;
       }
 
@@ -921,6 +1192,28 @@ export class ManagementServer {
         } else {
           this.sendJson(res, blockAnswer.status, blockAnswer.body ?? {});
         }
+        return;
+      }
+
+      // Playbook runs: reads at incidents:read, decisions and cancels at blocks:write (the route table).
+      const playbookAnswer = await handlePlaybookRoute({ method, path, search: url.searchParams, key: admitted.key, body: () => readBody(req) }, this.playbooks);
+      if (playbookAnswer) {
+        this.sendJson(res, playbookAnswer.status, playbookAnswer.body);
+        return;
+      }
+      // Change control, time-limited access and the effective configuration (the route table).
+      const changeAnswer = await handleChangeRoute(
+        { method, path, key: admitted.key, scopes: "scopes" in admitted ? admitted.scopes : undefined, grant: "grant" in admitted ? admitted.grant : undefined, body: () => readBody(req) },
+        { changeControl: this.changeControl, accessGrants: this.accessGrants, effectiveConfig: this.effectiveConfig },
+      );
+      if (changeAnswer) {
+        this.sendJson(res, changeAnswer.status, changeAnswer.body);
+        return;
+      }
+      // Deception kits, admin in the route table.
+      const kitAnswer = await handleKitRoute({ method, path, key: admitted.key, body: () => readBody(req) }, this.kits);
+      if (kitAnswer) {
+        this.sendJson(res, kitAnswer.status, kitAnswer.body);
         return;
       }
 
@@ -1227,9 +1520,12 @@ export class ManagementServer {
       "# TYPE hackerpot_management_refused_total counter",
       ...Object.entries(this.refused).map(([reason, count]) => `hackerpot_management_refused_total{reason="${reason}"} ${count}`),
     ].join("\n");
-    const triage = `${this.triage ? this.triage.metricsText() : ""}${this.cases ? this.cases.metricsText() : ""}`;
+    const triage = `${this.triage ? this.triage.metricsText() : ""}${this.cases ? this.cases.metricsText() : ""}${this.caseSync ? this.caseSync.metricsText() : ""}`;
     const blockPush = this.blockPush ? this.blockPush.metricsText() : "";
-    return `${text.endsWith("\n") ? text : `${text}\n`}${refused}\n${renderKeyExpiry(this.keyRing.expiries())}${renderReadinessMetrics(await this.readiness.report())}${triage}${blockPush}`;
+    const playbooks = this.playbooks ? this.playbooks.metricsText() : "";
+    const holds = this.holds ? this.holds.metricsText() : "";
+    const archive = this.extraMetrics ? this.extraMetrics() : "";
+    return `${text.endsWith("\n") ? text : `${text}\n`}${refused}\n${renderKeyExpiry(this.keyRing.expiries())}${renderReadinessMetrics(await this.readiness.report())}${triage}${blockPush}${playbooks}${holds}${archive}`;
   }
 
   /**

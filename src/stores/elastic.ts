@@ -1,4 +1,6 @@
+import net from "node:net";
 import { applyQuery } from "./query.js";
+import type { ActiveHold, HoldCheck } from "../holds/index.js";
 import type { ExclusiveRunner } from "../cluster/coordinator.js";
 import { usableScore } from "./scores.js";
 import { DEFAULT_SWEEP_INTERVAL_MS, startSweeper, type RetentionSweep } from "./retention.js";
@@ -119,6 +121,49 @@ const FIELDS: Record<ElasticSchema, { ip: string; timestamp: string; score: stri
  * existed. Either way the hits are filtered again locally, so this can only narrow what comes
  * back, never widen it.
  */
+/** Terms on a field and on its dynamic `.keyword` sibling, so an index mapped either way matches. */
+function keywordTerms(field: string, values: readonly string[]): unknown {
+  return { bool: { should: [{ terms: { [field]: [...values] } }, { terms: { [`${field}.keyword`]: [...values] } }], minimum_should_match: 1 } };
+}
+
+/**
+ * One active legal hold as an Elasticsearch filter matching the documents it covers, for the
+ * sweep's `must_not`. Every selector a hold can carry has a field in both schemas; the ECS
+ * schema keeps `source.ip` typed as an address, so a pseudonym token is left out there (an ECS
+ * index cannot hold one).
+ * @experimental
+ */
+export function holdFilter(hold: ActiveHold, schema: ElasticSchema): unknown {
+  const ecs = schema === "ecs";
+  const ipField = ecs ? "source.ip" : "ip";
+  const ips = (values: ReadonlySet<string>): string[] => [...values].filter((value) => !ecs || net.isIP(value) !== 0);
+  const ipTerms = (values: ReadonlySet<string>): unknown => (ecs ? { terms: { [ipField]: ips(values) } } : keywordTerms(ipField, [...values]));
+  const idField = ecs ? "hackerpot.id" : "id";
+  const fingerprintField = ecs ? "hackerpot.fingerprint" : "fingerprint";
+  const filter: unknown[] = [];
+  if (hold.ips !== undefined) filter.push(ipTerms(hold.ips));
+  if (hold.fromMs !== undefined || hold.toMs !== undefined) {
+    const range: Record<string, string> = {};
+    if (hold.fromMs !== undefined) range["gte"] = new Date(hold.fromMs).toISOString();
+    if (hold.toMs !== undefined) range["lte"] = new Date(hold.toMs).toISOString();
+    filter.push({ range: { [ecs ? "@timestamp" : "timestamp"]: range } });
+  }
+  if (hold.incidents !== undefined) filter.push(keywordTerms(idField, [...hold.incidents]));
+  if (hold.caseMembers !== undefined) {
+    const m = hold.caseMembers;
+    filter.push({ bool: { should: [keywordTerms(idField, [...m.incidents]), ipTerms(m.ips), keywordTerms(fingerprintField, [...m.actors])], minimum_should_match: 1 } });
+  }
+  const q = hold.query;
+  if (q !== undefined) {
+    if (q.fingerprint !== undefined) filter.push(keywordTerms(fingerprintField, [q.fingerprint]));
+    if (q.detector !== undefined) filter.push(keywordTerms(ecs ? "hackerpot.detectors" : "detections.detector", [q.detector]));
+    if (q.sensor !== undefined) filter.push(keywordTerms(ecs ? "hackerpot.sensor.id" : "sensor.id", [q.sensor]));
+    if (q.site !== undefined) filter.push(keywordTerms(ecs ? "hackerpot.sensor.site" : "sensor.site", [q.site]));
+    if (q.tenant !== undefined) filter.push(keywordTerms(ecs ? "hackerpot.sensor.tenant" : "sensor.tenant", [q.tenant]));
+  }
+  return { bool: { filter } };
+}
+
 function tenantFilter(field: string, tenants: readonly string[]): unknown {
   return { bool: { should: [{ terms: { [field]: [...tenants] } }, { terms: { [`${field}.keyword`]: [...tenants] } }], minimum_should_match: 1 } };
 }
@@ -203,6 +248,14 @@ export interface ElasticStoreOptions {
    */
   retentionTenant?: string;
   /**
+   * Legal holds: the delete-by-query sweep leaves out every document an active hold covers (a
+   * `must_not` per hold, see `holdFilter`), and an erasure keeps held documents. ILM deletes
+   * whole indices and cannot be told about a hold: with `retentionMode: "ilm"` a hold is not
+   * honoured by retention, which the service warns about.
+   * @experimental
+   */
+  holds?: HoldCheck;
+  /**
    * Runs the retention sweep timer's ticks, when given: a cluster coordinator's `runExclusive`,
    * so with several replicas only the one holding the lease sweeps. A direct `sweep()` call is
    * never gated. @experimental
@@ -251,6 +304,7 @@ export class ElasticStore implements HitStore {
   private readonly stopSweeper: (() => void) | undefined;
   private policyInstalled = false;
   private readonly retentionTenant: string | undefined;
+  private readonly holds: HoldCheck | undefined;
   /** Set once the cluster refused an annotation (401/403): reported once, then not tried again. */
   private annotateRefused = false;
 
@@ -272,6 +326,7 @@ export class ElasticStore implements HitStore {
     this.retentionSeconds = Math.max(0, options.retentionSeconds ?? 0);
     this.retentionMode = options.retentionMode ?? "delete_by_query";
     this.retentionTenant = options.retentionTenant;
+    this.holds = options.holds;
     this.now = options.now ?? Date.now;
     this.onSweep = options.onSweep;
     if (this.retentionSeconds > 0) {
@@ -309,9 +364,13 @@ export class ElasticStore implements HitStore {
     // range on a field the index does not map matches nothing, so the sweep used to report
     // nothing to expire there and keep every document for ever.
     const age = { range: { [this.fields.timestamp]: { lt: cutoff } } };
-    const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&max_docs=${SWEEP_MAX_DOCS}`, {
-      query: this.retentionTenant === undefined ? age : { bool: { filter: [age, tenantFilter(this.fields.tenant, [this.retentionTenant])] } },
-    });
+    // Documents an active legal hold covers are left out of the delete.
+    const held = this.holds?.hasActive() ? this.holds.active().map((hold) => holdFilter(hold, this.schema)) : [];
+    const query =
+      this.retentionTenant === undefined && held.length === 0
+        ? age
+        : { bool: { filter: [age, ...(this.retentionTenant !== undefined ? [tenantFilter(this.fields.tenant, [this.retentionTenant])] : [])], ...(held.length > 0 ? { must_not: held } : {}) } };
+    const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&max_docs=${SWEEP_MAX_DOCS}`, { query });
     // No index yet means nothing to expire.
     if (res.status === 404) return undefined;
     if (!res.ok) throw new Error(`retention delete_by_query failed: ${res.status} ${await res.text()}`);
@@ -358,7 +417,10 @@ export class ElasticStore implements HitStore {
     if (refreshed.status === 404) return [{ store: "elastic", removed: 0, scores: 0 }];
     // `source.ip` in an ECS index. A term on `ip` there matched nothing, so an erasure reported
     // zero documents removed and left every one of them in place.
-    const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&refresh=true`, { query: { term: { [this.fields.ip]: ip } } });
+    const subject = { term: { [this.fields.ip]: ip } };
+    // Defence in depth: `SubjectRequests` refuses an erasure of held data before it gets here.
+    const held = this.holds?.hasActive() ? this.holds.active().map((hold) => holdFilter(hold, this.schema)) : [];
+    const res = await this.request("POST", `/${this.index}/_delete_by_query?conflicts=proceed&refresh=true`, { query: held.length === 0 ? subject : { bool: { filter: [subject], must_not: held } } });
     if (res.status === 404) return [{ store: "elastic", removed: 0, scores: 0 }];
     if (!res.ok) throw new Error(`subject erasure failed: ${res.status} ${await res.text()}`);
     const json = (await res.json()) as { deleted?: number; failures?: unknown[]; version_conflicts?: number };

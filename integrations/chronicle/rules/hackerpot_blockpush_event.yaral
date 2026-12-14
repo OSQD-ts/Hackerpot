@@ -1,0 +1,30 @@
+rule hackerpot_blockpush_event {
+
+  meta:
+    author = "HackerPot"
+    description = "HackerPot block push changed what the edge refuses: an address was proposed, approved, pushed, removed, unblocked or expired. Arrives through [oplog] ship. Low severity: a record beside the incidents; an unblock or a manual push is the one to read. A starting point: narrow the actions before production."
+    severity = "Low"
+    priority = "Low"
+    tactic = "TA0005"
+    technique = "T1562"
+    reference = "docs/integration/detection-content.md"
+
+  events:
+    $entry.metadata.product_name = "HackerPot"
+    $entry.metadata.event_type = "GENERIC_EVENT"
+    re.regex($entry.metadata.product_event_type, `^blockpush\.(push|approve|remove|unblock|propose|reject|expire)$`)
+    $entry.metadata.product_event_type = $action
+    $entry.principal.user.userid = $actor
+
+  match:
+    $action, $actor over 15m
+
+  outcome:
+    $risk_score = max(20)
+    $targets = array_distinct($entry.additional.fields["oplog_target"])
+    $blocked_ips = array_distinct($entry.target.ip)
+    $entries = count($entry.metadata.product_log_id)
+
+  condition:
+    $entry
+}

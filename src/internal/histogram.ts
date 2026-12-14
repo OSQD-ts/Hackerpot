@@ -25,6 +25,12 @@ export const SCORE_BUCKETS: readonly number[] = [5, 10, 15, 20, 30, 40, 60, 100]
  */
 export const DURATION_BUCKETS_MS: readonly number[] = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 50, 100];
 
+/**
+ * Upper bounds, in seconds, for writing one incident to the store: the ingest lag. Seconds,
+ * unlike the evaluation time: these feed service-level objectives, written in seconds.
+ */
+export const STORE_WRITE_BUCKETS_SECONDS: readonly number[] = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 5];
+
 export interface HistogramSnapshot {
   count: number;
   total: number;

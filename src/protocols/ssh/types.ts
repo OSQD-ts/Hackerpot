@@ -1,3 +1,4 @@
+import type { ProtocolOverlay } from "../overlay.js";
 import type { Tracer } from "../../notify/trace.js";
 import type { HitStore, HoneypotHit } from "../../types.js";
 import type { SensorStamp } from "../../sensor.js";
@@ -60,6 +61,11 @@ export interface SshHoneypotOptions {
   acceptOnAttempt?: number;
   /** Fake hostname shown in the shell prompt. Default "srv01". */
   shellHostname?: string;
+  /**
+   * The active deception kits' overlay, read when a connection opens. See `ProtocolOverlay`.
+   * @experimental
+   */
+  overlay?: () => ProtocolOverlay | undefined;
   /** Max commands captured per interactive session before it's closed. Default 100. */
   maxCommands?: number;
   /** Max bytes captured per command line (longer is truncated) — bounds a flood of giant input. Default 4096. */

@@ -67,7 +67,11 @@ import type { IncidentBroker } from "../management/broker.js";
 import type { EngineCounters, ManagementServerOptions } from "../management/index.js";
 import type { Readiness } from "../management/readiness.js";
 import { readFileSync } from "node:fs";
-import { loadRulePacks, packDetectors, type RulePack } from "../rules/pack.js";
+import { loadRulePacks, loadSigners, packDetectors, type RulePack } from "../rules/pack.js";
+import type { DeceptionLayer } from "../kits/layer.js";
+import { DeceptionKits, type DeceptionKitsOptions } from "../kits/service.js";
+import type { KitVerifyOptions } from "../kits/store.js";
+import type { ProtocolOverlay } from "../protocols/overlay.js";
 import { RuleError } from "../rules/schema.js";
 import { fipsMode } from "../internal/fips.js";
 import { FileHoneytokenRegistry, RedisHoneytokenRegistry, type HoneytokenRegistry } from "../honeytokens/registry.js";
@@ -88,6 +92,13 @@ import type { ListenerTlsOptions, ManagementTlsOptions } from "../management/ind
 import { readTlsFiles, type TlsMaterial } from "../internal/tls.js";
 import { SplunkHecSink, type SplunkHecSinkOptions } from "../notify/splunk.js";
 import { KafkaSink, type KafkaSinkOptions } from "../notify/kafka.js";
+import { SentinelSink, type SentinelSinkOptions } from "../notify/sentinel.js";
+import { ChronicleSink, type ChronicleSinkOptions } from "../notify/chronicle.js";
+import { parseGoogleServiceAccount, type GoogleServiceAccount } from "../notify/cloud-auth.js";
+import { CaseTicketSync, type TicketConnector, type WebhookNonceStore } from "../triage/ticket-sync.js";
+import { JiraTicketConnector } from "../triage/ticket-jira.js";
+import { ServiceNowTicketConnector } from "../triage/ticket-servicenow.js";
+import type { TicketSystem } from "../triage/cases.js";
 import { OtlpExporter, type OtlpExporterOptions } from "../notify/otel.js";
 import { PagerDutySink } from "../notify/pagerduty.js";
 import { OpsgenieSink, parseOpsgenieResponder, type OpsgenieResponder } from "../notify/opsgenie.js";
@@ -103,7 +114,10 @@ import { ActorLabels } from "../labels.js";
 import { MarkerCookie } from "../marker.js";
 import type { ActorLabel } from "../labels.js";
 import { cachingResolver, nodeDnsResolver } from "../internal/dns.js";
-import { CompositeStore, ElasticStore, FileStore, MemoryStore, RedisStore } from "../stores/index.js";
+import { ClickHouseStore, CompositeStore, ElasticStore, FileStore, MemoryStore, RedisStore } from "../stores/index.js";
+import { PostgresClientMissingError, PostgresStore } from "../stores/postgres.js";
+import { effectiveClickHouseTable } from "./clickhouse.js";
+import type { HoldCheck } from "../holds/index.js";
 import type { HitStore, HoneypotConfig, HoneypotHit } from "../types.js";
 import type { RetentionSweep } from "../stores/retention.js";
 import { RecordCipher, type RecordCipherOptions } from "../stores/cipher.js";
@@ -118,7 +132,7 @@ import { MemoryTriageStore } from "../triage/memory.js";
 import { RedisTriageStore } from "../triage/redis.js";
 import { TriageService } from "../triage/service.js";
 import type { TriageStore } from "../triage/types.js";
-import { CaseService, type CaseRule, type CaseSlaTarget } from "../triage/case-service.js";
+import { CaseService, type CaseRule, type CaseServiceOptions, type CaseSlaTarget } from "../triage/case-service.js";
 import type { CaseSeverity } from "../triage/cases.js";
 import { pagingEscalation, WebhookEscalation, type CaseEscalationTarget } from "../triage/escalation.js";
 import type { CasesConfig } from "./cases.js";
@@ -154,6 +168,8 @@ export interface SharedDetectorState {
   crawlerRanges?: CrawlerRanges;
   /** The honeytoken registry, so a rebuilt honeytoken detector watches the same live set. */
   honeytokens?: HoneytokenRegistry;
+  /** The active deception kits: their routes are decoys, their honeytokens watched. @experimental */
+  kits?: { layer(): DeceptionLayer };
 }
 
 /** In the same order as `defaultDetectors()`, minus anything switched off. */
@@ -169,9 +185,16 @@ export function buildDetectors(config: HackerpotConfig, shared: SharedDetectorSt
   }
   // Early, and before anything that could answer the request first: a trap is proof.
   if (d.trap.enabled) detectors.push(trapDetector(d.trap.options));
+  // Kit routes are decoys too, ahead of the file's: the decoy detector answers with the first that
+  // matches, so an active kit can answer for a path the built-in set also claims. They are served
+  // even with the built-in decoys off: [kits] enabled is the switch for them.
+  const kitLayer = shared.kits?.layer();
+  const kitDecoys = kitLayer?.decoys ?? [];
   if (d["decoy-path"].enabled) {
     // Custom decoys come first so one sharing an id with a built-in wins the match.
-    detectors.push(decoyPathDetector(configuredDecoys(config)));
+    detectors.push(decoyPathDetector([...kitDecoys, ...configuredDecoys(config)]));
+  } else if (kitDecoys.length > 0) {
+    detectors.push(decoyPathDetector(kitDecoys));
   }
   if (d["payload-injection"].enabled) detectors.push(payloadInjectionDetector(d["payload-injection"].options));
   if (d["ssrf-probe"].enabled) detectors.push(ssrfProbeDetector(d["ssrf-probe"].options));
@@ -201,10 +224,14 @@ export function buildDetectors(config: HackerpotConfig, shared: SharedDetectorSt
   // The built-in decoys' planted secrets are honeytokens too: they exist only in what the
   // decoys hand out, so one coming back is somebody using what they harvested.
   const planted = plantedHoneytokens(config);
-  const tokens = [...(d.honeytoken.enabled ? d.honeytoken.options.tokens : []), ...planted];
   // The registry is watched whenever it is on, even while it is still empty: a token planted
   // later through the API or the command line must be watched without a rebuild.
   const registry = config.honeytokens.enabled ? shared.honeytokens : undefined;
+  // Kit honeytokens are planted in the registry when there is one (so SSH, FTP and Telnet logins
+  // see them too), and watched here directly when there is not; never both, or one use would
+  // report twice.
+  const kitTokens = registry === undefined ? (kitLayer?.honeytokens ?? []) : [];
+  const tokens = [...(d.honeytoken.enabled ? d.honeytoken.options.tokens : []), ...planted, ...kitTokens];
   if (tokens.length > 0 || registry !== undefined) {
     detectors.push(honeytokenDetector({ ...d.honeytoken.options, tokens, ...(registry !== undefined ? { registry, registryScore: config.honeytokens.score } : {}) }));
   }
@@ -228,6 +255,37 @@ export function configuredRulePacks(config: HackerpotConfig): RulePack[] {
     if (err instanceof RuleError) throw new ConfigError(`${config.source}: [rules] ${err.message}`);
     throw err;
   }
+}
+
+/**
+ * The signature checks `[kits]` describes: its signers, `allow_unsigned`, FIPS. A signer that
+ * cannot be read is a `ConfigError`, so a start with an unreadable key fails rather than
+ * refusing every kit.
+ * @experimental
+ */
+export function kitVerifyOptions(config: HackerpotConfig): KitVerifyOptions {
+  try {
+    return { signers: loadSigners(config.kits.signers), allowUnsigned: config.kits.allowUnsigned, fips: fipsMode() || config.security.fips };
+  } catch (err) {
+    if (err instanceof RuleError) throw new ConfigError(`${config.source}: [kits] ${err.message}`);
+    throw err;
+  }
+}
+
+/**
+ * The deception kits `[kits]` turns on, or undefined when kits are off. Nothing is read until
+ * `reload()`: a kit that does not load is then refused and reported, never thrown, so the
+ * honeypot starts without it.
+ * @experimental
+ */
+export function createDeceptionKits(config: HackerpotConfig, options: Omit<DeceptionKitsOptions, "dir" | "verify" | "placeholders"> = {}): DeceptionKits | undefined {
+  if (!config.kits.enabled) return undefined;
+  return new DeceptionKits({
+    ...options,
+    dir: config.kits.dir,
+    verify: kitVerifyOptions(config),
+    placeholders: { sensor: config.sensor.id, site: config.sensor.site, hostname: config.ssh.shellHostname },
+  });
 }
 
 export function buildResponseActions(config: HackerpotConfig): ResponseAction[] {
@@ -425,18 +483,35 @@ export interface BuiltStore {
    * share the one connection rather than opening a second to the same server.
    */
   redis?: Redis;
+  /** The Postgres store, if one is configured: its queue counters feed `/metrics`. */
+  postgres?: PostgresStore;
+  /**
+   * Connects what needs connecting before traffic. Present when a store loads an optional
+   * package: a missing `pg` is a `ConfigError` here, at startup, not a store error per hit.
+   */
+  start?(): Promise<void>;
   /** Releases anything the store owns (currently the Redis connection). */
   close(): Promise<void>;
+  /** The ClickHouse store, when `[store.clickhouse]` is on: its write buffer's counters feed `/metrics`. @experimental */
+  clickhouse?: ClickHouseStore;
   /** Present when `[privacy] pseudonymize` is on: the wrapper writing tokens, and its pseudonymiser. */
   privacy?: { store: PseudonymizingStore; pseudonymizer: Pseudonymizer };
+  /** The file store, when `[store.file]` is on: the archive tier asks it which segments are held. @experimental */
+  file?: FileStore;
 }
 
 /** What the stores report that is neither a hit nor an error. */
 export interface StoreHooks {
   /** A retention sweep removed something. */
   onSweep?: (sweep: RetentionSweep) => void;
-  /** Gates the sweeps of shared stores (Redis, Elasticsearch): a cluster coordinator's `runExclusive`. Per-process stores always sweep. */
+  /** Gates the sweeps of shared stores (Redis, Elasticsearch, Postgres): a cluster coordinator's `runExclusive`. Per-process stores always sweep. */
   exclusive?: ExclusiveRunner;
+  /** Legal holds every store's retention and erasure honour. @experimental */
+  holds?: HoldCheck;
+  /** The archive tier's say before the file store prunes a segment: true keeps it. @experimental */
+  retainArchive?: (segment: string) => boolean;
+  /** Told about each segment the file store rolls, for the archive tier. @experimental */
+  onArchived?: (segment: string) => void;
 }
 
 /**
@@ -539,6 +614,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     const retentionSeconds = effectiveRetentionSeconds(config, settings.retentionSeconds);
     const options: ConstructorParameters<typeof RedisStore>[0] = { client: redis, keyPrefix: effectiveRedisPrefix(config), maxHits: settings.maxHits };
     if (settings.scoreTtlSeconds > 0) options.scoreTtlSeconds = settings.scoreTtlSeconds;
+    if (hooks.holds) options.holds = hooks.holds;
     if (retentionSeconds > 0) {
       options.retentionSeconds = retentionSeconds;
       if (hooks.onSweep) options.onSweep = hooks.onSweep;
@@ -561,6 +637,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
       options.password = settings.password;
     }
     if (onError) options.onError = onError;
+    if (hooks.holds) options.holds = hooks.holds;
     const retentionSeconds = effectiveRetentionSeconds(config, settings.retentionSeconds);
     if (retentionSeconds > 0) {
       options.retentionSeconds = retentionSeconds;
@@ -575,6 +652,89 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     closers.push(store);
     backends.push(store);
     names.push(`elastic(${settings.node}/${settings.index}${settings.schema === "ecs" ? ", ecs" : ""}${retentionSeconds > 0 ? `, retention=${retentionSeconds}s${settings.ilm ? " via ILM" : ""}` : ""})`);
+  }
+  let postgres: PostgresStore | undefined;
+  if (config.store.postgres.enabled) {
+    const settings = config.store.postgres;
+    const options: ConstructorParameters<typeof PostgresStore>[0] = {
+      connectionString: settings.url,
+      schema: settings.schema,
+      table: settings.table,
+      partition: settings.partition,
+      poolSize: settings.poolSize,
+      statementTimeoutMs: settings.statementTimeoutMs,
+      connectTimeoutMs: settings.connectTimeoutMs,
+      maxHits: settings.maxHits,
+      batchSize: settings.batchSize,
+      flushMs: settings.flushMs,
+      maxQueued: settings.maxQueued,
+      migrateOnStart: settings.migrateOnStart,
+      scoreRefreshMs: settings.scoreRefreshSeconds * 1000,
+      maxScoreEntries: settings.maxScoreEntries,
+    };
+    if (settings.password !== "") options.password = settings.password;
+    if (settings.tls) {
+      const ca = readCa("[store.postgres] tls_ca", settings.tlsCa);
+      options.tls = { rejectUnauthorized: settings.tlsVerify, ...(ca !== undefined ? { ca } : {}) };
+    }
+    if (onError) options.onError = onError;
+    const retentionSeconds = effectiveRetentionSeconds(config, settings.retentionSeconds);
+    if (retentionSeconds > 0) {
+      options.retentionSeconds = retentionSeconds;
+      if (hooks.onSweep) options.onSweep = hooks.onSweep;
+      // As with Elasticsearch: tenants sharing a table each keep their own retention, by row.
+      if (config.sensor.tenant !== "") options.retentionTenant = config.sensor.tenant;
+    }
+    if (hooks.exclusive) options.exclusive = hooks.exclusive;
+    if (hooks.holds) options.holds = hooks.holds;
+    postgres = new PostgresStore(options);
+    closers.push(postgres);
+    backends.push(postgres);
+    // The host only: the URL may carry a user and password.
+    names.push(`postgres(${postgresHost(settings.url)}/${postgres.target}, ${settings.partition} partitions${retentionSeconds > 0 ? `, retention=${retentionSeconds}s` : ""})`);
+  }
+  let clickhouse: ClickHouseStore | undefined;
+  if (config.store.clickhouse.enabled) {
+    const settings = config.store.clickhouse;
+    const table = effectiveClickHouseTable(settings, config.sensor.tenant);
+    const retentionSeconds = effectiveRetentionSeconds(config, settings.retentionSeconds);
+    // The TTL is the table's, so a tenant's own retention needs a table of its own: on a shared
+    // table each tenant's sensor would set its age over the others' rows at every start.
+    if (retentionSeconds !== settings.retentionSeconds && !settings.table.includes("{tenant}")) {
+      throw new ConfigError(`[store.clickhouse] table: [tenants.${config.sensor.tenant}] sets its own retention, and a ClickHouse TTL covers a whole table; put {tenant} in the table name (e.g. "hackerpot_hits_{tenant}")`);
+    }
+    const options: ConstructorParameters<typeof ClickHouseStore>[0] = {
+      url: settings.url,
+      database: settings.database,
+      table,
+      timeoutMs: settings.timeoutMs,
+      scoreTimeoutMs: settings.scoreTimeoutMs,
+      scoreCacheMs: settings.scoreCacheMs,
+      maxHits: settings.maxHits,
+      batchSize: settings.batchSize,
+      flushIntervalMs: settings.flushIntervalMs,
+      maxBuffered: settings.maxBuffered,
+      asyncInsert: settings.asyncInsert,
+      engine: settings.engine,
+      cluster: settings.cluster,
+      retentionSeconds,
+      eraseMode: settings.eraseMode,
+    };
+    if (settings.username !== "") {
+      options.username = settings.username;
+      options.password = settings.password;
+    }
+    if (onError) options.onError = onError;
+    // A TTL cannot skip held rows: with holds on, retention is a sweep and the TTL is removed.
+    if (hooks.holds) {
+      options.holds = hooks.holds;
+      if (hooks.onSweep) options.onSweep = hooks.onSweep;
+      if (hooks.exclusive) options.exclusive = hooks.exclusive;
+    }
+    clickhouse = new ClickHouseStore(options);
+    closers.push(clickhouse);
+    backends.push(clickhouse);
+    names.push(`clickhouse(${settings.url.replace(/\/\/[^/@]*@/, "//«redacted»@")}/${settings.database}.${table}${settings.engine === "ReplicatedMergeTree" ? ", replicated" : ""}${retentionSeconds > 0 ? (hooks.holds ? `, retention=${retentionSeconds}s by sweep (holds)` : `, ttl=${retentionSeconds}s`) : ""})`);
   }
   let file: FileStore | undefined;
   if (config.store.file.enabled) {
@@ -595,6 +755,9 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     };
     if (onError) options.onError = onError;
     if (encryption) options.encryption = encryption;
+    if (hooks.holds) options.holds = hooks.holds;
+    if (hooks.retainArchive) options.retainArchive = hooks.retainArchive;
+    if (hooks.onArchived) options.onArchived = hooks.onArchived;
     file = new FileStore(options);
     backends.push(file);
     names.push(`file(${options.path}${settings.maxBytes > 0 ? `, roll at ${Math.round(settings.maxBytes / 1024 / 1024)}MB x${settings.maxArchives}` : ""}${settings.redact ? ", redacted" : ", UNREDACTED"}${file.encrypted ? ", encrypted" : ", plain"})`);
@@ -612,6 +775,7 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
   if (backends.length === 0) {
     const memory = config.store.memory;
     const options: ConstructorParameters<typeof MemoryStore>[0] = { maxHits: memory.maxHits, maxScoreEntries: memory.maxScoreEntries };
+    if (hooks.holds) options.holds = hooks.holds;
     const retentionSeconds = effectiveRetentionSeconds(config, memory.retentionSeconds);
     if (retentionSeconds > 0) {
       options.retentionMs = retentionSeconds * 1000;
@@ -633,7 +797,31 @@ export function createStore(config: HackerpotConfig, onError?: (error: Error) =>
     }
   }
   if (redis) built.redis = redis;
+  if (postgres) {
+    const store = postgres;
+    built.postgres = store;
+    built.start = async () => {
+      try {
+        await store.start();
+      } catch (err) {
+        if (err instanceof PostgresClientMissingError) throw new ConfigError(err.message);
+        throw err;
+      }
+    };
+  }
+  if (clickhouse) built.clickhouse = clickhouse;
+  if (file) built.file = file;
   return built;
+}
+
+/** The host a Postgres URL names, for logs: never the user or password. */
+function postgresHost(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname || "localhost"}${parsed.port !== "" ? `:${parsed.port}` : ""}`;
+  } catch {
+    return "postgres";
+  }
 }
 
 export interface BuiltBlocklist {
@@ -738,12 +926,22 @@ export function createPortScanSentinel(config: HackerpotConfig, onEvent: (event:
 }
 
 /**
+ * What the active deception kits change about a protocol listener: the overlay it reads when a
+ * connection opens, and the SSH identification string, which only a start can apply.
+ * @experimental
+ */
+export interface ProtocolDeception {
+  overlay: () => ProtocolOverlay | undefined;
+  sshIdent?: string | undefined;
+}
+
+/**
  * The SMTP honeypot, if the config turns it on. Like the port-scan sentinel it is
  * a TCP listener independent of the HTTP engine, but it shares the same store, so
  * mail-side incidents accumulate against the same per-IP score and surface in the
  * management API alongside HTTP hits.
  */
-export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): SmtpHoneypot | undefined {
+export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): SmtpHoneypot | undefined {
   const settings = config.smtp;
   if (!settings.enabled) return undefined;
   const options: SmtpHoneypotOptions = {
@@ -764,6 +962,7 @@ export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onH
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
   if (tracer) options.tracer = tracer;
+  if (deception) options.overlay = deception.overlay;
   return new SmtpHoneypot(options);
 }
 
@@ -775,7 +974,7 @@ export function createSmtpHoneypot(config: HackerpotConfig, store: HitStore, onH
  * Host keys are read here rather than at parse time, so validating a config never
  * touches private key material on disk.
  */
-export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): SshHoneypot | undefined {
+export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): SshHoneypot | undefined {
   const settings = config.ssh;
   if (!settings.enabled) return undefined;
 
@@ -811,6 +1010,9 @@ export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHi
   if (onError) options.onError = onError;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
   if (tracer) options.tracer = tracer;
+  if (deception) options.overlay = deception.overlay;
+  // ssh2 fixes the identification string when the server is built: a kit's applies from the next start.
+  if (deception?.sshIdent !== undefined) options.ident = deception.sshIdent;
   return new SshHoneypot(options);
 }
 
@@ -819,7 +1021,7 @@ export function createSshHoneypot(config: HackerpotConfig, store: HitStore, onHi
  * listener, so an IP brute-forcing FTP credentials stacks onto the same score it is
  * accruing over HTTP.
  */
-export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): FtpHoneypot | undefined {
+export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): FtpHoneypot | undefined {
   const settings = config.ftp;
   if (!settings.enabled) return undefined;
   const options: FtpHoneypotOptions = {
@@ -841,6 +1043,7 @@ export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHi
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
   if (tracer) options.tracer = tracer;
+  if (deception) options.overlay = deception.overlay;
   return new FtpHoneypot(options);
 }
 
@@ -849,7 +1052,7 @@ export function createFtpHoneypot(config: HackerpotConfig, store: HitStore, onHi
  * listeners in practice — port 23 is swept continuously by IoT botnets — and it
  * shares the store like the rest.
  */
-export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer): TelnetHoneypot | undefined {
+export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, onHit: (hit: HoneypotHit) => void, onError?: (error: unknown) => void, isAllowlisted?: (ip: string) => boolean, tracer?: Tracer, deception?: ProtocolDeception): TelnetHoneypot | undefined {
   const settings = config.telnet;
   if (!settings.enabled) return undefined;
   const options: TelnetHoneypotOptions = {
@@ -872,6 +1075,7 @@ export function createTelnetHoneypot(config: HackerpotConfig, store: HitStore, o
   if (settings.dropAboveScore > 0) options.dropAboveScore = settings.dropAboveScore;
   if (isAllowlisted) options.isAllowlisted = isAllowlisted;
   if (tracer) options.tracer = tracer;
+  if (deception) options.overlay = deception.overlay;
   return new TelnetHoneypot(options);
 }
 
@@ -944,6 +1148,67 @@ export function createSplunkSink(config: HackerpotConfig, onError?: (error: Erro
   if (onError) options.onError = onError;
   if (onDelivery) options.onDelivery = onDelivery;
   return new SplunkHecSink(options);
+}
+
+/** The Microsoft Sentinel sink, if the config turns it on. @experimental */
+export function createSentinelSink(config: HackerpotConfig, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): SentinelSink | undefined {
+  const s = config.sentinel;
+  if (!s.enabled) return undefined;
+  const options: SentinelSinkOptions = {
+    endpoint: s.endpoint,
+    dcrImmutableId: s.dcrImmutableId,
+    stream: s.stream,
+    tenantId: s.tenantId,
+    clientId: s.clientId,
+    clientSecret: s.clientSecret,
+    authorityUrl: s.authorityUrl,
+    scope: s.scope,
+    format: s.format,
+    batchSize: s.batchSize,
+    flushMs: s.flushMs,
+    maxQueued: s.maxQueued,
+    timeoutMs: s.timeoutMs,
+    minScore: s.minScore,
+    redact: s.redact,
+    maskIp: s.maskIp,
+    includeBody: s.includeBody,
+  };
+  if (onError) options.onError = onError;
+  if (onDelivery) options.onDelivery = onDelivery;
+  return new SentinelSink(options);
+}
+
+/** The Google SecOps (Chronicle) sink, if the config turns it on. The key file is read here, at startup. @experimental */
+export function createChronicleSink(config: HackerpotConfig, onError?: (error: Error) => void, onDelivery?: DeliveryObserver): ChronicleSink | undefined {
+  const c = config.chronicle;
+  if (!c.enabled) return undefined;
+  let account: GoogleServiceAccount;
+  try {
+    account = c.credentialsFile !== "" ? parseGoogleServiceAccount(readFileSync(c.credentialsFile, "utf8")) : parseGoogleServiceAccount(JSON.stringify({ client_email: c.clientEmail, private_key: c.privateKey }));
+  } catch (error) {
+    throw new ConfigError(`[chronicle] ${c.credentialsFile !== "" ? "credentials_file" : "private_key"}: ${(error as Error).message}`);
+  }
+  const options: ChronicleSinkOptions = {
+    customerId: c.customerId,
+    region: c.region,
+    account,
+    mode: c.mode,
+    format: c.format,
+    batchSize: c.batchSize,
+    flushMs: c.flushMs,
+    maxQueued: c.maxQueued,
+    timeoutMs: c.timeoutMs,
+    minScore: c.minScore,
+    redact: c.redact,
+    maskIp: c.maskIp,
+    includeBody: c.includeBody,
+  };
+  if (c.endpoint !== "") options.endpoint = c.endpoint;
+  if (c.logType !== "") options.logType = c.logType;
+  if (c.namespace !== "") options.namespace = c.namespace;
+  if (onError) options.onError = onError;
+  if (onDelivery) options.onDelivery = onDelivery;
+  return new ChronicleSink(options);
 }
 
 /** The options every paging sink takes from its section's shared keys. */
@@ -1174,8 +1439,8 @@ export function createManagementServer(
   triage?: TriageService,
   /** Spans per management request. See `createTracer`. */
   tracer?: Tracer,
-  /** The honeytoken and case routes. See `ManagementServerOptions.honeytokens` and `.cases`. */
-  extras?: Pick<ManagementServerOptions, "honeytokens" | "cases">,
+  /** The honeytoken and case routes, and the service-level counters. See `ManagementServerOptions`. */
+  extras?: Pick<ManagementServerOptions, "honeytokens" | "cases" | "caseSync" | "serviceLevels">,
 ): ManagementServer | undefined {
   const settings = config.management;
   if (!settings.enabled) return undefined;
@@ -1210,6 +1475,8 @@ export function createManagementServer(
   if (tracer) options.tracer = tracer;
   if (extras?.honeytokens) options.honeytokens = extras.honeytokens;
   if (extras?.cases) options.cases = extras.cases;
+  if (extras?.caseSync) options.caseSync = extras.caseSync;
+  if (extras?.serviceLevels) options.serviceLevels = extras.serviceLevels;
   return new ManagementServer(options);
 }
 
@@ -1569,7 +1836,7 @@ export function createTriageService(
 export function createCaseService(
   config: HackerpotConfig,
   triage: TriageService | undefined,
-  options: { operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void; pagingSinks?: () => readonly PagingSink[]; isLeader?: () => boolean } = {},
+  options: { operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void; pagingSinks?: () => readonly PagingSink[]; isLeader?: () => boolean; onChange?: CaseServiceOptions["onChange"] } = {},
 ): CaseService | undefined {
   const c = config.cases;
   if (!c.enabled || triage === undefined) return undefined;
@@ -1601,6 +1868,7 @@ export function createCaseService(
     ...(options.operatorLog ? { operatorLog: options.operatorLog } : {}),
     ...(options.onError ? { onError: options.onError } : {}),
     ...(options.isLeader ? { isLeader: options.isLeader } : {}),
+    ...(options.onChange ? { onChange: options.onChange } : {}),
     maxIncidents: c.maxIncidents,
     maxTimeline: c.maxTimeline,
     maxComments: config.triage.maxComments,
@@ -1612,6 +1880,84 @@ export function createCaseService(
     rules,
     maxQueue: c.maxQueue,
     ...(config.dashboard.publicUrl !== "" ? { dashboardUrl: config.dashboard.publicUrl } : {}),
+  });
+}
+
+/**
+ * Two-way ticket sync over a running case service, if `[cases.sync]` turns it on. The caller
+ * hands `caseChanged` to the case service's `onChange` and starts the sync.
+ * @experimental
+ */
+export function createCaseSync(config: HackerpotConfig, cases: CaseService | undefined, options: { operatorLog?: OperatorLog | undefined; onError?: (error: Error) => void; isLeader?: () => boolean; sharedNonces?: WebhookNonceStore } = {}): CaseTicketSync | undefined {
+  const sync = config.cases.sync;
+  if (!sync.enabled || cases === undefined) return undefined;
+  const connectors: TicketConnector[] = [];
+  const openAt: Partial<Record<TicketSystem, CaseSeverity>> = {};
+  const dashboardUrl = config.dashboard.publicUrl !== "" ? { dashboardUrl: config.dashboard.publicUrl } : {};
+  const j = sync.jira;
+  if (j.enabled) {
+    const ca = readCa("[cases.sync.jira] ca", j.ca);
+    connectors.push(
+      new JiraTicketConnector({
+        baseUrl: j.baseUrl,
+        deployment: j.deployment,
+        ...(j.email !== "" ? { email: j.email } : {}),
+        ...(j.apiToken !== "" ? { apiToken: j.apiToken } : {}),
+        ...(j.pat !== "" ? { pat: j.pat } : {}),
+        project: j.project,
+        issueType: j.issueType,
+        labels: j.labels,
+        inbound: j.inbound,
+        outbound: j.outbound,
+        users: j.users,
+        comments: j.comments,
+        webhookAuth: j.webhookAuth,
+        webhookSecret: j.webhookSecret,
+        timeoutMs: j.timeoutMs,
+        ...(ca !== undefined ? { ca } : {}),
+        ...dashboardUrl,
+      }),
+    );
+    if (j.openAt !== "off") openAt.jira = j.openAt;
+  }
+  const s = sync.servicenow;
+  if (s.enabled) {
+    const ca = readCa("[cases.sync.servicenow] ca", s.ca);
+    connectors.push(
+      new ServiceNowTicketConnector({
+        instance: s.instance,
+        ...(s.username !== "" ? { username: s.username } : {}),
+        ...(s.password !== "" ? { password: s.password } : {}),
+        ...(s.clientId !== "" ? { clientId: s.clientId, clientSecret: s.clientSecret } : {}),
+        table: s.table,
+        ...(s.assignmentGroup !== "" ? { assignmentGroup: s.assignmentGroup } : {}),
+        category: s.category,
+        inbound: s.inbound,
+        outbound: s.outbound,
+        users: s.users,
+        commentField: s.commentField,
+        comments: s.comments,
+        closeCode: s.closeCode,
+        webhookSecret: s.webhookSecret,
+        timeoutMs: s.timeoutMs,
+        ...(ca !== undefined ? { ca } : {}),
+        ...dashboardUrl,
+      }),
+    );
+    if (s.openAt !== "off") openAt.servicenow = s.openAt;
+  }
+  return new CaseTicketSync({
+    cases,
+    connectors,
+    openAt,
+    pollMs: sync.pollSeconds * 1000,
+    webhookWindowMs: sync.webhookWindowSeconds * 1000,
+    maxQueued: sync.maxQueue,
+    maxRetries: sync.maxRetries,
+    ...(options.isLeader ? { isLeader: options.isLeader } : {}),
+    ...(options.sharedNonces ? { sharedNonces: options.sharedNonces } : {}),
+    ...(options.operatorLog ? { operatorLog: options.operatorLog } : {}),
+    ...(options.onError ? { onError: options.onError } : {}),
   });
 }
 

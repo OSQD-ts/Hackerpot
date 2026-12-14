@@ -1,0 +1,13 @@
+{
+  "//": "Pass/fail limits for npm run soak (scripts/soak.ts). Copy, change, and pass with --limits. Unknown keys are refused. See docs/testing/soak.md.",
+  "memoryGrowthMbPerHour": 50,
+  "minSecondsForSlope": 1800,
+  "p99Ms": { "benign": 250, "attack": 250, "canary": 250, "protocol": 2000, "management": 2000, "dashboard": 2000 },
+  "maxErrorRate": 0.001,
+  "maxUnexplainedDrops": 0,
+  "maxSimultaneousLeaders": 1,
+  "maxLeaderlessMs": 10000,
+  "eventLoopP99Ms": 200,
+  "maxFdGrowth": 64,
+  "warmupIntervals": 1
+}

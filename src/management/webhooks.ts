@@ -58,6 +58,13 @@ export interface WebhookDispatcherOptions {
   summaryIntervalMs?: number;
   /** Where "now" comes from. Default the system clock. */
   clock?: Clock;
+  /**
+   * Told how each incident's delivery ended: `ok` with the seconds since the incident, or
+   * `failed` (retries spent, refused, or dropped at the in-flight cap). Deduplicated and
+   * throttled alerts are held back on purpose and reported as neither. Must not throw.
+   * @experimental
+   */
+  onDelivery?: (outcome: "ok" | "failed", seconds?: number) => void;
 }
 
 /** Per-webhook delivery state for de-duplication, throttling and suppression summaries. */
@@ -92,6 +99,7 @@ export class WebhookDispatcher {
   /** Replaced, never mutated, by `rotateCredentials`: the array may be the caller's config. */
   private webhooks: WebhookConfig[];
   private readonly onError: ((url: string, error: Error) => void) | undefined;
+  private readonly onDelivery: ((outcome: "ok" | "failed", seconds?: number) => void) | undefined;
   private readonly state: HookState[];
   private readonly globalMaxPerMinute: number | undefined;
   private readonly summaryIntervalMs: number | undefined;
@@ -108,6 +116,7 @@ export class WebhookDispatcher {
     this.clock = options.clock ?? systemClock;
     this.webhooks = options.webhooks;
     this.onError = options.onError;
+    this.onDelivery = options.onDelivery;
     this.globalMaxPerMinute = options.globalMaxPerMinute;
     this.summaryIntervalMs = options.summaryIntervalMs;
     this.state = this.webhooks.map((hook) => ({
@@ -191,6 +200,7 @@ export class WebhookDispatcher {
       if (state.inFlight >= maxInFlight) {
         state.dropped += 1;
         this.onError?.(hook.url, new Error(`delivery dropped — ${maxInFlight} already in flight (${state.dropped} dropped so far)`));
+        this.report("failed");
         this.suppress(hook, state);
         continue;
       }
@@ -315,11 +325,21 @@ export class WebhookDispatcher {
     // native incident JSON for your own receiver, an escaped and mention-neutered
     // message for a chat platform. It also decides the `omitBody` default per format.
     const { body } = renderAlert(hook.format ?? "hackerpot", outgoing, hook.omitBody !== undefined ? { omitBody: hook.omitBody } : {});
-    await this.post(hook, body);
+    const ok = await this.post(hook, body);
+    const at = Date.parse(incident.timestamp);
+    this.report(ok ? "ok" : "failed", ok && Number.isFinite(at) ? (this.clock.now() - at) / 1000 : undefined);
   }
 
-  /** POSTs one body: signed, retried with backoff, never retried after a refusal. */
-  private async post(hook: WebhookConfig, body: string): Promise<void> {
+  private report(outcome: "ok" | "failed", seconds?: number): void {
+    try {
+      this.onDelivery?.(outcome, seconds);
+    } catch {
+      // An observer must never fail a delivery.
+    }
+  }
+
+  /** POSTs one body: signed, retried with backoff, never retried after a refusal. True once the receiver accepted it. */
+  private async post(hook: WebhookConfig, body: string): Promise<boolean> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "User-Agent": "hackerpot-webhook",
@@ -345,10 +365,10 @@ export class WebhookDispatcher {
         const res = await fetch(hook.url, { method: "POST", headers: attemptHeaders, body, signal: AbortSignal.timeout(timeoutMs) });
         // The response body is never needed; release the connection instead of leaving it half-read.
         await res.body?.cancel().catch(() => undefined);
-        if (res.ok) return;
+        if (res.ok) return true;
         if (res.status >= 400 && res.status < 500 && !RETRYABLE_CLIENT_ERRORS.has(res.status)) {
           this.onError?.(hook.url, new Error(`HTTP ${res.status}, not retried: the receiver refused the delivery`));
-          return;
+          return false;
         }
         failure = new Error(`HTTP ${res.status}`);
       } catch (err) {
@@ -356,9 +376,10 @@ export class WebhookDispatcher {
       }
       if (attempt === maxRetries) {
         this.onError?.(hook.url, failure);
-        return;
+        return false;
       }
       await new Promise((resolve) => setTimeout(resolve, BACKOFF_BASE_MS * 2 ** (attempt - 1)));
     }
+    return false;
   }
 }

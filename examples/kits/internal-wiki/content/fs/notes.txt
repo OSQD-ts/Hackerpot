@@ -1,0 +1,2 @@
+db failover: see wiki OPS/Jump Host Runbook
+ops password (rotate monthly): {{token:jump-password}}

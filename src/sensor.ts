@@ -234,7 +234,7 @@ export interface SensorSummary {
   listeners: SensorListener[];
   /** The distinct protocols across `listeners`. */
   protocols: string[];
-  /** Store backends in use: `memory`, `file`, `redis`, `elastic`. */
+  /** Store backends in use: `memory`, `file`, `redis`, `elastic`, `postgres`. */
   stores: string[];
   counters: {
     /** Incidents this process recorded since it started, every protocol together. */

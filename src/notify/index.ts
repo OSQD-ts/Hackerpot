@@ -6,7 +6,7 @@
  * against one is recognisable to somebody who knows the other.
  */
 export { NotificationHub } from "./hub.js";
-export type { NotificationHubOptions } from "./hub.js";
+export type { NotificationHubOptions, NotifySinkOptions } from "./hub.js";
 export { consoleNotifier, notifyJsSink, syslogNotifySink, webhookNotifySink } from "./sinks.js";
 export type { ConsoleNotifierOptions, NotifyJsSinkOptions } from "./sinks.js";
 export type { NotifyEvent, NotifyEventType, NotifyFilter, NotifySink } from "./types.js";

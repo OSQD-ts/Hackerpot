@@ -90,7 +90,7 @@ describe("the route table", () => {
     expect(routes.accessFor("GET", "/ioc.txt")).toBe("ioc:read");
     expect(routes.accessFor("GET", "/metrics")).toBe("metrics:read");
     expect(routes.accessFor("GET", "/oplog")).toBe("admin");
-    for (const route of DEFAULT_ROUTE_SCOPES) expect([...MANAGEMENT_SCOPES, "public"]).toContain(route.access);
+    for (const route of DEFAULT_ROUTE_SCOPES) expect([...MANAGEMENT_SCOPES, "public", "authenticated"]).toContain(route.access);
   });
 
   it("fails closed: a route nobody mapped needs admin", () => {

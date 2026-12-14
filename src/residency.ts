@@ -27,6 +27,7 @@ import { ConfigError } from "./config/reader.js";
 import { findSecretSites } from "./config/secret-sites.js";
 import { parseKmsReference } from "./secrets/kms.js";
 import { isSecretReference, parseSecretReference, referencesOf, type SecretReference } from "./secrets/refs.js";
+import { chronicleEndpoint } from "./notify/chronicle.js";
 
 /**
  * `[residency]`.
@@ -59,10 +60,14 @@ export function defaultResidencyConfig(): ResidencyConfig {
 export const RESIDENCY_SECTIONS = [
   "store.redis",
   "store.elastic",
+  "store.postgres",
+  "store.clickhouse",
   "store.file.kms",
   "syslog",
   "splunk",
   "kafka",
+  "sentinel",
+  "chronicle",
   "otel",
   "webhooks",
   "management.webhooks",
@@ -75,6 +80,9 @@ export const RESIDENCY_SECTIONS = [
   "blockpush.cloudflare",
   "blockpush.aws",
   "blockpush.azure",
+  "archive.s3",
+  "archive.gcs",
+  "archive.azure",
   "secrets.vault",
   "secrets.aws",
   "secrets.gcp",
@@ -165,7 +173,8 @@ export function azureRegionFamily(region: string): string | undefined {
 
 /** Services whose region is in their host name, and services known to serve from one region only. */
 function regionFromHostName(host: string): { region: string; note?: string } | undefined {
-  const aws = /(?:^|\.)([a-z]{2}(?:-[a-z]+)+-\d)\.(?:vpce\.)?amazonaws\.com(?:\.cn)?$/.exec(host);
+  // `<region>.rds.amazonaws.com` too: an RDS or Aurora endpoint names its region before `rds`.
+  const aws = /(?:^|\.)([a-z]{2}(?:-[a-z]+)+-\d)\.(?:vpce\.|rds\.)?amazonaws\.com(?:\.cn)?$/.exec(host);
   if (aws) {
     const region = awsRegionFamily(aws[1]!);
     return region !== undefined ? { region } : undefined;
@@ -179,6 +188,26 @@ function regionFromHostName(host: string): { region: string; note?: string } | u
   if (elastic) {
     const name = elastic[1]!;
     const region = elastic[2] === "aws" ? awsRegionFamily(name) : elastic[2] === "gcp" ? gcpLocationFamily(name) : azureRegionFamily(name);
+    return region !== undefined ? { region } : undefined;
+  }
+  // ClickHouse Cloud: <service>.<region>.<aws|gcp|azure>.clickhouse.cloud
+  const clickhouse = /\.([a-z0-9-]+)\.(aws|gcp|azure)\.clickhouse\.cloud$/.exec(host);
+  if (clickhouse) {
+    const name = clickhouse[1]!;
+    const region = clickhouse[2] === "aws" ? awsRegionFamily(name) : clickhouse[2] === "gcp" ? gcpLocationFamily(name) : azureRegionFamily(name);
+    return region !== undefined ? { region } : undefined;
+  }
+  // Azure Monitor's data collection endpoints name their region: <dce>.<region>-1.ingest.monitor.azure.com.
+  const dce = /\.([a-z]+\d?)-\d+\.ingest\.monitor\.azure\.com$/.exec(host);
+  if (dce) {
+    const region = azureRegionFamily(dce[1]!);
+    return region !== undefined ? { region } : undefined;
+  }
+  // Google SecOps ingestion: <location>-malachiteingestion-pa.googleapis.com, the bare host being the US.
+  const chronicle = /^(?:([a-z]+(?:-[a-z]+\d+)?)-)?malachiteingestion-pa\.googleapis\.com$/.exec(host);
+  if (chronicle) {
+    if (chronicle[1] === undefined) return { region: "us", note: "Google SecOps' unprefixed ingestion host is its US region; other regions use <region>-malachiteingestion-pa" };
+    const region = gcpLocationFamily(chronicle[1]);
     return region !== undefined ? { region } : undefined;
   }
   if (host === "api.eu.opsgenie.com" || host === "events.eu.pagerduty.com") return { region: "eu" };
@@ -283,9 +312,13 @@ function targets(config: HackerpotConfig): Target[] {
   const { store } = config;
   if (store.redis.enabled) add("store.redis", "store.redis.url", store.redis.url);
   if (store.elastic.enabled) add("store.elastic", "store.elastic.node", store.elastic.node);
+  if (store.postgres.enabled) add("store.postgres", "store.postgres.url", store.postgres.url);
+  if (store.clickhouse.enabled) add("store.clickhouse", "store.clickhouse.url", store.clickhouse.url);
   if (config.syslog.enabled) add("syslog", "syslog.host", config.syslog.host);
   if (config.splunk.enabled) add("splunk", "splunk.url", config.splunk.url);
   if (config.kafka.enabled) config.kafka.brokers.forEach((broker, i) => add("kafka", `kafka.brokers[${i}]`, broker));
+  if (config.sentinel.enabled) add("sentinel", "sentinel.endpoint", config.sentinel.endpoint);
+  if (config.chronicle.enabled) add("chronicle", config.chronicle.endpoint !== "" ? "chronicle.endpoint" : "chronicle.region", config.chronicle.endpoint !== "" ? config.chronicle.endpoint : chronicleEndpoint(config.chronicle.region));
   if (config.otel.enabled) add("otel", "otel.endpoint", config.otel.endpoint);
   config.webhooks.forEach((hook, i) => add("webhooks", `webhooks[${i}].url`, hook.url));
   if (config.management.enabled) config.management.webhooks.forEach((hook, i) => add("management.webhooks", `management.webhooks[${i}].url`, hook.url));
@@ -296,6 +329,15 @@ function targets(config: HackerpotConfig): Target[] {
     add("servicenow", "servicenow.instance", /^https?:\/\//i.test(instance) ? instance : instance !== "" ? `https://${instance}.service-now.com` : "");
   }
   if (config.jira.enabled) add("jira", "jira.base_url", config.jira.baseUrl);
+  // Ticket sync sends case titles and comments to its own Jira and ServiceNow, counted under those sections.
+  const sync = config.cases.sync;
+  if (config.cases.enabled && sync.enabled) {
+    if (sync.jira.enabled) add("jira", "cases.sync.jira.base_url", sync.jira.baseUrl);
+    if (sync.servicenow.enabled) {
+      const instance = sync.servicenow.instance;
+      add("servicenow", "cases.sync.servicenow.instance", /^https?:\/\//i.test(instance) ? instance : instance !== "" ? `https://${instance}.service-now.com` : "");
+    }
+  }
   if (config.reputation.enabled) {
     if (config.reputation.abuseipdb.enabled) add("reputation.abuseipdb", "reputation.abuseipdb", "https://api.abuseipdb.com");
     if (config.reputation.greynoise.enabled) add("reputation.greynoise", "reputation.greynoise", "https://api.greynoise.io");
@@ -310,6 +352,19 @@ function targets(config: HackerpotConfig): Target[] {
       add("blockpush.aws", bp.aws.endpoint !== "" ? "blockpush.aws.endpoint" : "blockpush.aws.region", bp.aws.endpoint || (region !== "" ? `https://wafv2.${region}.amazonaws.com` : ""));
     }
     if (bp.azure.enabled) add("blockpush.azure", "blockpush.azure.endpoint", bp.azure.endpoint);
+  }
+  // The archive tier stores every rolled segment in the bucket: the bucket's endpoint is where
+  // the evidence lives. AWS names the bucket's region in the host; the others are declared.
+  if (config.archive.enabled) {
+    const ar = config.archive;
+    if (ar.provider === "s3") {
+      const region = ar.s3.region || config.secrets.aws.region;
+      add("archive.s3", ar.s3.endpoint !== "" ? "archive.s3.endpoint" : "archive.s3.region", ar.s3.endpoint || (region !== "" ? `https://s3.${region}.amazonaws.com` : ""));
+    } else if (ar.provider === "gcs") {
+      add("archive.gcs", "archive.gcs.endpoint", ar.gcs.endpoint);
+    } else {
+      add("archive.azure", ar.azure.endpoint !== "" ? "archive.azure.endpoint" : "archive.azure.account", ar.azure.endpoint || (ar.azure.account !== "" ? `https://${ar.azure.account}.blob.core.windows.net` : ""));
+    }
   }
 
   // The key service: the endpoint the wrap and unwrap calls go to, and where the key itself is.

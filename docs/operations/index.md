@@ -34,12 +34,16 @@ exploit.
 | [Paging and ticketing](paging.md) | PagerDuty, Opsgenie, ServiceNow and Jira: one alert per attack, deduplicated, capped, resolved after silence |
 | [Metrics](metrics.md) | Prometheus counters and the two series worth alerting on |
 | [Alerts](alerts.md) | the shipped Prometheus rules and Grafana dashboards, with a runbook for every alert |
+| [Service levels](slo.md) | HackerPot's own SLOs: alert delivery, ingest, the management API and sensor freshness, with burn-rate alerts and an error budget policy |
 | [Performance](performance.md) | what one process sustained in a measured load test, and how to size and limit it |
 | [The traffic audit](audit.md) | anomalies: when traffic changes shape, and probe campaigns |
 | [Stores](stores.md) | where incidents and scores live, and how long |
 | [Privacy and data governance](privacy.md) | pseudonymised addresses, retention by age, access and erasure requests, encryption at rest |
 | [Secrets and key rotation](secrets.md) | secrets from files, the environment, Vault and the cloud secret managers; rotating each without downtime |
 | [Backup and restore](backup.md) | a verified, sealed bundle of what the installation keeps, and the restore drill |
+| [Archive to object storage](archive.md) | rolled segments in S3, Cloud Storage or Azure Blob, sealed, with a signed manifest chain and optional write-once retention |
+| [Legal holds](legal-holds.md) | named hits kept out of retention, expiry, erasure and rekey until the hold is lifted |
+| [Backup and restore](backup.md) | a verified, sealed bundle of what the installation keeps, and the restore drill, scheduled against an RTO and RPO |
 | [Data residency](residency.md) | refusing endpoints outside the region data must stay in, and what that check cannot prove |
 | [Threat intel](threat-intel.md) | consuming other honeypots' indicator feeds |
 | [Reputation lookups](reputation.md) | what AbuseIPDB and GreyNoise say about a source, as context on its incidents |
@@ -48,6 +52,7 @@ exploit.
 | [Edge bans](edge-bans.md) | banning at the firewall from the log, with fail2ban, while the honeypot stays isolated |
 | [Runtime changes](runtime-changes.md) | changing configuration without a restart |
 | [The operator log](operator-log.md) | who changed what: reloads, policy edits, refused keys, hash-chained |
+| [Change control](change-control.md) | a second person approves changes to keys, block push, privacy and stores; time-limited admin access; `config diff --live` |
 | [Incident triage](triage.md) | status, owner and comments on incidents, and expiring suppressions for known traffic |
 | [High availability](high-availability.md) | several replicas of one service behind a load balancer: a leader lease for the once-only jobs, paging groups shared in Redis |
 | [Case management](cases.md) | explicit cases with merge and split, response-time targets that escalate, and assignment rules |
@@ -55,7 +60,7 @@ exploit.
 | [Multiple customers on one installation](multi-tenancy.md) | tenants stamped by sensors, keys and dashboard viewers bound to tenants, per-tenant settings |
 | [Supply chain](supply-chain.md) | SLSA Level 3 provenance, cosign signatures, SBOMs, reproducible builds, and how to verify each |
 | [FIPS mode](fips.md) | FIPS 140-3 approved cryptography only, refusing to start without a validated provider |
-| [Compliance evidence](compliance.md) | `hackerpot report compliance`: an evidence pack for SOC 2 and ISO 27001 auditors |
+| [Compliance evidence](compliance.md) | `hackerpot report compliance`: an evidence pack for SOC 2 and ISO 27001 auditors; `hackerpot report evidence`: a signed, verifiable evidence bundle for an audit period |
 
 ## What to alert on
 
@@ -115,7 +120,8 @@ for key=value lines, with control characters escaped; `"ecs"` for one
 | `secrets-rotated` | `[secrets] refresh_seconds` found rotated values; names the keys, what was applied and what needs a restart |
 | `honeytoken` | a [registered token](../detection/honeytoken-registry.md) was used: id, kind, fingerprint, where it was planted, the address and the incident; never the material |
 | `oplog-anchor` | the [operator log](operator-log.md#anchoring-with-a-time-stamping-authority) head was time-stamped: `seq`, `head`, `genTime` |
-| `oplog-anchor-error`, `engine-error`, `store-error`, `enforce-error`, `management-error`, `oplog-error`, `syslog-error`, `splunk-error`, `kafka-error`, `otel-error`, `protocol-error`, `dashboard-error`, `intel-error`, `crawler-ranges-error` | a failure the service absorbed |
+| `archive` | the [archive tier](archive.md) uploaded a segment (`event: uploaded`), recovered its chain head from the bucket, or placed and released vendor legal holds |
+| `oplog-anchor-error`, `archive-error`, `holds-error`, `engine-error`, `store-error`, `enforce-error`, `management-error`, `oplog-error`, `syslog-error`, `splunk-error`, `kafka-error`, `otel-error`, `protocol-error`, `dashboard-error`, `intel-error`, `crawler-ranges-error` | a failure the service absorbed |
 | `shutdown` | a signal |
 | `sinks` | at shutdown, the delivery counts of every configured [alert sink](alert-sinks.md#the-bounds-every-siem-sink-holds) |
 

@@ -14,6 +14,7 @@ opens with the keys you have now. `hackerpot backup` answers those:
 hackerpot backup create --out /backups/hp-$(date +%F).jsonl.gz
 hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz          # verify and report; writes nothing
 hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz --yes    # restore, with the service stopped
+hackerpot backup drill                                            # restore the newest into scratch, start it, time it
 ```
 
 ## What is in a bundle
@@ -26,10 +27,35 @@ hackerpot backup restore /backups/hp-2026-12-13.jsonl.gz --yes    # restore, wit
 | `oplog` | `[oplog] path`, every rotated file and the [time-stamp anchors](operator-log.md#anchoring-with-a-time-stamping-authority) (`<path>.anchors`) | its hash chain is checked on the way in and on the way out; the anchors are carried as they are, and `hackerpot oplog verify --anchors <path>.anchors --tsa-ca <bundle>` checks them after a restore |
 | `redis` | every key under `[store.redis] key_prefix` | `DUMP` payloads with their TTLs, found with `SCAN`; covers the Redis-backed triage, history, honeytoken registry and blocklist |
 | `hits` | `[store.file] path` and its archives, with `--hits` | `--hits` also adds the hit list and score keys in Redis |
+| `scores` | `<[store.file] path>.scores.json`, with `--hits` | the score checkpoint; it and the live segment are one history, so it travels with the hits |
+| `blockpush` | `[blockpush] state_path` | the pushed entries, pending approvals and removals |
+| `kits` | every file under `[kits] dir` | `kits.json` and each installed kit version, exactly as signed; staging directories and `.tmp` files are left out |
+| `playbooks` | `[playbooks] state_path` | runs waiting for approval or a wait step (with `[cluster]` and no `state_path` they are in Redis, so in the `redis` part) |
+| `holds` | `[holds] path` | the legal holds |
+| `change-control` | `[change_control] state_path` | the approved value of every protected area, **secrets included**, and the pending changes |
+| `access` | `[access] state_path` | access requests and grants |
+| `archive` | `[archive] state_path` (default `<[store.file] path>.archive.json`) | which segments the archive tier has stored |
+| `scim` | `[dashboard.scim] path`, `store = "file"` | the provisioned users and groups |
+| `data-keys` | `[store.file] kms_key_file` (default `<path>.keys.json`), with `kms` set | the wrapped data keys; merged on restore, see below |
+
+Each state part is there only when its feature is on and keeps its state in a file. A state file
+is copied whole, as bytes, not line by line: a restored file is byte-for-byte the one backed up.
+None of them is sealed with the store key on disk, so in a plain bundle they are readable as they
+are on the host. `change-control` is the one to mind: it holds approved secret values (the file is
+mode `0600`). With a store key the bundle is encrypted like every other part; with `--plain` or no
+key, `backup create` says so for this part in particular.
 
 Elasticsearch is not in a bundle: back it up with the cluster's
 [snapshot API](https://www.elastic.co/guide/en/elasticsearch/reference/current/snapshot-restore.html),
-which copies segments consistently and incrementally in a way no client can. The Redis part is
+which copies segments consistently and incrementally in a way no client can. The
+[Postgres store](stores.md#postgresstore) is not in a bundle either: back its hits table up with
+`pg_dump` (for example `pg_dump --table='public.hackerpot_hits*' --format=custom`, which takes the
+partitions, the migrations table and the settings table together), or with the database's own
+continuous archiving if it has one. With `--hits` the manifest lists both under `skipped`. The Redis part is
+which copies segments consistently and incrementally in a way no client can. ClickHouse is not in
+a bundle either: back the hit tables up with its own
+[`BACKUP TABLE`](https://clickhouse.com/docs/operations/backup), and the bundle's manifest lists
+the store as skipped. The Redis part is
 bounded (100,000 keys, 256 MiB of payload) and refused past that rather than cut short; a Redis that
 large is backed up with its own RDB or AOF persistence. Redis values are copied as stored: a Redis
 honeytoken registry's entries stay sealed with the store key inside the bundle, so restoring them
@@ -42,7 +68,8 @@ One JSON Lines file, gzip-compressed when its name ends in `.gz`:
 
 ```
 {"format":"hackerpot-backup/1","created":"…","version":"…","configHash":"…","sensor":{…},"encryption":{…}}
-hpe1:K3FQ7ZRN:…      one record per line: {"p":"triage","f":"","d":"<line>"}, or {"p":"redis","k":…,"t":…,"d":…}
+hpe1:K3FQ7ZRN:…      one record per line: {"p":"triage","f":"","d":"<line>"}, {"p":"holds","d":"<whole file, base64>"},
+                     {"p":"kits","n":"internal-wiki/1.0.0/kit.toml","d":"<base64>"}, or {"p":"redis","k":…,"t":…,"d":…}
 …
 hpe1:K3FQ7ZRN:…      the manifest: per part, the record count and SHA-256; the header's SHA-256; the oplog chain
 ```
@@ -69,6 +96,8 @@ Before anything is written:
 - the operator log's entries hash to what they claim and link into one chain. A chain that did not
   verify when the backup was taken is restored as it was, with a warning, because it is evidence;
   one that verified then and does not now was altered since, and is refused;
+- a kit store file's relative path is plain names only (no `..`, no leading `/`, no dot entries),
+  and every other state part holds exactly one file;
 - the bundle's config hash is compared with this config's; a difference is a note, not a refusal.
 
 In a sealed bundle every record, the manifest included, is authenticated, so these catch an editor.
@@ -82,6 +111,20 @@ target (`<file>.restore-<pid>.tmp`), re-sealed with the store key in force now, 
 existing file of that part aside as `<file>.pre-restore-<time>` (never deleted), then moves the new
 files into place. Redis keys are written with `RESTORE … REPLACE`, keeping their TTLs. Parts this
 config does not keep in a file (triage in Redis, say) are skipped and named in the report.
+
+State files go back to where this config puts them, staged and moved the same way. The kit store
+is restored as a directory: written into `<dir>.restore-<pid>-<id>.tmp/`, then the existing store
+is moved aside whole as `<dir>.pre-restore-<time>` and the staged one renamed into place.
+
+The wrapped data keys are the exception: they are **merged**, not replaced. Restored lines are
+re-sealed with the data key this installation has now, so its own key file must survive the
+restore. The bundle's entries are added beside its own (one the file already holds is left as it
+is), and a bundle entry that was `current` is added as `retired` where this tenant already has a
+current key. That is not needed to read the restored data, which the bundle carries opened, but it
+keeps the original sealed files readable here: a segment moved aside, a volume snapshot, an archive
+object. A retired key the key service cannot unwrap is a warning at startup, not a failure, and the
+next completed `hackerpot store rekey` drops retired entries. With no key file at the target the
+bundle's is put back as it was. The existing file is moved aside like any other.
 
 Run restore with the service stopped: a live writer would append to a file being replaced.
 
@@ -107,9 +150,78 @@ not production:
    anything that failed, in the operator log or your runbook system.
 8. **Destroy** the scratch host's copy. It held the data in the clear once restored.
 
-What the drill does not cover: Elasticsearch (drill its snapshot restore separately), and the key
+What the drill does not cover: Elasticsearch and PostgreSQL (drill their snapshot and `pg_restore` separately), and the key
 service itself (a deleted KMS key cannot be restored by anything here; protect it with the key
 service's own deletion window and backups).
+
+## Automated restore drills
+
+Experimental. Steps 3 to 7 above, on this host, unattended: `hackerpot backup drill` runs one now,
+and `[backup.drill]` runs one on a schedule inside the service.
+
+```toml
+[backup.drill]
+enabled = true
+dir = "/backups"          # where `backup create` writes; the newest bundle is drilled
+schedule = "7d"
+rto_seconds = "15m"       # restore + time-to-ready must stay under this
+rpo_seconds = "1d"        # the drilled bundle must be younger than this
+```
+
+A drill:
+
+1. **finds the bundle**: the newest `*.jsonl` or `*.jsonl.gz` in `dir` by the time in its header (or
+   the file named on the command line). Its age is the data a restore now would lose: the **RPO**
+   check;
+2. **restores it** into a new directory under `scratch` (the system temp directory by default),
+   each part in a subdirectory of its own, re-sealed with the keys in force now, exactly as
+   `restore --yes` does, with every hash, count and the operator log's chain verified first;
+3. **checks what was restored**: the operator log's chain verifies and has the entries and head the
+   manifest recorded, the hit files hold as many records as the manifest says, and every sealed
+   line of the hits, triage and honeytoken parts opens with the configured keys and parses, and every
+   state file restored parses as JSON (the kit store holds as many files as were backed up). Every
+   state path is pointed into the scratch directory first, so a drill never writes over the
+   production state; the production data-key file is copied in before the restore, which merges
+   the bundle's keys into it;
+4. **starts an isolated service on it**, from the same program and Node flags as the one running
+   the drill: the production config cut down to what reads the data (sensor, stores, policy,
+   detectors, responses, privacy, secrets, operator log, honeytokens, triage, cases), with the HTTP
+   listener and the management API on ephemeral loopback ports, a one-off `stats:read` key, and
+   nothing else: no webhooks, syslog, SIEM or paging sinks, block push, reputation, intel feeds,
+   metrics listener, dashboard, cluster, Redis or Elasticsearch, and no operator-log anchoring or
+   shipping. Environment variables that would override a listener, a path, a store or a sink
+   (`PORT`, `HIT_LOG`, `REDIS_URL`, `KAFKA_*`, `SPLUNK_*`, `OTEL_*`, `MANAGEMENT_*`, …) are removed
+   from its environment; those that open the data (`HIT_LOG_KEY`, `PRIVACY_KEY`, `VAULT_*`, the
+   cloud credentials) are kept. It must answer `/ready` within `ready_timeout` and `/stats` after;
+5. **times it**: restore plus time-to-ready is the recovery time, compared with `rto_seconds`;
+6. **stops it and removes the scratch directory** (`--keep`, or `--target <dir>`, keeps it).
+
+Every check is in the result, which `hackerpot backup drill` prints as JSON (exit `1` when any
+failed) and the service writes to the operator log as [`backup.drill`](operator-log.md#what-is-recorded)
+and to `/metrics` as `hackerpot_backup_drill_*` ([metrics](metrics.md#what-is-exposed)). Scheduled
+drills run on the [cluster leader](high-availability.md#the-leader-lease) only, one at a time; the
+first about a minute after the service starts.
+
+Four alerts watch them: [`HackerpotBackupDrillFailing`](alerts.md#hackerpotbackupdrillfailing),
+[`HackerpotBackupDrillOverdue`](alerts.md#hackerpotbackupdrilloverdue),
+[`HackerpotBackupDrillRtoMissed`](alerts.md#hackerpotbackupdrillrtomissed) and
+[`HackerpotBackupDrillRpoMissed`](alerts.md#hackerpotbackupdrillrpomissed).
+
+What an automated drill does not cover, beyond what the manual one leaves out:
+
+- **Redis-backed parts** are verified inside the bundle (hashes, counts) but not restored or
+  started: there is no scratch Redis to put them in, and the production one must not be touched.
+  A triage store, honeytoken registry or policy history kept in Redis is switched off in the
+  isolated service, and the result says so. Drill those by hand against a scratch Redis.
+- **A different host.** The drill proves the bundle restores with the keys *this* host has. The
+  manual drill on a scratch host is still the proof that a lost host can be replaced.
+- **Load.** A drill restores the whole bundle and starts a second service beside the first; a
+  bundle with `--hits` on a busy sensor takes disk and CPU while it runs. Put `scratch` on a volume
+  with room for one restored copy.
+
+The scratch directory holds the restored data sealed as the store seals it, and the isolated
+service's config file, which holds only a digest of its one-off key. With `rto_seconds` and
+`rpo_seconds` unset the drill still runs every other check and reports the timings.
 
 ## In a library
 

@@ -19,6 +19,9 @@ import {
   createSyslogSink,
   createSplunkSink,
   createKafkaSink,
+  createSentinelSink,
+  createChronicleSink,
+  createCaseSync,
   createOtelExporter,
   createPagingSinks,
   createTracer,
@@ -35,12 +38,15 @@ import type { ManagementServer } from "./management/index.js";
 import type { SyslogSink } from "./notify/syslog.js";
 import type { SplunkHecSink } from "./notify/splunk.js";
 import { KafkaClientMissingError, type KafkaSink } from "./notify/kafka.js";
+import type { SentinelSink } from "./notify/sentinel.js";
+import type { ChronicleSink } from "./notify/chronicle.js";
+import { type CaseTicketSync, redisWebhookNonces, type WebhookNonceRedisClient } from "./triage/ticket-sync.js";
 import type { OtlpExporter } from "./notify/otel.js";
 import type { FinishedSpan } from "./notify/trace.js";
 import type { PagingSink } from "./notify/paging.js";
 import { displayUrl } from "./notify/paging.js";
 import { serviceNowBaseUrl } from "./notify/servicenow.js";
-import { IncidentCounters, renderReadinessMetrics, type EngineCounters, type OperationalCounters, type SinkCounters } from "./management/metrics.js";
+import { IncidentCounters, renderReadinessMetrics, type EngineCounters, type OperationalCounters, type SinkCounters, type StoreWriteCounters } from "./management/metrics.js";
 import { isRetentionSweepFailure } from "./stores/retention.js";
 import { formatTextLine } from "./internal/logfmt.js";
 import { ecsLogEvent } from "./notify/siem.js";
@@ -50,6 +56,7 @@ import { applyIocEntries, fetchIocFeed } from "./intel/index.js";
 import { checkResponseActions } from "./actions/index.js";
 import { HoneypotEngine } from "./core.js";
 import { MemoryStore } from "./stores/index.js";
+import type { ClickHouseStoreStats } from "./stores/clickhouse.js";
 import { formatReplaySummary, readLogLines, replayLog } from "./replay.js";
 import { formatExplanation, parseRequest } from "./explain.js";
 import { CrawlerRanges, startCrawlerRangeRefresh } from "./crawler-ranges.js";
@@ -73,6 +80,8 @@ import { pseudonymizeSpans } from "./privacy/sinks.js";
 import { buildSensorStamp, effectiveRedisPrefix } from "./config/build.js";
 import { createClusterCoordinator } from "./config/cluster.js";
 import type { ClusterCoordinator, ExclusiveRunner } from "./cluster/coordinator.js";
+import { BackupDrillScheduler } from "./backup-drill.js";
+import { ServiceLevelCounters } from "./management/service-levels.js";
 import { applySecurityConfig } from "./config/security.js";
 import { SensorStatus, configHash, describeSensor, type SensorListener } from "./sensor.js";
 import { changedSecretKeys, resolveConfigSecrets, SecretResolver } from "./config/secrets.js";
@@ -81,8 +90,20 @@ import { buildReputationService, honeytokenDefaults } from "./config/build.js";
 import { honeytokenAwareStore } from "./honeytokens/protocols.js";
 import { describeReputation } from "./reputation/index.js";
 import { createBlockPush } from "./config/blockpush.js";
-import { configuredRulePacks } from "./config/build.js";
+import { configuredRulePacks, createDeceptionKits, type SharedDetectorState } from "./config/build.js";
+import { createArchive, createHolds } from "./archive/build.js";
+import type { ArchiveService } from "./archive/service.js";
 import type { BlockPushService } from "./blockpush/service.js";
+import { createPlaybooks, PlaybookSecrets } from "./config/playbooks.js";
+import type { PlaybookRedisClient } from "./playbooks/service.js";
+import type { PlaybookService } from "./playbooks/service.js";
+import { createHash } from "node:crypto";
+import { buildEvidenceBundle, configuredEvidenceSigner } from "./compliance-bundle.js";
+import { ChangeControl, approvedChangeControl, type ChangePlan } from "./change-control/index.js";
+import { AccessGrants } from "./change-control/access.js";
+import { parseChangeControl } from "./config/change-control.js";
+import { Section } from "./config/reader.js";
+import { parseConfig } from "./config/schema.js";
 
 /**
  * The standalone service: every listener a config file turns on, in one process. Settings
@@ -386,7 +407,7 @@ export async function runService(argv: string[]): Promise<void> {
   }
 
   // As written: references in place. That is what `config` prints and what a refresh re-reads.
-  const written = loadConfig({ path: args.configPath });
+  let written = loadConfig({ path: args.configPath });
   logFormat = written.logging.format;
 
   // Deprecated keys the file still uses (config/deprecations.ts): on stderr for the commands
@@ -402,6 +423,49 @@ export async function runService(argv: string[]): Promise<void> {
     // stderr, so redirecting stdout still produces a valid JSON file.
     process.stderr.write(`${describeSensor(buildSensorStamp(written), configHash(written))}\n`);
     return;
+  }
+
+  // `[change_control]`: the service runs the approved values of every protected area, so the file
+  // is read again with the hold in place before anything is built from it. The answering modes
+  // below (check, explain, replay) describe the file as written and are left alone.
+  const serving = !(args.check || args.explain !== undefined || args.replay !== undefined);
+  const changeControl = serving ? openChangeControl(written) : undefined;
+  /** Reads the config file through the hold; `plan` says what was held. */
+  const loadHeld = (): { config: HackerpotConfig; plan: ChangePlan | undefined } => {
+    let plan: ChangePlan | undefined;
+    const config = loadConfig({
+      path: args.configPath,
+      ...(changeControl
+        ? {
+            transform: (raw: Record<string, unknown>, text: string, source: string) => {
+              // The file as written must be valid on its own, or a change nobody can apply would wait for approval.
+              parseConfig(raw, source);
+              plan = changeControl.plan(raw, text, source);
+              return plan.raw;
+            },
+          }
+        : {}),
+    });
+    return { config, plan };
+  };
+  let startHeld: string[] = [];
+  if (changeControl) {
+    const first = loadHeld();
+    written = first.config;
+    first.plan?.commit("system");
+    startHeld = first.plan?.held ?? [];
+    // Loud on purpose: the process is not running what its file says, and whoever restarted it
+    // may believe it is.
+    if (startHeld.length > 0) {
+      const pending = changeControl.pending();
+      log({
+        kind: "warning",
+        what: "change_control",
+        held: startHeld,
+        ...(pending !== undefined ? { change: pending.id } : {}),
+        detail: `STARTED WITH THE LAST APPROVED VALUES for ${startHeld.join(", ")}, not the file's: ${pending !== undefined ? `change ${pending.id} waits for a second person (hackerpot changes approve ${pending.id})` : "the file's values were rejected"}`,
+      });
+    }
   }
 
   // Every mode below uses credentials, so references are read now; one that cannot be read is
@@ -493,6 +557,8 @@ export async function runService(argv: string[]): Promise<void> {
   // The SIEM sinks. Declared here so the metrics closures below can read their counters.
   let splunkSink: SplunkHecSink | undefined;
   let kafkaSink: KafkaSink | undefined;
+  let sentinelSink: SentinelSink | undefined;
+  let chronicleSink: ChronicleSink | undefined;
   let otelExporter: OtlpExporter | undefined;
   /** The paging and ticketing sinks: PagerDuty, Opsgenie, ServiceNow, Jira. */
   let pagingSinks: PagingSink[] = [];
@@ -502,6 +568,8 @@ export async function runService(argv: string[]): Promise<void> {
     if (syslogSink) sinks["syslog"] = { dropped: syslogSink.droppedCount };
     if (splunkSink) sinks["splunk"] = splunkSink.stats();
     if (kafkaSink) sinks["kafka"] = kafkaSink.stats();
+    if (sentinelSink) sinks["sentinel"] = sentinelSink.stats();
+    if (chronicleSink) sinks["chronicle"] = chronicleSink.stats();
     if (otelExporter) sinks["otel"] = otelExporter.stats();
     for (const sink of pagingSinks) {
       const { sent, dropped, failed, queued, suppressed } = sink.stats();
@@ -554,7 +622,11 @@ export async function runService(argv: string[]): Promise<void> {
 
   // Shared by every detector set this process builds, so a SIGHUP rebuild keeps the ranges fetched so far.
   const crawlerRanges = new CrawlerRanges();
-  const shared = { crawlerRanges };
+  // Deception kits: the store's active set, read now so the first detector set already serves
+  // their routes. A kit that does not load is refused, logged and left out; it never stops the start.
+  const kits = createDeceptionKits(config, { onEvent: (event) => log(event) });
+  const kitStart = kits?.reload("system");
+  const shared: SharedDetectorState = { crawlerRanges, ...(kits ? { kits } : {}) };
 
   // Filled in once the operator log exists, below; a sweep can only run after startup.
   let sweepLog: OperatorLog | undefined;
@@ -566,13 +638,33 @@ export async function runService(argv: string[]): Promise<void> {
   // Block push, when [blockpush] is on: told about every recorded hit, built once the operator
   // log and the engine exist. `observe` is synchronous and never throws.
   let blockPush: BlockPushService | undefined;
+  // Response playbooks, when [playbooks] is on: told about every recorded hit like block push,
+  // built once the parts their steps call exist. `observe` is synchronous and never throws.
+  let playbooks: PlaybookService | undefined;
   // Failures the engine and the store report through callbacks, counted so `/metrics` can
   // carry them: a store that rejects every write otherwise shows only as log lines.
   const failures = { store: 0, retentionSweeps: 0 };
+  // Alert delivery and management request durations, for the service-level indicators
+  // (docs/operations/slo.md). Shared by the webhooks, the paging sinks and the management API.
+  const serviceLevels = new ServiceLevelCounters();
   const countStoreError = (error: unknown): void => {
     if (isRetentionSweepFailure(error)) failures.retentionSweeps += 1;
     else failures.store += 1;
   };
+  // Legal holds, when [holds] is on: built before the store, whose retention and erasure consult
+  // them. The operator log, the cases and the archive tier are read through bindings when a hold
+  // changes: they are created further down.
+  let archive: ArchiveService | undefined;
+  let caseLookup: ((id: string) => Promise<{ incidents: string[]; ips: string[]; actors: string[] } | undefined>) | undefined;
+  const holds = createHolds(config, {
+    pseudonymizer: buildPseudonymizer(config),
+    operatorLog: { record: (action) => oplog.record(action) },
+    caseMembers: (id) => (caseLookup ? caseLookup(id) : Promise.resolve(undefined)),
+    onChange: ({ kind, hold }) => {
+      log({ kind: "hold", action: kind, id: hold.id, by: kind === "set" ? hold.by : hold.liftedBy });
+      void archive?.syncLegalHolds();
+    },
+  });
 
   const built = buildHoneypotConfig(
     config,
@@ -582,6 +674,7 @@ export async function runService(argv: string[]): Promise<void> {
       logHoneytoken(hit);
       logVerdict(hit);
       blockPush?.observe(hit);
+      playbooks?.observe(hit);
       // One publish reaches every sink: the management feed and its counters, webhooks, and
       // syslog. Declared below and filled in before any listener binds — the store this
       // closure needs has to exist before the thing that consumes it can be constructed.
@@ -604,6 +697,9 @@ export async function runService(argv: string[]): Promise<void> {
         sweepLog?.record({ actor: "system", action: "retention.sweep", target: sweep.store, detail: { removedHits: sweep.removedHits, removedScores: sweep.removedScores, cutoff: sweep.cutoff } });
       },
       exclusive,
+      ...(holds ? { holds } : {}),
+      // The archive tier, through a binding: it is built once the store exists.
+      ...(config.archive.enabled ? { retainArchive: (segment: string) => archive?.retain(segment) ?? true, onArchived: (segment: string) => archive?.enqueue(segment) } : {}),
     },
   );
   // A lease on the store's own connection. Leadership changes are logged and written to the
@@ -642,12 +738,38 @@ export async function runService(argv: string[]): Promise<void> {
   // Explicit cases over the same store. The paging sinks are read through a binding when a
   // breach is escalated: they are created further down. With [cluster] only the leader checks
   // targets and escalates; the others keep their gauges. Without it this replica always leads.
+  // Ticket sync is told about every case change through a binding, because it is built over the
+  // case service just below; with [cluster] only the leader polls the ticketing systems, and
+  // inbound delivery nonces are kept in Redis so a replay is taken once by the whole cluster.
+  let caseSync: CaseTicketSync | undefined;
   const cases = createCaseService(config, triage?.service, {
     operatorLog: { record: (action) => oplog.record(action) },
     onError: (error) => log({ kind: "cases-error", error: error.message }),
     pagingSinks: () => pagingSinks,
     isLeader: () => cluster?.isLeader() ?? true,
+    onChange: () => (caseSync ? (record, change) => caseSync?.caseChanged(record, change) : undefined),
   });
+  caseSync = createCaseSync(config, cases, {
+    operatorLog: { record: (action) => oplog.record(action) },
+    onError: (error) => log({ kind: "cases-sync-error", error: error.message }),
+    isLeader: () => cluster?.isLeader() ?? true,
+    ...(cluster.coordinated && built.redis ? { sharedNonces: redisWebhookNonces(built.redis as unknown as WebhookNonceRedisClient, effectiveRedisPrefix(config)) } : {}),
+  });
+  if (cases) {
+    caseLookup = async (id) => {
+      let file: Awaited<ReturnType<typeof cases.get>>;
+      try {
+        file = await cases.get(id);
+      } catch {
+        return undefined;
+      }
+      return {
+        incidents: [...file.incidents],
+        ips: file.cases.filter((member) => member.startsWith("ip:")).map((member) => member.slice(3)),
+        actors: file.cases.filter((member) => member.startsWith("actor:")).map((member) => member.slice(6)),
+      };
+    };
+  }
   /**
    * What every recording path writes to: the hit store, with suppressions applied when triage is
    * on, and each recorded hit queued for the assignment rules when cases are.
@@ -657,6 +779,10 @@ export async function runService(argv: string[]): Promise<void> {
   built.config.store = recordStore;
   if (triage) await triage.service.start();
   if (cases) await cases.start();
+  // Loads an optional client package (`pg`) and starts connecting; only a missing package fails
+  // here. A database that is down is reported and retried while hits queue up to the ceiling.
+  await built.start?.();
+  caseSync?.start();
   // Spans, when `[otel] traces` is on. Built ahead of the server so the engine records from the
   // first request; the exporter is created further down and read only when a span is kept.
   // With `[privacy] scope` including "sinks", the collector gets tokens, as every other sink does;
@@ -689,14 +815,28 @@ export async function runService(argv: string[]): Promise<void> {
     build: { version: VERSION, configHash: sensorStatus.configHash, sensor: sensorStatus.stamp.id, site: sensorStatus.stamp.site ?? "" },
     storeErrors: failures.store,
     retentionSweepFailures: failures.retentionSweeps,
+    ...(built.postgres || built.clickhouse
+      ? {
+          storeWrites: {
+            ...(built.postgres ? { postgres: built.postgres.stats() } : {}),
+            ...(built.clickhouse ? { clickhouse: clickhouseWrites(built.clickhouse.stats()) } : {}),
+          },
+        }
+      : {}),
     ...(cluster?.coordinated ? { cluster: { ...cluster.stats(), pagingFallbacks: pagingSinks.reduce((sum, sink) => sum + sink.stats().sharedFallbacks, 0) } } : {}),
     ...(fileOplog ? { oplogWriteErrors: fileOplog.writeErrors } : {}),
     ...(oplogAnchor ? { oplogAnchors: oplogAnchor.counters } : {}),
+    ...(backupDrills ? { backupDrill: backupDrills.counters() } : {}),
+    serviceLevels: serviceLevels.snapshot(),
     webhookDropped: {
       ...(topLevelWebhooks ? { webhooks: topLevelWebhooks.droppedCount } : {}),
       ...(management ? { management: management.webhookDropped } : {}),
     },
+    ...(notify ? { notifySuppressed: notify.suppressedCounts() } : {}),
     ...(dashboard ? { dashboardRefusals: dashboard.refusalCounts() } : {}),
+    ...(changeControl ? { changeControl: changeControl.stats() } : {}),
+    ...(accessGrants ? { access: accessGrants.stats() } : {}),
+    ...(kits ? { kits: kits.counters() } : {}),
   });
   const engineCounters = (): EngineCounters => ({ ...server.engine.counters(), sinks: sinkCounters(), operational: operationalCounters() });
 
@@ -719,6 +859,8 @@ export async function runService(argv: string[]): Promise<void> {
       if (running.oplog.ship) {
         splunkSink?.sendOperatorEntry(entry);
         kafkaSink?.sendOperatorEntry(entry);
+        sentinelSink?.sendOperatorEntry(entry);
+        chronicleSink?.sendOperatorEntry(entry);
       }
       management?.forwardOperatorEntry(entry);
       topLevelWebhooks?.operation(entry);
@@ -726,12 +868,36 @@ export async function runService(argv: string[]): Promise<void> {
   );
   const oplog: OperatorLog = fileOplog ?? NO_OPERATOR_LOG;
   sweepLog = oplog;
+  changeControl?.attachOperatorLog(oplog);
+  // `[access]`: time-limited elevation on the management API. Read before the API listens, so a
+  // grant made before a restart is honoured (and expires) from the first request.
+  const accessGrants = config.access.enabled && config.management.enabled
+    ? new AccessGrants({
+        statePath: config.access.statePath,
+        maxDurationMs: config.access.maxDurationSeconds * 1000,
+        requestTtlMs: config.access.requestTtlSeconds * 1000,
+        operatorLog: oplog,
+        onError: (error) => log({ kind: "access-error", error: error.message }),
+      })
+    : undefined;
+  if (config.access.enabled && !config.management.enabled) log({ kind: "warning", what: "access", detail: "[access] is on, but [management] is off: there is no API to request or use a grant on" });
   // `[oplog.anchor]`: the chain head time-stamped by an outside authority, on a timer. Started
   // with the other background work below, once everything is listening.
   const oplogAnchor = fileOplog
     ? createOperatorLogAnchor(config, fileOplog, {
         onAnchor: (record) => log({ kind: "oplog-anchor", seq: record.seq, head: record.head, genTime: record.genTime }),
         onError: (error) => log({ kind: "oplog-anchor-error", error: error.message }),
+      })
+    : undefined;
+  // `[backup.drill]`: restore drills on a timer, on the leader only. Started with the other
+  // background work below; each result goes to the operator log and /metrics.
+  const backupDrills = config.backup.drill.enabled
+    ? new BackupDrillScheduler(config, {
+        exclusive,
+        operatorLog: oplog,
+        onResult: (result) =>
+          log({ kind: "backup-drill", ok: result.ok, bundle: result.bundle, backupAgeSeconds: result.backupAgeSeconds, restoreSeconds: result.restoreSeconds, readySeconds: result.readySeconds, failed: result.checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`) }),
+        onError: (error) => log({ kind: "backup-drill-error", error: error.message }),
       })
     : undefined;
   // Refused dashboard sign-ins and controls come from whoever reaches the page, so they are
@@ -765,13 +931,14 @@ export async function runService(argv: string[]): Promise<void> {
   // it, and a memory-only deployment's privacy events still name tokens.
   const pseudonymizer = built.privacy?.pseudonymizer ?? buildPseudonymizer(config);
   if (pseudonymizer && !built.privacy && !config.privacy.scope.includes("sinks")) {
-    server.engine.warn("[privacy] pseudonymize is on, but no file, Redis or Elasticsearch store is configured, so nothing is persisted and there is nothing to pseudonymise; add \"sinks\" to scope to cover syslog and webhooks");
+    server.engine.warn("[privacy] pseudonymize is on, but no file, Redis, Elasticsearch or Postgres store is configured, so nothing is persisted and there is nothing to pseudonymise; add \"sinks\" to scope to cover syslog and webhooks");
   }
   const sinksPseudonymized = pseudonymizer !== undefined && config.privacy.scope.includes("sinks");
   if (sinksPseudonymized) spanPrivacy = (spans) => pseudonymizeSpans(spans, pseudonymizer);
   const subjects = new SubjectRequests({
     store: built.store,
     pseudonymizer,
+    holds,
     forget: [(ip) => server.engine.forgetAddress(ip), (ip) => ({ verdicts: verdicts.forget(ip) }), (ip) => ({ reputation: reputation?.forget(ip) ?? 0 })],
     // Cases name addresses too (an implicit `ip:` member, a rule-made title), so an erasure
     // reaches them through the same notes hook as triage.
@@ -812,6 +979,8 @@ export async function runService(argv: string[]): Promise<void> {
     }), triage?.service, tracer, {
       ...(built.honeytokens ? { honeytokens: { registry: built.honeytokens, defaults: honeytokenDefaults(config), operatorLog: oplog } } : {}),
       ...(cases ? { cases } : {}),
+      ...(caseSync ? { caseSync } : {}),
+      serviceLevels,
     });
   // Controlled policy changes: every applied policy becomes a version, with four-eyes approval
   // and a shadow comparison when [policy.change] asks for them. Built here, once the engine and
@@ -825,6 +994,65 @@ export async function runService(argv: string[]): Promise<void> {
     redis: built.redis,
   });
   management?.usePolicyChanges(policyChanges);
+  management?.useChangeControl({
+    changeControl,
+    accessGrants,
+    // What runs, credentials redacted the way `hackerpot config` redacts them, for `config diff --live`.
+    effectiveConfig: () => {
+      const pending = changeControl?.pending();
+      return {
+        config: JSON.parse(describeConfig(running)) as Record<string, unknown>,
+        configHash: sensorStatus.configHash,
+        source: running.source,
+        changeControl: {
+          enabled: changeControl !== undefined,
+          areas: changeControl?.areas ?? [],
+          ...(pending !== undefined ? { pending: { id: pending.id, areas: pending.areas, proposedAt: pending.proposedAt } } : {}),
+        },
+      };
+    },
+  });
+
+  // The auditor evidence bundle on GET /compliance/evidence. The signing key is read now, so a
+  // key that cannot be read stops the start rather than the first audit request; everything
+  // else is read per request from the config running then, so a reloaded key list is current.
+  if (management !== undefined && config.compliance.serve) {
+    const signer = configuredEvidenceSigner(config)!;
+    management.useEvidence(async (request) => {
+      const current = running;
+      const hits = await built.store.list();
+      const bundle = await buildEvidenceBundle(current, {
+        framework: request.framework,
+        from: request.from,
+        to: request.to,
+        signer,
+        policyVersions: await policyChanges.versions(current.policyChange.history.maxVersions),
+        oldestRecords: [{ store: "served", oldest: hits[0]?.timestamp, source: "the stores as this process reads them" }],
+        // As this process holds them, so a state write that failed does not hide a decision.
+        ...(holds ? { holds: holds.list() } : {}),
+        ...(changeControl ? { changes: changeControl.list() } : {}),
+        ...(accessGrants ? { grants: accessGrants.list() } : {}),
+      });
+      oplog.record({ actor: request.actor, action: "compliance.evidence", target: request.framework, detail: { from: request.from, to: request.to, sha256: bundle.sha256, controls: { pass: bundle.index.controls.pass, fail: bundle.index.controls.fail } } });
+      return bundle;
+    });
+  }
+  // Kits, once the registry, the operator log and the engine exist: tokens planted, start-up
+  // refusals recorded, and a change (an activation through the API, a SIGHUP) rebuilds the
+  // detectors so the new routes and tokens are live on the next request.
+  if (kits) {
+    kits.attach({
+      registry: built.honeytokens,
+      operatorLog: oplog,
+      onChange: (layer) => {
+        server.engine.reconfigure({ detectors: buildDetectors(running, shared) }, { by: "kits" });
+        // ssh2 fixed the identification string when the listener was built.
+        if (ssh && layer.sshIdent !== startSshIdent) log({ kind: "reload-requires-restart", key: "kits.ssh.ident", reason: "the SSH listener's identification string is fixed when it is built", note: "not applied; restart to change this" });
+      },
+    });
+    for (const refused of kitStart?.refused ?? []) oplog.record({ actor: "system", action: "kit.load", target: refused.kit, outcome: "failed", detail: { error: refused.error.slice(0, 500) } });
+    management?.useKits(kits);
+  }
 
   // Pushing proven attackers to the operator's own defences. Built after the operator log (every
   // push and removal is recorded there) and the engine (whose allowlist is never pushed); the
@@ -836,6 +1064,35 @@ export async function runService(argv: string[]): Promise<void> {
     onError: (error, connector) => log({ kind: "blockpush-error", ...(connector !== undefined ? { connector } : {}), error: error.message }),
     onEvent: (event) => log(event),
   });
+  // Legal holds over the management API, and the archive tier: built after the store (whose file
+  // store says which segments are held) and the operator log. A bucket that cannot be read at
+  // startup is reported, never fatal: the scan retries it.
+  archive = createArchive(config, {
+    holds,
+    ...(built.file ? { localHeld: (segment: string) => built.file!.segmentHeld(segment) } : {}),
+    operatorLog: oplog,
+    onError: (error) => log({ kind: "archive-error", error: error.message }),
+    onEvent: (event) => log(event),
+  });
+  if (archive) {
+    if (config.store.file.key === "" && config.store.file.keyFile === "" && config.store.file.kms === "") {
+      log({ kind: "warning", what: "archive.plain", detail: "[store.file] has no key, so archived objects are compressed but not encrypted; anyone who can read the bucket reads the hits" });
+    }
+    await archive.start();
+  }
+  management?.useHolds(holds, archive ? () => archive!.metricsText() : undefined);
+  const holdsTimer = holds ? setInterval(() => {
+    try {
+      holds.refresh();
+    } catch (err) {
+      log({ kind: "holds-error", error: (err as Error).message });
+    }
+  }, 30_000) : undefined;
+  holdsTimer?.unref?.();
+  if (holds && config.store.elastic.enabled && config.store.elastic.ilm && config.store.elastic.retentionSeconds > 0) {
+    log({ kind: "warning", what: "holds.elastic_ilm", detail: "[store.elastic] ilm deletes whole indices and cannot skip held documents; legal holds are not honoured by Elasticsearch retention in this mode" });
+  }
+
   if (builtBlockPush) {
     await builtBlockPush.service.start();
     blockPush = builtBlockPush.service;
@@ -843,6 +1100,33 @@ export async function runService(argv: string[]): Promise<void> {
     if (config.blockpush.statePath === "") log({ kind: "warning", what: "blockpush.state_path", detail: "block push keeps its lists in memory only: entries pushed before a restart are not removed when they expire; set [blockpush] state_path" });
     const onScore = builtBlockPush.service.connectors().filter((connector) => !connector.requireProof).map((connector) => connector.id);
     if (onScore.length > 0) log({ kind: "warning", what: "blockpush.require_proof", detail: `require_proof is off for ${onScore.join(", ")}: addresses are pushed to your edge on score alone, and scores are sums of guesses` });
+  }
+
+  // Response playbooks. Built after block push, the cases and the operator log (every run and step
+  // is recorded there); the paging sinks are read through a binding when a step pages, since they
+  // are created further down. With [cluster], runs and the trigger queue live in Redis and only
+  // the lease holder starts and advances them; started once the lease campaign is. Webhook
+  // secrets written as references are read here with the config's providers, and again with
+  // every SIGHUP and secrets refresh; one that cannot be read at startup is a config error.
+  const playbookSecrets = new PlaybookSecrets(secretResolver.providers);
+  playbooks = createPlaybooks(config, {
+    secrets: playbookSecrets,
+    operatorLog: oplog,
+    isLeader: () => cluster?.isLeader() ?? true,
+    cases,
+    triage: triage?.service,
+    blockPush: () => blockPush,
+    pagingSinks: () => pagingSinks,
+    reputation,
+    ...(sinksPseudonymized ? { outgoingAddress: (ip: string) => pseudonymizer.pseudonym(ip) } : {}),
+    ...(cluster.coordinated && built.redis ? { shared: { client: built.redis as unknown as PlaybookRedisClient, keyPrefix: effectiveRedisPrefix(config) } } : {}),
+    onError: (error) => log({ kind: "playbook-error", error: error.message }),
+    onEvent: (event) => log(event),
+  });
+  if (playbooks) {
+    await playbookSecrets.load(playbooks.playbooks);
+    management?.usePlaybooks(playbooks);
+    if (config.playbooks.statePath === "" && !cluster.coordinated) log({ kind: "warning", what: "playbooks.state_path", detail: "playbook runs are kept in memory only: a restart forgets runs waiting for approval or a wait step; set [playbooks] state_path" });
   }
 
   // Replicas sharing a Redis must share the key; say so now rather than let scores split quietly.
@@ -905,15 +1189,17 @@ export async function runService(argv: string[]): Promise<void> {
   // API, so a deployment can ship to its SIEM without also exposing a REST service
   // over the captured data. `send` never throws and never returns a promise.
   syslogSink = createSyslogSink(config, (error) => log({ kind: "syslog-error", error: error.message }));
-  if (syslogSink) notify.add(sinksPseudonymized ? pseudonymizingSink(syslogNotifySink(syslogSink), pseudonymizer) : syslogNotifySink(syslogSink));
+  // Log shipping, not alerting: past the hub's dedupe and ceiling (see the SIEM sinks below).
+  if (syslogSink) notify.add(sinksPseudonymized ? pseudonymizingSink(syslogNotifySink(syslogSink), pseudonymizer) : syslogNotifySink(syslogSink), { unbounded: true });
 
-  // The SIEM sinks ride the same hub, so they see HTTP and protocol incidents alike and sit
-  // behind the same dedupe and ceiling. Each bounds its own queue on top of that.
+  // The SIEM sinks ride the same hub, so they see HTTP and protocol incidents alike, but not its
+  // dedupe and ceiling: those are for whoever reads an alert, and a SIEM is the record that has
+  // to hold every incident. Each bounds its own queue and counts what it drops instead.
   splunkSink = createSplunkSink(config, (error) => log({ kind: "splunk-error", error: error.message }), deliverySpans(tracer));
   // Pseudonymised like syslog and webhooks when [privacy] scope includes "sinks": a SIEM is a
   // copy run outside this process, so it gets tokens rather than addresses.
   const outgoing = (sink: NotifySink): NotifySink => (sinksPseudonymized ? pseudonymizingSink(sink, pseudonymizer) : sink);
-  if (splunkSink) notify.add(outgoing(splunkSink));
+  if (splunkSink) notify.add(outgoing(splunkSink), { unbounded: true });
   kafkaSink = createKafkaSink(config, (error) => log({ kind: "kafka-error", error: error.message }), deliverySpans(tracer));
   if (kafkaSink) {
     try {
@@ -924,11 +1210,16 @@ export async function runService(argv: string[]): Promise<void> {
       if (err instanceof KafkaClientMissingError) throw new ConfigError(err.message);
       throw err;
     }
-    notify.add(outgoing(kafkaSink));
+    notify.add(outgoing(kafkaSink), { unbounded: true });
     if (config.kafka.sasl.mechanism !== "none" && !config.kafka.ssl.enabled) {
       log({ kind: "warning", what: "kafka.sasl", detail: `SASL ${config.kafka.sasl.mechanism} without [kafka.ssl]: the broker connection is unencrypted${config.kafka.sasl.mechanism === "plain" ? ", so the password crosses the network in the clear" : ""}` });
     }
   }
+  // Sentinel and Chronicle: fetch-only, so nothing to load; pseudonymised like the others.
+  sentinelSink = createSentinelSink(config, (error) => log({ kind: "sentinel-error", error: error.message }), deliverySpans(tracer));
+  if (sentinelSink) notify.add(outgoing(sentinelSink), { unbounded: true });
+  chronicleSink = createChronicleSink(config, (error) => log({ kind: "chronicle-error", error: error.message }), deliverySpans(tracer));
+  if (chronicleSink) notify.add(outgoing(chronicleSink), { unbounded: true });
   if (config.otel.enabled) {
     // Counted from the same fan-out as /metrics, so the pushed series match a scrape.
     const otelCounters = config.otel.metrics ? new IncidentCounters() : undefined;
@@ -941,7 +1232,7 @@ export async function runService(argv: string[]): Promise<void> {
         }
       : undefined;
     otelExporter = createOtelExporter(config, metricsSource, (error) => log({ kind: "otel-error", error: error.message }), deliverySpans(tracer));
-    if (otelExporter && config.otel.logs) notify.add(outgoing(otelExporter));
+    if (otelExporter && config.otel.logs) notify.add(outgoing(otelExporter), { unbounded: true });
   }
 
   // Paging and ticketing ride the same hub, behind its dedupe and ceiling, and then fold incidents
@@ -951,9 +1242,11 @@ export async function runService(argv: string[]): Promise<void> {
   // the lease holder resolves, forgets and summarises.
   const sharedPaging = cluster.coordinated && built.redis ? { client: built.redis, keyPrefix: effectiveRedisPrefix(config), isLeader: () => cluster?.isLeader() ?? true } : undefined;
   pagingSinks = createPagingSinks(config, (sink, error) => log({ kind: `${sink}-error`, error: error.message }), sharedPaging);
+  for (const sink of pagingSinks) sink.observeDeliveries((seconds) => serviceLevels.delivered("paging", "ok", seconds));
   for (const sink of pagingSinks) notify.add(sinksPseudonymized ? pseudonymizingSink(sink, pseudonymizer) : sink);
   // Campaigning starts once every job it gates exists.
   cluster.start();
+  playbooks?.start();
 
   // Webhooks configured at the top level are delivered by the hub, so an alert in a chat
   // channel no longer requires exposing a REST API over the captured data.
@@ -963,6 +1256,7 @@ export async function runService(argv: string[]): Promise<void> {
       webhooks: config.webhooks,
       ...(config.management.webhookGlobalMaxPerMinute ? { globalMaxPerMinute: config.management.webhookGlobalMaxPerMinute } : {}),
       onError: (url, error) => log({ kind: "webhook-error", url, error: error.message }),
+      onDelivery: (outcome, seconds) => serviceLevels.delivered("webhook", outcome, seconds),
     });
     notify.add(sinksPseudonymized ? pseudonymizingSink(webhookNotifySink(dispatcher), pseudonymizer) : webhookNotifySink(dispatcher));
     topLevelWebhooks = dispatcher;
@@ -984,6 +1278,7 @@ export async function runService(argv: string[]): Promise<void> {
     logHoneytoken(hit);
     logVerdict(hit);
     blockPush?.observe(hit);
+    playbooks?.observe(hit);
     // Protocol hits are recorded by their listener, so the reputation lookup is asked for here.
     reputation?.request(hit.ip, (verdict) => {
       Promise.resolve(built.store.annotate?.(hit.id, { reputation: verdict })).catch((error: unknown) => log({ kind: "store-error", error: (error as Error).message }));
@@ -995,10 +1290,13 @@ export async function runService(argv: string[]): Promise<void> {
   const onProtocolError = (error: unknown) => log({ kind: "protocol-error", error: error instanceof Error ? error.message : String(error) });
   // A planted password tried as an SSH, FTP or Telnet login is a token use like any other.
   const protocolStore = built.honeytokens ? honeytokenAwareStore(recordStore, built.honeytokens, { score: config.honeytokens.score, onError: (error) => log({ kind: "honeytokens-error", error: (error as Error).message }) }) : built.store;
-  const smtp = createSmtpHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer);
-  const ssh = createSshHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer);
-  const ftp = createFtpHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer);
-  const telnet = createTelnetHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer);
+  // Read when a connection opens, so a kit activated later reaches the next connection.
+  const startSshIdent = kits?.layer().sshIdent;
+  const deception = kits ? { overlay: () => kits.layer().protocols, sshIdent: startSshIdent } : undefined;
+  const smtp = createSmtpHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer, deception);
+  const ssh = createSshHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer, deception);
+  const ftp = createFtpHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer, deception);
+  const telnet = createTelnetHoneypot(config, protocolStore, onProtocolHit, onProtocolError, isAllowlisted, tracer, deception);
   if (sentinel) readiness.add({ name: "listener:port-scan", check: () => sentinel.listening });
   if (smtp) readiness.add({ name: "listener:smtp", check: () => smtp.address() !== null });
   if (ssh) readiness.add({ name: "listener:ssh", check: () => ssh.address() !== null });
@@ -1024,6 +1322,7 @@ export async function runService(argv: string[]): Promise<void> {
     // balancer stops routing new connections to a replica that is going away.
     readiness.shutdown();
     oplogAnchor?.stop();
+    backupDrills?.stop();
     // Before the sinks close, so the entry is forwarded as well as written.
     dashboardRefusals.flush();
     oplog.record({ actor: "signal", action: "service.stop", target: signal });
@@ -1042,14 +1341,22 @@ export async function runService(argv: string[]): Promise<void> {
       if (metricsListener) await metricsListener.close();
       if (dashboard) await dashboard.close();
       await policyChanges.close();
+      changeControl?.close();
+      accessGrants?.close();
       // A last flush, so removals already due reach the vendors before the process goes.
       if (blockPush) await blockPush.close();
+      // Steps in flight finish (each bounded by its timeout) and the runs are saved.
+      if (playbooks) await playbooks.close();
+      // The upload in flight finishes; queued segments stay on disk for the next start.
+      if (holdsTimer) clearInterval(holdsTimer);
+      if (archive) await archive.close();
       // Closes every sink it owns, syslog and the SIEM sinks included.
       if (notify) await notify.close();
       // Added to the hub only when it exports logs; a metrics-only exporter is closed here.
       if (otelExporter && !running.otel.logs) await otelExporter.close();
       const sinks = sinkCounters();
       if (sinks) log({ kind: "sinks", ...sinks });
+      if (caseSync) await caseSync.close();
       if (cases) await cases.close();
       if (triage) await triage.close();
       // Released before the connection closes, so another replica takes over at once.
@@ -1236,18 +1543,35 @@ export async function runService(argv: string[]): Promise<void> {
   /** The running config as written, references in place, for the refresh to read again. */
   let runningWritten = written;
 
-  // SIGHUP: re-read the file and hot-apply what can be applied safely. A bad
-  // config must never take the honeypot down, so validation failures are logged
-  // and the running configuration is kept.
-  process.on("SIGHUP", () => {
-    // Certificates first, and whatever happens to the config file below: a rotation is the
-    // common reason for a SIGHUP, and an unrelated typo in the file must not block it.
-    reloadCertificates();
+  /**
+   * Re-reads the file and hot-applies what can be applied safely. A bad config must never take
+   * the honeypot down, so validation failures are logged and the running configuration is kept.
+   * A SIGHUP runs it, and so does an approved change, which reads the file again with the change's
+   * values now approved.
+   */
+  // Playbook files are read once, at startup; their webhook secrets' references are read again
+  // with the config's, keeping the value in use when a provider fails, as the config's do.
+  const refreshPlaybookSecrets = async (): Promise<void> => {
+    if (!playbooks) return;
+    const { kept } = await playbookSecrets.load(playbooks.playbooks, { keep: true });
+    for (const entry of kept) log({ kind: "secret-refresh-failed", part: "playbooks", step: entry.step, error: entry.error, note: "keeping the value in use" });
+  };
+  const reloadFromFile = (origin: { actor: string; by: string; detail?: Record<string, unknown> }): void => {
     serially(async () => {
+      // The kit store's active set, whatever happens to the config file below: a `hackerpot kits
+      // activate` is followed by a SIGHUP, and an unrelated typo in the file must not block it.
+      if (kits) kits.reload("signal");
       let nextWritten: HackerpotConfig;
       let next: HackerpotConfig;
+      let held: string[] = [];
       try {
-        nextWritten = loadConfig({ path: args.configPath });
+        const read = loadHeld();
+        nextWritten = read.config;
+        if (read.plan !== undefined) {
+          const change = read.plan.commit(origin.actor);
+          held = read.plan.held;
+          if (held.length > 0) log({ kind: "change-held", held, ...(change !== undefined ? { change: change.id, status: change.status } : {}), note: "the file changes these protected areas; they keep their approved values until a second person approves" });
+        }
         // Read and verified here, where a refusal keeps the running configuration; the detector
         // rebuild below reads them again.
         if (nextWritten.rules.packs.length > 0) configuredRulePacks(nextWritten);
@@ -1256,24 +1580,36 @@ export async function runService(argv: string[]): Promise<void> {
         next = resolution.config;
         for (const warning of resolution.warnings) log({ kind: "warning", detail: warning, part: "secrets" });
         for (const kept of resolution.kept) log({ kind: "secret-refresh-failed", key: kept.key, error: kept.error, note: "keeping the value in use" });
+        await refreshPlaybookSecrets();
       } catch (err) {
         log({ kind: "reload-failed", error: (err as Error).message, note: "keeping the running configuration" });
-        oplog.record({ actor: "signal", action: "config.reload", target: args.configPath ?? running.source, outcome: "failed", detail: { error: (err as Error).message.slice(0, 500) } });
+        oplog.record({ actor: origin.actor, action: "config.reload", target: args.configPath ?? running.source, outcome: "failed", detail: { ...(origin.detail ?? {}), error: (err as Error).message.slice(0, 500) } });
         sensorStatus.recordReload({ outcome: "failed", error: (err as Error).message });
         return;
       }
 
       const plan = planReload(running, next);
       runningWritten = nextWritten;
+      const heldDetail = held.length > 0 ? { held } : {};
       if (plan.unchanged) {
-        log({ kind: "reload", config: next.source, applied: [], note: "no changes" });
-        oplog.record({ actor: "signal", action: "config.reload", target: next.source, detail: { applied: [], note: "no changes" } });
+        log({ kind: "reload", config: next.source, applied: [], ...heldDetail, note: "no changes" });
+        oplog.record({ actor: origin.actor, action: "config.reload", target: next.source, detail: { ...(origin.detail ?? {}), applied: [], ...heldDetail, note: "no changes" } });
         sensorStatus.recordReload({ outcome: "unchanged" });
         return;
       }
-      applyReload(next, plan, { actor: "signal", by: "SIGHUP", action: "config.reload", kind: "reload" });
+      applyReload(next, plan, { actor: origin.actor, by: origin.by, action: "config.reload", kind: "reload", detail: { ...(origin.detail ?? {}), ...heldDetail } });
     });
+  };
+
+  process.on("SIGHUP", () => {
+    // Certificates first, and whatever happens to the config file below: a rotation is the
+    // common reason for a SIGHUP, and an unrelated typo in the file must not block it.
+    reloadCertificates();
+    reloadFromFile({ actor: "signal", by: "SIGHUP" });
   });
+  // An approved change: read the file again, now with the change's values approved, so the parts
+  // a reload can take move at once and the rest are named as needing a restart.
+  changeControl?.whenApproved((change, actor) => reloadFromFile({ actor: actor.name, by: "change-approval", detail: { change: change.id } }));
 
   // Which version is live: the file's, or a newer runtime one the file has not changed
   // since. A history that cannot be read keeps the file's policy running and says so: the
@@ -1284,6 +1620,8 @@ export async function runService(argv: string[]): Promise<void> {
     log({ kind: "policy-history-error", error: (err as Error).message, note: "running the file's policy; this start is not recorded as a version" });
   }
   policyChanges.startTimers();
+  changeControl?.startTimers();
+  accessGrants?.startTimers();
   for (const notice of policyApprovalNotices(config)) server.engine.warn(notice);
   // `[secrets] refresh_seconds`: read every reference again and apply what rotated, through the
   // same plan a SIGHUP makes. Only references move: the file is not re-read, so an edit still
@@ -1302,6 +1640,7 @@ export async function runService(argv: string[]): Promise<void> {
         }
         for (const warning of resolution.warnings) log({ kind: "warning", detail: warning, part: "secrets" });
         for (const kept of resolution.kept) log({ kind: "secret-refresh-failed", key: kept.key, error: kept.error, note: "keeping the value in use" });
+        await refreshPlaybookSecrets().catch((err: unknown) => log({ kind: "secret-refresh-failed", part: "playbooks", error: (err as Error).message, note: "keeping the values in use" }));
         const rotated = changedSecretKeys(base, running, resolution.config);
         if (rotated.length === 0) return;
         // A refresh changes only secret values, so the plan names only the parts they belong to.
@@ -1352,8 +1691,9 @@ export async function runService(argv: string[]): Promise<void> {
   otelExporter?.start();
   poller?.start();
   oplogAnchor?.start();
-  if (config.oplog.ship && !splunkSink && !kafkaSink) {
-    server.engine.warn("[oplog] ship = true, but neither [splunk] nor [kafka] is configured, so it ships nothing; syslog receives entries through [oplog] syslog");
+  backupDrills?.start();
+  if (config.oplog.ship && !splunkSink && !kafkaSink && !sentinelSink && !chronicleSink) {
+    server.engine.warn("[oplog] ship = true, but none of [splunk], [kafka], [sentinel] or [chronicle] is configured, so it ships nothing; syslog receives entries through [oplog] syslog");
   }
 
   // A threshold that decides nothing says so here, rather than sitting in the startup line
@@ -1379,7 +1719,7 @@ export async function runService(argv: string[]): Promise<void> {
 
   // Triage records outliving the hits they are about would keep notes on addresses the hit
   // store has already forgotten, which is the retention promise kept for half the data.
-  if (triage && config.triage.retentionSeconds === 0 && (config.store.redis.retentionSeconds > 0 || config.store.memory.retentionSeconds > 0 || config.store.elastic.retentionSeconds > 0)) {
+  if (triage && config.triage.retentionSeconds === 0 && (config.store.redis.retentionSeconds > 0 || config.store.memory.retentionSeconds > 0 || config.store.elastic.retentionSeconds > 0 || config.store.postgres.retentionSeconds > 0)) {
     server.engine.warn("the hit store has a retention period and [triage] retention is 0, so triage records outlive the incidents they describe; set [triage] retention to match");
   }
   if (triage && config.triage.store === "memory" && config.management.enabled) {
@@ -1391,7 +1731,12 @@ export async function runService(argv: string[]): Promise<void> {
     server.engine.warn(`service tokens short enough to guess: ${weakTokens.join(", ")}. Use at least 16 characters from a random source.`);
   }
 
-  oplog.record({ actor: "system", action: "service.start", target: config.source, detail: { version: VERSION, managementKeys: management ? config.management.apiKeys.length + config.management.keys.length : 0 } });
+  oplog.record({
+    actor: "system",
+    action: "service.start",
+    target: config.source,
+    detail: { version: VERSION, managementKeys: management ? config.management.apiKeys.length + config.management.keys.length : 0, ...(startHeld.length > 0 ? { held: startHeld } : {}) },
+  });
   reportKeyExpiry("system");
 
   if (config.logging.startup) {
@@ -1421,6 +1766,8 @@ export async function runService(argv: string[]): Promise<void> {
       // How many are planted and where the registry lives; never a token.
       honeytokenRegistry: built.honeytokens ? `${config.honeytokens.backend === "redis" ? "redis" : config.honeytokens.path} (${built.honeytokens.list().length} planted)` : "off",
       blockpush: blockPush ? `${blockPush.connectorIds.join(" + ")}${config.blockpush.requireProof ? ", proof only" : `, min score ${config.blockpush.minScore}`}${config.blockpush.requireApproval ? `, approval by ${config.blockpush.approversMin}` : ""}${config.blockpush.dryRun ? ", DRY RUN" : ""}` : "off",
+      archive: archive ? `${archive.target.describe}${config.archive.writeOnce.enabled ? `, write-once ${config.archive.writeOnce.mode}` : ""}${config.archive.expireAfterSeconds > 0 ? `, expire after ${config.archive.expireAfterSeconds}s` : ""}` : "off",
+      holds: holds ? `${config.holds.path} (${holds.counts().active} active)` : "off",
       rulePacks: config.rules.packs.length,
       reputation: reputation ? [config.reputation.abuseipdb.enabled ? "abuseipdb" : "", config.reputation.greynoise.enabled ? `greynoise ${config.reputation.greynoise.edition}` : ""].filter(Boolean).join(" + ") + `, bump ${config.reputation.scoreBump}` : "off",
       scanPorts: config.portScan.enabled ? config.portScan.ports : [],
@@ -1434,6 +1781,8 @@ export async function runService(argv: string[]): Promise<void> {
       // Where each SIEM sink sends and how it is bounded. Token, password and headers never.
       splunk: splunkSink ? `${redactUrl(config.splunk.url)} (${config.splunk.format}, batch ${config.splunk.batchSize}, queue ${config.splunk.maxQueued})` : "off",
       kafka: kafkaSink ? `${config.kafka.brokers.join(",")}/${config.kafka.topic} (${config.kafka.format}, acks ${config.kafka.acks}, queue ${config.kafka.maxQueued})` : "off",
+      sentinel: sentinelSink ? `${redactUrl(config.sentinel.endpoint)} ${config.sentinel.stream} (${config.sentinel.format}, batch ${config.sentinel.batchSize}, queue ${config.sentinel.maxQueued})` : "off",
+      chronicle: chronicleSink ? `${config.chronicle.endpoint !== "" ? redactUrl(config.chronicle.endpoint) : `region ${config.chronicle.region}`} (${config.chronicle.mode}, batch ${config.chronicle.batchSize}, queue ${config.chronicle.maxQueued})` : "off",
       ...pagingStartup(config, pagingSinks),
       otel: otelExporter ? `${redactUrl(config.otel.endpoint)} (${[config.otel.logs ? "logs" : "", config.otel.metrics ? `metrics every ${config.otel.intervalMs}ms` : "", config.otel.traces ? `traces at ${config.otel.traceSampleRatio}` : ""].filter(Boolean).join(", ")})` : "off",
       management: management ? `${management.secure ? "https://" : ""}${config.management.host}:${config.management.port}${clientAuthNote(config.management.clientAuth, config.management.clientCertAuthOnly)}` : "off",
@@ -1448,7 +1797,10 @@ export async function runService(argv: string[]): Promise<void> {
       fips: config.security.fips ? "on" : "off",
       triage: triage ? triage.describe : "off",
       cluster: cluster.coordinated ? `replica ${cluster.replicaId}, lease ${config.cluster.leaseMs}ms renewed every ${config.cluster.renewMs}ms, shared paging groups` : "off",
-      cases: cases ? `on (${cases.rules.length} rules, targets for ${Object.keys(cases.sla).join(", ") || "no severity"})` : "off",
+      cases: cases ? `on (${cases.rules.length} rules, targets for ${Object.keys(cases.sla).join(", ") || "no severity"}${caseSync ? `, ticket sync with ${caseSync.systems.join(", ")}` : ""})` : "off",
+      playbooks: playbooks ? `${playbooks.playbooks.filter((playbook) => playbook.enabled).length} of ${playbooks.playbooks.length} enabled, ${config.playbooks.maxRunsPerMinute} runs/min, approval by ${config.playbooks.approversMin}` : "off",
+      changeControl: changeControl ? `${changeControl.areas.join(", ")}; approval by ${changeControl.approversMin} other${changeControl.breakGlass ? ", break-glass allowed" : ""}${startHeld.length > 0 ? `; HOLDING ${startHeld.join(", ")} at approved values` : ""}` : "off",
+      access: accessGrants ? `grants up to ${config.access.maxDurationSeconds}s, kept in ${config.access.statePath}` : "off",
     });
   }
 }
@@ -1482,8 +1834,13 @@ function redactUrl(url: string): string {
 }
 
 /** The store backends `[store]` turns on, by kind, for `GET /sensor`. Memory when nothing else is. */
+/** The ClickHouse store's write counters in the shape every queued store reports. */
+function clickhouseWrites(stats: ClickHouseStoreStats): StoreWriteCounters {
+  return { sent: stats.written, dropped: stats.dropped, failed: stats.failed, queued: stats.queued };
+}
+
 function storeKinds(config: HackerpotConfig): string[] {
-  const kinds = (["file", "redis", "elastic"] as const).filter((kind) => config.store[kind].enabled);
+  const kinds = (["file", "redis", "elastic", "postgres", "clickhouse"] as const).filter((kind) => config.store[kind].enabled);
   return kinds.length > 0 ? [...kinds] : ["memory"];
 }
 
@@ -1510,6 +1867,8 @@ export async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const sha256Hex = (text: string): string => createHash("sha256").update(text).digest("hex");
+
 /**
  * What a reload changed, small enough for one operator log entry: the before and after of
  * the policy and the allowlist (the two an operator most often edits), and the names of the
@@ -1533,7 +1892,41 @@ function reloadChanges(before: HackerpotConfig, after: HackerpotConfig, applied:
     const names = (c: HackerpotConfig): string[] => [...c.management.apiKeys.map((_k, i) => `api_keys[${i}]`), ...c.management.keys.map((k) => k.name)];
     const was = new Set(names(before));
     const now = new Set(names(after));
-    out["keys"] = { added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)) };
+    // A key whose name stayed and whose secret changed was rotated: by name only, never the digest.
+    const digests = (c: HackerpotConfig): Map<string, string> =>
+      new Map([...c.management.apiKeys.map((k, i): [string, string] => [`api_keys[${i}]`, sha256Hex(k)]), ...c.management.keys.map((k): [string, string] => [k.name, k.key !== undefined && k.key !== "" ? sha256Hex(k.key) : (k.keySha256 ?? "").toLowerCase()])]);
+    const old = digests(before);
+    const rotated = [...digests(after)].filter(([name, digest]) => old.has(name) && old.get(name) !== digest).map(([name]) => name);
+    out["keys"] = { added: [...now].filter((n) => !was.has(n)), removed: [...was].filter((n) => !now.has(n)), ...(rotated.length > 0 ? { rotated } : {}) };
   }
   return out;
+}
+
+/**
+ * The change controller `[change_control]` describes, or undefined when it is off. A file that
+ * turns it off while the state file says it was approved on is itself a change to a protected
+ * area: the controller is opened from the approved settings, and the hold keeps it on until a
+ * second person approves turning it off.
+ */
+function openChangeControl(config: HackerpotConfig): ChangeControl | undefined {
+  let settings = config.changeControl;
+  if (!settings.enabled) {
+    const approved = approvedChangeControl(settings.statePath);
+    if (approved === undefined) return undefined;
+    settings = { ...parseChangeControl(new Section(settings.statePath, "change_control", approved)), statePath: settings.statePath };
+  }
+  try {
+    return new ChangeControl({
+      statePath: settings.statePath,
+      areas: settings.areas,
+      approversMin: settings.approversMin,
+      pendingTtlMs: settings.pendingTtlSeconds * 1000,
+      alertAfterMs: settings.alertAfterSeconds * 1000,
+      breakGlass: settings.breakGlass,
+      onNotice: (message) => log({ kind: "warning", what: "change_control", detail: message }),
+      onError: (error) => log({ kind: "change-control-error", error: error.message }),
+    });
+  } catch (err) {
+    throw new ConfigError((err as Error).message);
+  }
 }

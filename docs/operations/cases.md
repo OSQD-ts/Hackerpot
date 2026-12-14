@@ -174,7 +174,8 @@ routes do not filter by it yet. See [multi-tenancy](multi-tenancy.md).
 
 Operator-log actions: `case.create`, `case.update` (before and after), `case.bulk`,
 `case.comment` (id and length only), `case.merge`, `case.split`, `case.link`, `case.unlink`, and
-`case.sla-breach` from `system`.
+`case.sla-breach` from `system`; with [ticket sync](#ticket-sync), `case.ticket-link`,
+`case.ticket-unlink`, `cases.sync` and `cases.sync-conflict`.
 
 ## Management API
 
@@ -200,6 +201,172 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'content-type: application/json'
   -d '{"title":"Contractor scanner","severity":"low","cases":["ip:203.0.113.7","ip:203.0.113.8"]}' \
   https://sensor:9100/cases
 ```
+
+## Ticket sync
+
+Experimental. Analysts often work a case in two places: here, and in the SOC's Jira project or
+ServiceNow queue. `[cases.sync]` keeps the two in step, both ways: the **status** (through mapping
+tables, because neither a Jira workflow nor ServiceNow's state codes are the four case statuses),
+the **assignee** (through a user table; somebody not in it is left alone and counted), **comments**,
+and **closure**, with the link stored on the case (`tickets: [{ system, id, key, url, linkedAt, … }]`,
+at most one per system).
+
+```toml
+[cases.sync]
+enabled = true
+poll_seconds = 120                 # 0: webhooks only
+
+[cases.sync.jira]
+enabled = true
+base_url = "https://acme.atlassian.net"
+email = "soc-bot@example.com"
+api_token = "env:JIRA_SYNC_TOKEN"
+project = "SOC"
+open_at = "high"                   # open an issue by itself for open cases at or above high
+webhook_secret = "env:JIRA_SYNC_WEBHOOK_SECRET"
+
+[cases.sync.jira.users]
+alice = "5b10ac8d82e05b22cc7d4ef5"  # case owner → Jira account id (user name on Data Center)
+```
+
+Each system has its own connection settings rather than borrowing `[jira]` or `[servicenow]`: the
+paging sinks file incidents into one project with one account, and the case queue is usually another
+project. Both can run at once.
+
+### Mapping
+
+| | Case → ticket (`outbound`) | Ticket → case (`inbound`) |
+| --- | --- | --- |
+| Jira | case status → the **transition** to run, found by its name or by the status it leads to; with no entry, any transition into a status `inbound` maps back to it | status name → case status, without regard to case |
+| ServiceNow | case status → `state` code; a resolving code (6, 7) is sent with `close_code` and `close_notes`, which the incident table requires | `state` code → case status |
+
+The defaults cover the stock workflows: Jira `To Do`/`Open`/`Backlog` → `new`, `In Progress`/`In
+Review` → `acknowledged`, `Done`/`Closed`/`Resolved` → `resolved`, `Won't Do` → `false_positive`;
+ServiceNow 1 → `new`, 2 and 3 → `acknowledged`, 6 and 7 → `resolved`, 8 → `false_positive`, and back
+`new` 1, `acknowledged` 2, `resolved` 6, `false_positive` 8. A value either table does not cover is
+left alone and counted in `hackerpot_case_sync_unmapped_total{system,field}`, never guessed. Writing
+a table replaces its defaults whole; a value that is not a case status is refused at startup.
+
+### Out: changes made here
+
+Every change an operator or a rule makes to a linked case (status, owner, a comment) queues a push
+for each linked ticket. Pushes ride a bounded, retrying queue (`max_queue`, `max_retries`, backoff),
+repeats for one case fold into one, and a push sends the case's **current** values, so a retry
+cannot send a stale one. Comments carry an origin marker (`hackerpot-origin:c_…/…`) and are
+remembered once sent. `open_at` opens a ticket by itself for an open case at or above that severity;
+`POST /cases/:id/tickets` opens one, or links an existing issue or incident, on demand. Only
+comments made after the link travel; the ones already on either side stay where they are.
+
+### In: changes made on the ticket
+
+**Webhooks** reach `POST /cases/sync/jira` and `POST /cases/sync/servicenow` on the management API
+(also under `/v1`). They hold no management key, because neither system can send one; instead each
+delivery is verified by the system's own scheme with `webhook_secret`, compared in constant time:
+
+| System | Verified by | Its time, for the window | Its nonce, for replays |
+| --- | --- | --- | --- |
+| Jira system webhook (`webhook_auth = "hmac"`) | `X-Hub-Signature: sha256=<HMAC of the body>` | the body's `timestamp` | `X-Atlassian-Webhook-Identifier`, else the signature |
+| Jira Connect app (`"jwt"`) | `Authorization: JWT <token>`, HS256 only, with its `qsh` (query-string hash) checked | the token's `iat` | its `jti`, else the token's hash |
+| ServiceNow | `X-Hackerpot-Secret: <secret>`, or `X-Hackerpot-Signature: sha256=<HMAC of "<timestamp>.<body>">` | `X-Hackerpot-Timestamp` (Unix seconds, required) | `X-Hackerpot-Nonce`, else a hash of the timestamp and body |
+
+A delivery outside `webhook_window_seconds` (default 300) of its own time, or one whose nonce was
+already taken, is refused (401 and 409). Bodies are read whole up to 1 MB; a bad signature counts
+against the sending address like a refused key (20 a minute, then 429). Every refusal is counted in
+`hackerpot_case_sync_webhooks_refused_total{system,reason}`.
+
+Without [`[cluster]`](high-availability.md) the nonces are remembered in this process (the newest
+10,000, each for twice the window). With `[cluster]` on they are kept in the store's Redis instead,
+one key per delivery (`<prefix>case-sync:nonce:<SHA-256>`, set with `SET … NX PX <2 × window>`), so
+a delivery is taken once by the whole cluster: a replay sent to a second replica inside the window
+is refused there too. If that Redis cannot be reached, or does not answer within 2 s, the delivery
+is **refused** with `503` and `Retry-After: 30`, counted as `reason="unavailable"`, rather than
+taken without replay protection. Jira and ServiceNow retry a delivery that failed, and the next
+poll reads what changed anyway, so a short Redis outage delays a change instead of opening a
+window for replays. Why this differs from shared paging groups, which carry on without Redis, is in
+[the design decisions](../design/decisions.md#shared-webhook-nonces-fail-closed).
+
+ServiceNow sends nothing by itself: an outbound REST message from a business rule on the incident
+table (after update) posts this body, with the headers above:
+
+```json
+{
+  "sys_id": "0123456789abcdef0123456789abcdef",
+  "number": "INC0010042",
+  "state": "2",
+  "assigned_to": "6816f79cc0a8016401c5a33be04be441",
+  "sys_updated_on": "2026-12-01 10:00:00",
+  "sys_updated_by": "jdoe",
+  "correlation_id": "hackerpot-case-c_0123456789abcdef",
+  "comment": { "sys_id": "…", "value": "the newest work note", "sys_created_by": "jdoe" }
+}
+```
+
+`sys_updated_on` is UTC, as the Table API answers it; `comment` is optional. In Jira, a system
+webhook (Settings → System → WebHooks) for "issue updated" and "comment created" on the project,
+with the secret set, is all it takes.
+
+**Polling**, for networks where no webhook can reach the management API: every `poll_seconds` (30 to
+3600) the cluster leader asks each system about its linked tickets (open cases, and cases closed in
+the last day so a reopen is heard; at most 500, most recently active first) — Jira with
+`key in (…) AND updated >= "-<n>m"`, ServiceNow with `sys_updated_on>=javascript:gs.minutesAgoStart(n)`
+plus the journal table for work notes. Both windows are relative and computed on the far side, so
+neither depends on the time zone of the account. A window only moves after a poll that answered, so
+an outage is read back once the system is reachable again. `POST /cases/sync/poll` runs one now.
+Replicas that do not hold the [cluster](high-availability.md) lease do not poll.
+
+### Echo loops
+
+Cut on both sides. A change read from a ticket is applied through `CaseService.applyRemote`, which
+never queues a push, so it is never written back. A comment that came from a ticket is remembered as
+already pushed; one sent to a ticket carries the origin marker, and a ticket comment carrying a
+marker is never copied in. A status or assignee we pushed comes back by webhook already matching
+the case and changes nothing.
+
+### Conflicts: last writer wins
+
+When both sides changed a field, the later change wins, compared by the **ticket's own update time**
+against the time of the newest change made here to the same field (its latest timeline line). A
+ticket change newer than ours is applied; an older one loses, a `conflict` line is written on the
+case's timeline (`status: kept resolved (changed here …, after the jira change at …)`), a
+`cases.sync-conflict` operator-log entry records it, `hackerpot_case_sync_conflicts_total` counts
+it, and our value is pushed back so both sides end on the winner. A value that differs while the
+ticket's update time is not newer than the last one read is one of our own pushes still on its way,
+and is neither applied nor a conflict. Comments never conflict.
+
+The rule trusts the ticketing system's clock against this one. A skew of a minute decides a race of
+a minute; see [the design note](../design/decisions.md#ticket-sync-resolves-conflicts-by-last-writer-wins).
+
+Every applied change is a timeline line under `jira:<name>` or `servicenow:<user>` and one
+`cases.sync` operator-log entry naming the ticket, its update time, the fields applied, the
+conflicts and the comment count.
+
+### Sync routes
+
+| Route | Scope | Answers |
+| --- | --- | --- |
+| `POST /cases/sync/jira`, `POST /cases/sync/servicenow` | none: the webhook secret | `{ case, applied, conflicts, comments }`, or `{ ignored }` for a ticket no case is linked to |
+| `GET /cases/sync` | `tickets:sync` | per system: counters, `openAt`, last success, last poll, lag; polling interval and leadership; queued pushes |
+| `POST /cases/sync/poll` | `tickets:sync` | `{ polled, changes }`; `polled: false` on a follower |
+| `POST /cases/:id/tickets` `{ system, id? }` | `tickets:sync` | without `id`, opens a ticket (201); with it, links an existing issue key or incident number/sys_id (200); 502 when the system refuses |
+| `DELETE /cases/:id/tickets/:system` | `tickets:sync` | `{ case }`; the ticket itself is left alone |
+
+`tickets:sync` is its own scope because it reaches outside the process: it creates records in
+another system under the sync's account.
+
+### Sync metrics
+
+| Series | Type | Meaning |
+| --- | --- | --- |
+| `hackerpot_case_sync_operations_total{system,direction,outcome}` | counter | exchanges: `inbound` (webhooks, polls) or `outbound` (pushes, opens), `ok` or `failed` |
+| `hackerpot_case_sync_conflicts_total{system}` | counter | ticket changes that lost to a newer change here |
+| `hackerpot_case_sync_webhooks_refused_total{system,reason}` | counter | `signature`, `stale`, `replay`, `malformed`, `unavailable` (with `[cluster]`, Redis could not record the nonce) |
+| `hackerpot_case_sync_unmapped_total{system,field}` | counter | `status` or `owner` values no table covers |
+| `hackerpot_case_sync_lag_seconds{system}` | gauge | how old the last applied ticket change was when it arrived |
+| `hackerpot_case_sync_last_success_timestamp_seconds{system}` | gauge | the last exchange that succeeded |
+| `hackerpot_case_sync_queued` | gauge | pushes waiting |
+
+Alerts: [`HackerpotCaseSyncFailing`](alerts.md#hackerpotcasesyncfailing) and
+[`HackerpotCaseSyncLagging`](alerts.md#hackerpotcasesynclagging).
 
 ## Dashboard
 
@@ -242,6 +409,8 @@ because it is the analysts' work and its other members are other people.
 | `hackerpot_case_escalations_suppressed_total` | counter | breaches recorded but not escalated, over `max_per_hour` |
 | `hackerpot_case_rule_matches_total{rule}` | counter | incidents an assignment rule matched |
 | `hackerpot_case_rule_dropped_total` | counter | incidents dropped because the rule queue was full |
+
+Ticket sync adds its own series; see [its metrics](#sync-metrics).
 
 ## In code
 

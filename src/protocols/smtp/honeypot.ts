@@ -3,6 +3,7 @@ import { traceSession } from "../session-trace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { HoneypotHit } from "../../types.js";
+import { readOverlay } from "../overlay.js";
 import type { SmtpFinding, SmtpHoneypotOptions, SmtpIncident } from "./types.js";
 
 const MAX_LINE = 4096;
@@ -18,6 +19,8 @@ const SCORES: Record<SmtpFinding, number> = {
 };
 
 interface Session {
+  /** The name this connection greets with: the overlay's when a kit sets one, else the listener's. */
+  hostname: string;
   helo?: string | undefined;
   mailFrom?: string | undefined;
   rcptTo: string[];
@@ -179,7 +182,8 @@ export class SmtpHoneypot {
       }
     }
 
-    const session: Session = { rcptTo: [] };
+    const overlay = readOverlay(this.opts.overlay).smtp;
+    const session: Session = { hostname: overlay?.hostname ?? this.hostname, rcptTo: [] };
     let mode: Mode = "commands";
     let buffer = "";
     let lineCount = 0;
@@ -187,7 +191,7 @@ export class SmtpHoneypot {
 
     socket.setTimeout(IDLE_MS, () => socket.destroy());
 
-    write(`220 ${this.hostname} ESMTP ${this.opts.banner ?? "Postfix"}`);
+    write(`220 ${session.hostname} ESMTP ${overlay?.banner ?? this.opts.banner ?? "Postfix"}`);
 
     // Incremental decode: a UTF-8 character split across TCP segments would otherwise
     // decode to replacement characters, corrupting the very command/credential text
@@ -254,11 +258,11 @@ export class SmtpHoneypot {
     switch (cmd) {
       case "HELO":
         session.helo = arg;
-        write(`250 ${this.hostname}`);
+        write(`250 ${session.hostname}`);
         return "commands";
       case "EHLO":
         session.helo = arg;
-        write(`250-${this.hostname}`);
+        write(`250-${session.hostname}`);
         write("250-AUTH LOGIN PLAIN");
         write("250-SIZE 10485760");
         write("250 8BITMIME");

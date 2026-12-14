@@ -1,0 +1,77 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "HackerPot analytics rule: HackerPot: honeytoken used. A starting point; tune the thresholds in the query before production."
+  },
+  "parameters": {
+    "workspace": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace Sentinel runs on."
+      }
+    },
+    "ruleId": {
+      "type": "string",
+      "defaultValue": "[guid(parameters('workspace'), 'hackerpot-honeytoken-use')]",
+      "metadata": {
+        "description": "Id of the rule; stable per workspace so a redeploy updates it."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-02-01",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/', parameters('ruleId'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "HackerPot: honeytoken used",
+        "description": "A planted honeytoken (a fake credential, API key or document marker) came back in a request or a protocol login. A token is only ever used by somebody who found it where it was planted, so the token's location says where the leak is.",
+        "severity": "High",
+        "enabled": true,
+        "query": "// Honeytoken use: the token's id says which planting leaked.\nHackerPot_CL\n| where Kind == \"hit\"\n| where isnotempty(HoneytokenId) or Detectors has \"honeytoken\"\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Uses = count(), Protocols = make_set(Protocol, 5), Paths = make_set(Path, 10), Incidents = make_set(IncidentId, 20) by SrcIp, HoneytokenId, HoneytokenKind, Sensor, Tenant",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT10M",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "CredentialAccess",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1552",
+          "T1078"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SrcIp"
+              }
+            ]
+          }
+        ],
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT6H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        }
+      }
+    }
+  ]
+}

@@ -274,6 +274,140 @@ describe("backup restore", () => {
   });
 });
 
+describe("backup state files", () => {
+  /** A site with every feature that keeps a state file switched on and pointed into its directory. */
+  function stateful(name: string, extra: { key?: string; oldKeys?: string[] } = {}): HackerpotConfig {
+    const config = site(name, extra);
+    const dir = join(root, name);
+    return {
+      ...config,
+      blockpush: { ...config.blockpush, enabled: true, statePath: join(dir, "blockpush.json") },
+      kits: { ...config.kits, enabled: true, dir: join(dir, "kits") },
+      playbooks: { ...config.playbooks, enabled: true, statePath: join(dir, "playbooks.json") },
+      holds: { ...config.holds, enabled: true, path: join(dir, "holds.json") },
+      changeControl: { ...config.changeControl, enabled: true, statePath: join(dir, "change-control.json") },
+      access: { ...config.access, enabled: true, statePath: join(dir, "access.json") },
+      archive: { ...config.archive, enabled: true, statePath: "" },
+      dashboard: { ...config.dashboard, scim: { ...config.dashboard.scim, enabled: true, store: "file", path: join(dir, "scim.json") } },
+    };
+  }
+  /** Each state file's contents: multi-line, no final newline, and a kit file that is not text. */
+  function stateFiles(config: HackerpotConfig): Map<string, Buffer> {
+    const kit = join(config.kits.dir, "internal-wiki", "1.0.0");
+    return new Map<string, Buffer>([
+      [`${config.store.file.path}.scores.json`, Buffer.from('{"203.0.113.7":40}')],
+      [config.blockpush.statePath, Buffer.from('{"version":1,\n  "connectors":{}}\n')],
+      [join(config.kits.dir, "kits.json"), Buffer.from('{\n  "format": 1,\n  "kits": {}\n}\n')],
+      [join(kit, "kit.toml"), Buffer.from('name = "internal-wiki"\r\nversion = "1.0.0"\r\n')],
+      [join(kit, "assets", "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0a, 0x00, 0xff, 0x0d])],
+      [config.playbooks.statePath, Buffer.from('{"runs":[]}')],
+      [config.holds.path, Buffer.from('{\n  "format": 1,\n  "holds": []\n}\n')],
+      [config.changeControl.statePath, Buffer.from('{"approved":{"secrets":"vault-token-SECRETVALUE"}}\n')],
+      [config.access.statePath, Buffer.from('{"version":1,"grants":[]}\n')],
+      [`${config.store.file.path}.archive.json`, Buffer.from('{"stored":{}}\n')],
+      [config.dashboard.scim.path, Buffer.from('{"version":1,"users":[],"groups":[]}\n')],
+    ]);
+  }
+  function write(files: Map<string, Buffer>): void {
+    for (const [path, data] of files) {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, data);
+    }
+  }
+
+  it("carries every state file byte for byte, the kit store as a directory, and puts each where the target config says", async () => {
+    const source = stateful("state-src");
+    populate(source);
+    write(stateFiles(source));
+    // Neither a staging directory nor a write in progress is part of the store.
+    mkdirSync(join(source.kits.dir, "internal-wiki", ".staging-abcd"), { recursive: true });
+    writeFileSync(join(source.kits.dir, "internal-wiki", ".staging-abcd", "kit.toml"), "half");
+    writeFileSync(join(source.kits.dir, "kits.json.1234abcd.tmp"), "{");
+    const out = join(root, "state.bundle.jsonl");
+    const result = await createBackup(source, out, { hits: true });
+    expect(result.manifest.parts).toMatchObject({ scores: { records: 1 }, blockpush: { records: 1 }, kits: { records: 3 }, playbooks: { records: 1 }, holds: { records: 1 }, "change-control": { records: 1 }, access: { records: 1 }, archive: { records: 1 }, scim: { records: 1 } });
+    // Sealed: the approved secret in the change-control state is not readable in the bundle.
+    expect(readFileSync(out, "utf8")).not.toContain("SECRETVALUE");
+    expect(readFileSync(out, "utf8")).not.toContain(Buffer.from('{"approved"').toString("base64").slice(0, 12));
+
+    const target = stateful("state-dst", { key: OTHER_KEY, oldKeys: [KEY] });
+    const dry = await restoreBackup(target, out);
+    expect(dry.parts.find((part) => part.part === "holds")).toMatchObject({ target: target.holds.path, nonEmpty: false, restored: false });
+    const report = await restoreBackup(target, out, { yes: true });
+    expect(report.parts.filter((part) => !part.restored)).toEqual([]);
+    const sourceFiles = stateFiles(source);
+    const targetFiles = [...stateFiles(target).keys()];
+    [...sourceFiles.values()].forEach((data, i) => expect(readFileSync(targetFiles[i]!).equals(data)).toBe(true));
+    expect(readdirSync(join(target.kits.dir, "internal-wiki")).sort()).toEqual(["1.0.0"]);
+    expect(readdirSync(target.kits.dir).sort()).toEqual(["internal-wiki", "kits.json"]);
+
+    // Again over what is there now: reported non-empty, each file and the kit store moved aside whole.
+    const again = await restoreBackup(target, out);
+    expect(again.parts.filter((part) => ["kits", "holds", "change-control", "scores"].includes(part.part)).every((part) => part.nonEmpty)).toBe(true);
+    const second = await restoreBackup(target, out, { yes: true, now: () => new Date("2026-12-14T10:00:00Z") });
+    expect(second.movedAside).toEqual(expect.arrayContaining([`${target.kits.dir}.pre-restore-20261214T100000Z`, `${target.holds.path}.pre-restore-20261214T100000Z`]));
+    expect(readFileSync(join(`${target.kits.dir}.pre-restore-20261214T100000Z`, "internal-wiki", "1.0.0", "kit.toml")).equals(sourceFiles.get(join(source.kits.dir, "internal-wiki", "1.0.0", "kit.toml"))!)).toBe(true);
+    expect(readdirSync(join(root, "state-dst")).some((name) => name.includes(".restore-"))).toBe(false);
+  });
+
+  it("leaves a feature's state out when it is off, and the score checkpoint out without --hits", async () => {
+    const source = stateful("state-off");
+    write(stateFiles(source));
+    const off = { ...source, holds: { ...source.holds, enabled: false }, kits: { ...source.kits, enabled: false } };
+    const result = await createBackup(off, join(root, "state-off.bundle.jsonl"));
+    expect(result.manifest.parts.holds).toBeUndefined();
+    expect(result.manifest.parts.kits).toBeUndefined();
+    expect(result.manifest.parts.scores).toBeUndefined();
+    expect(result.manifest.parts.blockpush?.records).toBe(1);
+    // Restored into a config that has the feature off: named and skipped.
+    const report = await restoreBackup({ ...source, blockpush: { ...source.blockpush, enabled: false } }, join(root, "state-off.bundle.jsonl"));
+    expect(report.parts.find((part) => part.part === "blockpush")).toMatchObject({ target: undefined, note: expect.stringContaining("skipped") });
+  });
+
+  it("refuses a kit path that would climb out of the store", async () => {
+    const source = stateful("state-unsafe");
+    write(stateFiles(source));
+    const out = join(root, "state-unsafe.bundle.jsonl");
+    await createBackup(source, out, { plain: true });
+    const lines = readFileSync(out, "utf8").trim().split("\n");
+    const at = lines.findIndex((line) => line.includes('"p":"kits"') && line.includes("kit.toml"));
+    writeFileSync(out, `${lines.map((line, i) => (i === at ? line.replace(/"n":"[^"]+"/, '"n":"../../escape.toml"') : line)).join("\n")}\n`);
+    await expect(restoreBackup(source, out)).rejects.toThrow("unsafe file path");
+  });
+
+  it("merges the wrapped data keys: this installation's stay current, the bundle's are added as retired", async () => {
+    const entry = (id: string, state: "current" | "retired") => ({ id, tenant: "", state, created: "2026-12-01T00:00:00.000Z", kms: "aws-kms:arn:aws:kms:eu-west-1:1:key/k", wrapped: Buffer.from(id).toString("base64"), context: { purpose: "hackerpot-file-store" } });
+    const withKms = (name: string): HackerpotConfig => {
+      const config = site(name);
+      return { ...config, store: { ...config.store, file: { ...config.store.file, kms: "aws-kms:arn:aws:kms:eu-west-1:1:key/k", kmsKeyFile: join(root, name, "keys.json") } } };
+    };
+    const source = withKms("keys-src");
+    const bundled = `${JSON.stringify({ format: "hackerpot-data-keys/1", keys: [entry("OLDKEY01", "retired"), entry("SRCKEY01", "current")] }, null, 2)}\n`;
+    writeFileSync(source.store.file.kmsKeyFile, bundled);
+    const out = join(root, "keys.bundle.jsonl");
+    const result = await createBackup(source, out, { plain: true });
+    expect(result.manifest.parts["data-keys"]?.records).toBe(1);
+
+    // No key file at the target: the bundle's goes back as it was.
+    const fresh = withKms("keys-fresh");
+    await restoreBackup(fresh, out, { yes: true });
+    expect(readFileSync(fresh.store.file.kmsKeyFile, "utf8")).toBe(bundled);
+
+    // A key file there: kept, the bundle's entries added, its current one retired.
+    const target = withKms("keys-dst");
+    writeFileSync(target.store.file.kmsKeyFile, JSON.stringify({ format: "hackerpot-data-keys/1", keys: [entry("DSTKEY01", "current"), entry("OLDKEY01", "retired")] }));
+    const dry = await restoreBackup(target, out);
+    expect(dry.parts.find((part) => part.part === "data-keys")).toMatchObject({ nonEmpty: true, note: expect.stringContaining("merged") });
+    await restoreBackup(target, out, { yes: true });
+    const merged = JSON.parse(readFileSync(target.store.file.kmsKeyFile, "utf8")) as { keys: Array<{ id: string; state: string }> };
+    expect(merged.keys.map((key) => [key.id, key.state])).toEqual([
+      ["DSTKEY01", "current"],
+      ["OLDKEY01", "retired"],
+      ["SRCKEY01", "retired"],
+    ]);
+  });
+});
+
 describe("hackerpot backup", () => {
   afterEach(() => clearDataKeyCache());
   it("creates, then dry-runs a restore with exit 1 and a report on stdout", async () => {

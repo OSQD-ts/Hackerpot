@@ -8,6 +8,9 @@ import {
   CLOSED_CASE_STATUSES,
   isCaseId,
   isCaseSeverity,
+  MAX_TICKET_MEMORY,
+  type CaseTicket,
+  type TicketSystem,
   type CaseBreach,
   type CaseBreachKind,
   type CaseEvent,
@@ -110,7 +113,62 @@ export interface CaseServiceOptions {
   isLeader?: () => boolean;
   /** `[dashboard] public_url`, for the link in an escalation. */
   dashboardUrl?: string;
+  /**
+   * Told after every change an operator or a rule made, once it is stored: what ticket sync
+   * pushes to the linked tickets. Never told about a change `applyRemote` made, which is what
+   * keeps a change read from a ticket from being written back to it. Must not throw; a throw is
+   * reported and swallowed. A function so a sync built after the service is found when needed.
+   */
+  onChange?: () => ((record: CaseFile, change: CaseChange) => void) | undefined;
   onError?: (error: Error) => void;
+}
+
+/**
+ * What changed on a case, as `onChange` hears it.
+ * @experimental
+ */
+export interface CaseChange {
+  /** Who made it. */
+  by: string;
+  /** `created`, the fields that changed, or `comment` with the comment. */
+  fields: ReadonlyArray<"created" | "status" | "owner" | "severity" | "title" | "comment">;
+  comment?: TriageComment;
+}
+
+/**
+ * A change read from a linked ticket, for `applyRemote`.
+ * @experimental
+ */
+export interface RemoteCaseChange {
+  system: TicketSystem;
+  /** The ticket's id, as `CaseTicket.id` holds it. */
+  ticket: string;
+  /** ISO-8601: when the ticket was last updated, as the system says. The conflict rule compares this. */
+  updatedAt: string;
+  /** Who changed it on the other side, as the system names them. */
+  actor: string;
+  status?: TriageStatus;
+  /** A user mapped back to an owner, or null when the ticket was unassigned. Absent: not mapped or not changed. */
+  owner?: string | null;
+  /** Comments made on the ticket. Already-seen ids are skipped. */
+  comments?: ReadonlyArray<{ remoteId: string; author: string; text: string; at: string }>;
+}
+
+/**
+ * What `applyRemote` did.
+ * @experimental
+ */
+export interface RemoteApplyResult {
+  /** Fields taken from the ticket. */
+  applied: Array<"status" | "owner">;
+  /** Fields where a newer change made here was kept: these are pushed back to the ticket. */
+  conflicts: Array<"status" | "owner">;
+  /** Comments copied in. */
+  comments: number;
+  /** Comments not copied because the case's thread is full. */
+  commentsRefused: number;
+  /** The case after the change. */
+  case: CaseFile;
 }
 
 /**
@@ -284,6 +342,7 @@ export class CaseService {
   private readonly isLeader: (() => boolean) | undefined;
   private readonly dashboardUrl: string | undefined;
   private readonly onError: ((error: Error) => void) | undefined;
+  private readonly onChange: CaseServiceOptions["onChange"];
   private timer: ReturnType<typeof setInterval> | undefined;
   /** Open rule-made cases by grouping key, so the next match joins rather than opens. Rebuilt on every refresh. */
   private keyIndex = new Map<string, string>();
@@ -346,6 +405,7 @@ export class CaseService {
     this.isLeader = options.isLeader;
     this.dashboardUrl = options.dashboardUrl;
     this.onError = options.onError;
+    this.onChange = options.onChange;
   }
 
   /** Reads the store once and starts the unref'd timer that checks targets and refreshes the gauges. */
@@ -375,6 +435,16 @@ export class CaseService {
 
   private iso(): string {
     return new Date(this.now()).toISOString();
+  }
+
+  /** Tells the change hook, after the change is stored. Never throws. */
+  private changed(record: CaseFile, change: CaseChange): void {
+    if (change.fields.length === 0) return;
+    try {
+      this.onChange?.()?.(record, change);
+    } catch (error) {
+      this.report(error);
+    }
   }
 
   private log(actor: string, action: string, target: string, detail?: Record<string, unknown>): void {
@@ -557,6 +627,7 @@ export class CaseService {
     await this.save(record);
     this.log(by, "case.create", record.id, { title: record.title, severity: record.severity, incidents: record.incidents.length, cases: record.cases.length, ...(extra.rule !== undefined ? { rule: extra.rule } : {}) });
     if (this.isOpen(record)) this.open[record.severity] += 1;
+    this.changed(record, { by, fields: ["created"] });
     return record;
   }
 
@@ -569,6 +640,7 @@ export class CaseService {
     await this.save(record);
     this.log(by, "case.update", id, { before, after: { title: record.title, severity: record.severity, status: record.status, owner: record.owner, group: record.group, tags: record.tags } });
     await this.recount();
+    this.changed(record, { by, fields: changedFields(before, record) });
     return record;
   }
 
@@ -625,9 +697,11 @@ export class CaseService {
         missing += 1;
         continue;
       }
+      const before = { title: record.title, severity: record.severity, status: record.status, owner: record.owner };
       this.applyPatch(record, patch, by);
       await this.save(record);
       updated += 1;
+      this.changed(record, { by, fields: changedFields(before, record) });
     }
     if (updated === 0) throw new TriageError("none of those cases exist", 404);
     this.log(by, "case.bulk", `${updated} cases`, { patch, cases: [...ids].slice(0, 50) });
@@ -648,6 +722,7 @@ export class CaseService {
     this.event(record, by, "comment", `${cleaned.length} characters`, comment.at);
     await this.save(record);
     this.log(by, "case.comment", id, { comment: comment.id, chars: cleaned.length });
+    this.changed(record, { by, fields: ["comment"], comment });
     return record;
   }
 
@@ -689,6 +764,7 @@ export class CaseService {
       }
       this.event(source, by, "merged_into", record.id, at);
       await this.save(source);
+      this.changed(source, { by, fields: ["status"] });
     }
     await this.save(record);
     this.log(by, "case.merge", id, { incidents: members.incidents?.length ?? 0, cases: members.cases?.length ?? 0, caseFiles: files });
@@ -821,6 +897,128 @@ export class CaseService {
     await this.save(record);
     this.log(by, remove ? "case.unlink" : "case.link", id, { other });
     return record;
+  }
+
+  // ---- linked tickets ---------------------------------------------------------------------
+
+  /** Links a ticket, replacing any of the same system. A timeline line and an operator-log entry. */
+  async linkTicket(id: string, ticket: Omit<CaseTicket, "linkedAt" | "linkedBy" | "seen" | "pushed"> & Partial<Pick<CaseTicket, "seen" | "pushed">>, by: string, opened = false): Promise<CaseFile> {
+    const record = await this.load(id);
+    if (record.mergedInto !== undefined) throw new TriageError(`this case was merged into ${record.mergedInto}; link the ticket to that one`, 409);
+    const at = this.iso();
+    const linked: CaseTicket = { ...ticket, linkedAt: at, linkedBy: by, seen: [...(ticket.seen ?? [])].slice(-MAX_TICKET_MEMORY), pushed: [...(ticket.pushed ?? [])].slice(-MAX_TICKET_MEMORY) };
+    // A comment already on the case when the ticket is linked is copied once, by the sync, not here.
+    record.tickets = [...(record.tickets ?? []).filter((t) => t.system !== ticket.system), linked];
+    this.event(record, by, "ticket", `${opened ? "opened" : "linked"} ${ticket.system} ${ticket.key}`, at);
+    await this.save(record);
+    this.log(by, "case.ticket-link", id, { system: ticket.system, ticket: ticket.key, opened });
+    return record;
+  }
+
+  /** Unlinks a system's ticket. The ticket itself is left alone. */
+  async unlinkTicket(id: string, system: TicketSystem, by: string): Promise<CaseFile> {
+    const record = await this.load(id);
+    const ticket = record.tickets?.find((t) => t.system === system);
+    if (ticket === undefined) throw new TriageError(`this case has no ${system} ticket`, 404);
+    const rest = (record.tickets ?? []).filter((t) => t.system !== system);
+    if (rest.length > 0) record.tickets = rest;
+    else Reflect.deleteProperty(record, "tickets");
+    this.event(record, by, "ticket", `unlinked ${system} ${ticket.key}`);
+    await this.save(record);
+    this.log(by, "case.ticket-unlink", id, { system, ticket: ticket.key });
+    return record;
+  }
+
+  /**
+   * Updates a linked ticket's bookkeeping (what was seen, pushed, when) without a timeline line:
+   * these are the sync's notes, not a change anybody made to the case.
+   */
+  async touchTicket(id: string, system: TicketSystem, update: (ticket: CaseTicket) => void): Promise<void> {
+    const record = await this.load(id);
+    const ticket = record.tickets?.find((t) => t.system === system);
+    if (ticket === undefined) return;
+    update(ticket);
+    ticket.seen = ticket.seen.slice(-MAX_TICKET_MEMORY);
+    ticket.pushed = ticket.pushed.slice(-MAX_TICKET_MEMORY);
+    await this.save(record);
+  }
+
+  /**
+   * Applies a change read from a linked ticket, by the conflict rule: **last writer wins**,
+   * comparing the ticket's update time with the time of the newest change to the same field made
+   * on this side (the field's latest timeline line). A ticket change newer than ours is applied;
+   * an older one loses, is recorded as a `conflict` line, and is answered in `conflicts` so the
+   * caller pushes our value back. A field that differs while the ticket's update time is not newer
+   * than the last one read is a push of ours still on its way, and is neither applied nor a conflict.
+   *
+   * Comments never conflict: each one not seen before is appended. Every applied change is a
+   * timeline line under `<system>:<actor>` and one `cases.sync` operator-log entry. `onChange`
+   * is not told, so nothing read from a ticket is written back to it.
+   */
+  async applyRemote(id: string, remote: RemoteCaseChange): Promise<RemoteApplyResult> {
+    const record = await this.load(id);
+    const ticket = record.tickets?.find((t) => t.system === remote.system && t.id === remote.ticket);
+    if (ticket === undefined) throw new TriageError(`this case is not linked to that ${remote.system} ticket`, 404);
+    const result: RemoteApplyResult = { applied: [], conflicts: [], comments: 0, commentsRefused: 0, case: record };
+    if (record.mergedInto !== undefined) return result;
+    const remoteAt = Date.parse(remote.updatedAt);
+    const known = ticket.remoteUpdatedAt !== undefined ? Date.parse(ticket.remoteUpdatedAt) : Number.NEGATIVE_INFINITY;
+    const fresh = Number.isFinite(remoteAt) && remoteAt > known;
+    const by = `${remote.system}:${cleanName(remote.actor, "actor") ?? "unknown"}`.slice(0, TRIAGE_LIMITS.maxFieldChars);
+    const at = this.iso();
+    const lastLocal = (match: (event: CaseEvent) => boolean): number => {
+      for (let i = record.timeline.length - 1; i >= 0; i--) {
+        const event = record.timeline[i] as CaseEvent;
+        if (event.by.startsWith(`${remote.system}:`)) continue;
+        if (match(event)) return Date.parse(event.at);
+      }
+      return Number.NEGATIVE_INFINITY;
+    };
+    const decide = (field: "status" | "owner", differs: boolean, match: (event: CaseEvent) => boolean, describe: string): boolean => {
+      if (!differs || !fresh) return false;
+      const local = lastLocal(match);
+      if (local > remoteAt) {
+        result.conflicts.push(field);
+        this.event(record, "system", "conflict", `${field}: kept ${describe} (changed here ${new Date(local).toISOString()}, after the ${remote.system} change at ${new Date(remoteAt).toISOString()})`, at);
+        return false;
+      }
+      return true;
+    };
+    if (remote.status !== undefined && decide("status", remote.status !== record.status, (e) => e.type === "status", record.status)) {
+      this.applyPatch(record, { status: remote.status }, by);
+      result.applied.push("status");
+    }
+    if (remote.owner !== undefined && decide("owner", (remote.owner ?? undefined) !== record.owner, (e) => e.type === "assigned" && (e.detail ?? "").startsWith("owner "), record.owner ?? "(none)")) {
+      this.applyPatch(record, { owner: remote.owner }, by);
+      result.applied.push("owner");
+    }
+    for (const comment of remote.comments ?? []) {
+      if (ticket.seen.includes(comment.remoteId)) continue;
+      ticket.seen.push(comment.remoteId);
+      const text = cleanText(comment.text).trim().slice(0, this.maxCommentChars);
+      if (text === "") continue;
+      if (record.comments.length >= this.maxComments) {
+        result.commentsRefused += 1;
+        continue;
+      }
+      const author = `${remote.system}:${cleanName(comment.author, "author") ?? "unknown"}`.slice(0, TRIAGE_LIMITS.maxFieldChars);
+      const entry: TriageComment = { id: randomUUID(), author, at: Number.isFinite(Date.parse(comment.at)) ? new Date(Date.parse(comment.at)).toISOString() : at, text };
+      record.comments.push(entry);
+      // Remembered as pushed, so the sync never copies it back to where it came from.
+      ticket.pushed.push(entry.id);
+      this.event(record, author, "comment", `${text.length} characters, from ${remote.system} ${ticket.key}`, at);
+      result.comments += 1;
+    }
+    if (fresh) ticket.remoteUpdatedAt = new Date(remoteAt).toISOString();
+    ticket.syncedAt = at;
+    ticket.seen = ticket.seen.slice(-MAX_TICKET_MEMORY);
+    ticket.pushed = ticket.pushed.slice(-MAX_TICKET_MEMORY);
+    await this.save(record);
+    if (result.applied.length > 0 || result.conflicts.length > 0 || result.comments > 0) {
+      this.log(by, "cases.sync", id, { system: remote.system, ticket: ticket.key, remoteUpdatedAt: remote.updatedAt, applied: result.applied, conflicts: result.conflicts, comments: result.comments, ...(result.applied.length > 0 ? { status: record.status, owner: record.owner ?? null } : {}) });
+    }
+    if (result.applied.length > 0) await this.recount();
+    return result;
   }
 
   // ---- response-time targets ------------------------------------------------------------
@@ -1161,6 +1359,16 @@ export class CaseService {
     );
     return `${lines.join("\n")}\n`;
   }
+}
+
+/** The fields `onChange` reports, from a before and after. */
+function changedFields(before: { title: string; severity: CaseSeverity; status: TriageStatus; owner?: string | undefined }, after: CaseFile): CaseChange["fields"] {
+  const fields: Array<CaseChange["fields"][number]> = [];
+  if (before.status !== after.status) fields.push("status");
+  if (before.owner !== after.owner) fields.push("owner");
+  if (before.severity !== after.severity) fields.push("severity");
+  if (before.title !== after.title) fields.push("title");
+  return fields;
 }
 
 function describeMembers(incidents: readonly string[], implicit: readonly string[]): string {

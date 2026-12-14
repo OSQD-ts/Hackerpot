@@ -1,0 +1,32 @@
+rule hackerpot_proof_guarded_hit {
+
+  meta:
+    author = "HackerPot"
+    description = "A HackerPot detection carried proof: a request no legitimate client sends (a decoy path, a planted credential, a trap). One detection per source and sensor per 10 minutes. A starting point: tune before production."
+    severity = "High"
+    priority = "High"
+    tactic = "TA0043"
+    technique = "T1595"
+    reference = "docs/integration/detection-content.md"
+
+  events:
+    $hit.metadata.product_name = "HackerPot"
+    $hit.metadata.product_event_type = "hit"
+    $hit.additional.fields["proof"] = "true"
+    $hit.principal.ip = $source
+    $hit.target.hostname = $sensor
+
+  match:
+    $source, $sensor over 10m
+
+  outcome:
+    $risk_score = max(85)
+    $hits = count_distinct($hit.metadata.product_log_id)
+    $detectors = array_distinct($hit.security_result.rule_name)
+    $paths = array_distinct($hit.target.url)
+    $max_total_score = max($hit.security_result.risk_score)
+    $tenant = array_distinct($hit.additional.fields["tenant"])
+
+  condition:
+    $hit
+}

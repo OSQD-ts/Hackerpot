@@ -64,6 +64,7 @@ never twice. Gaining and losing the lease is logged (`kind: "cluster-leader"`) a
 | Triage sweep: expired suppressions, records past `[triage] retention` | the leader, with `store = "redis"` | the store is shared; a `file` or `memory` triage store belongs to its process and sweeps there |
 | Paging: resolving quiet groups, forgetting old ones, the hourly suppressed summary | the leader | see [shared paging groups](#shared-paging-groups) |
 | Case response-time checks and breach escalation | the leader | a breach is escalated once; see [case management](cases.md#several-replicas) |
+| Scheduled [restore drills](backup.md#automated-restore-drills) | the leader | one drill per schedule is the assurance; each replica drilling the same bundle would only multiply the load |
 | Memory and file store retention | every replica | each holds its own data |
 | Triage suppression refresh | every replica | each matches incidents against its own copy of the list |
 | Policy history follow | every replica | each must put the newest shared version live in its own engine |

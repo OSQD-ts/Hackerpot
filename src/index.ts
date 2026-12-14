@@ -12,7 +12,7 @@ export { explainRequest, formatExplanation, parseRequest, parseRequestText } fro
 export type { ExplainOverrides } from "./explain.js";
 // Where incidents leave the process: one fan-out, with or without the management API.
 export { NotificationHub, consoleNotifier, notifyJsSink, syslogNotifySink, webhookNotifySink } from "./notify/index.js";
-export type { ConsoleNotifierOptions, NotifyJsSinkOptions, NotificationHubOptions, NotifyEvent, NotifyEventType, NotifyFilter, NotifySink } from "./notify/index.js";
+export type { ConsoleNotifierOptions, NotifyJsSinkOptions, NotificationHubOptions, NotifyEvent, NotifyEventType, NotifyFilter, NotifySink, NotifySinkOptions } from "./notify/index.js";
 // Evidence strength, alongside scores: how strong a finding is, not how much it adds up to.
 // The same vocabulary as bothandlerjs; the old names stay exported, deprecated, for a release.
 export { CERTAINTY_WEIGHT, SUSPICION_CEILING, TIER_WEIGHT, certaintyOf, certaintyOfConfidence, confidenceOf, tierOf, tierOfConfidence } from "./evidence.js";
@@ -84,6 +84,13 @@ export {
   isCaseSeverity,
   pagingEscalation,
   withCaseRules,
+  // Two-way ticket sync with Jira and ServiceNow. See docs/operations/cases.md#ticket-sync.
+  TICKET_SYSTEMS,
+  CaseTicketSync,
+  TicketSyncError,
+  redisWebhookNonces,
+  JiraTicketConnector,
+  ServiceNowTicketConnector,
 } from "./triage/index.js";
 export type {
   FileTriageStoreOptions,
@@ -122,10 +129,26 @@ export type {
   CaseSlaTarget,
   CaseSummary,
   WebhookEscalationOptions,
+  CaseTicket,
+  CaseChange,
+  CaseSyncState,
+  CaseTicketSyncOptions,
+  JiraSyncOptions,
+  RemoteApplyResult,
+  RemoteCaseChange,
+  RemoteSnapshot,
+  ServiceNowSyncOptions,
+  TicketConnector,
+  TicketRef,
+  TicketSystem,
+  WebhookNonceRedisClient,
+  WebhookNonceStore,
 } from "./triage/index.js";
 export * from "./secrets/index.js";
-export { BACKUP_FORMAT, MAX_BACKUP_REDIS_BYTES, MAX_BACKUP_REDIS_KEYS, createBackup, restoreBackup } from "./backup.js";
-export type { BackupHeader, BackupManifest, BackupOptions, BackupPart, BackupPartSummary, BackupRedis, BackupResult, RestoreOptions, RestoreReport } from "./backup.js";
+export { BACKUP_FORMAT, MAX_BACKUP_REDIS_BYTES, MAX_BACKUP_REDIS_KEYS, MAX_BACKUP_STATE_BYTES, createBackup, readBackupHeader, restoreBackup } from "./backup.js";
+export type { BackupHeader, BackupManifest, BackupOptions, BackupPart, BackupPartSummary, BackupRedis, BackupResult, BackupStatePart, RestoreOptions, RestoreReport } from "./backup.js";
+export { BackupDrillScheduler, DRILL_SCRUBBED_ENV, defaultDrillLauncher, drillConfigTables, drillEntry, drillEnvironment, drillLayout, latestBackup, runBackupDrill } from "./backup-drill.js";
+export type { BackupDrillCounters, BackupDrillSchedulerOptions, DrillCheck, DrillLauncher, DrillLayout, DrillOptions, DrillProcess, DrillResult } from "./backup-drill.js";
 export { RESIDENCY_SECTIONS, classifyHost, defaultResidencyConfig, enforceResidency, residencyReport } from "./residency.js";
 export type { ResidencyConfig, ResidencyEndpoint, ResidencyReport } from "./residency.js";
 // The caps are public so a threshold above one can be refused rather than silently ignored.
@@ -156,6 +179,12 @@ export type { SplunkHecSinkOptions } from "./notify/splunk.js";
 // The error is public so an embedding can tell "kafkajs is not installed" from a broker failure.
 export { KafkaClientMissingError, KafkaSink } from "./notify/kafka.js";
 export type { KafkaProducerLike, KafkaSaslOptions, KafkaSinkOptions } from "./notify/kafka.js";
+export { SENTINEL_API_VERSION, SentinelSink, sentinelOperatorRow, sentinelRow } from "./notify/sentinel.js";
+export type { SentinelSinkOptions } from "./notify/sentinel.js";
+export { CHRONICLE_REGIONS, ChronicleSink, chronicleEndpoint, chronicleOperatorEvent, chronicleUdmEvent } from "./notify/chronicle.js";
+export type { ChronicleMode, ChronicleSinkOptions } from "./notify/chronicle.js";
+export { EntraTokenSource, GoogleServiceAccountTokenSource, parseGoogleServiceAccount } from "./notify/cloud-auth.js";
+export type { EntraTokenOptions, GoogleServiceAccount, GoogleTokenOptions, TokenSource } from "./notify/cloud-auth.js";
 export { OtlpExporter } from "./notify/otel.js";
 export type { OtlpExporterOptions } from "./notify/otel.js";
 export type { SinkStats } from "./notify/batch.js";
@@ -179,7 +208,7 @@ export type { JiraDeployment, JiraSinkOptions } from "./notify/jira.js";
 export { MAX_SPANS_PER_TRACE, SpanKind, Tracer, formatTraceparent, parseTraceparent } from "./notify/trace.js";
 export type { FinishedSpan, SpanAttributeValue, SpanKindValue, TraceContext, TraceRecording, TracerOptions, TracerStats } from "./notify/trace.js";
 export type { DeliveryAttempt, DeliveryObserver } from "./notify/batch.js";
-export type { BuildInfo, KeyExpiry, OperationalCounters } from "./management/metrics.js";
+export type { BuildInfo, KeyExpiry, OperationalCounters, StoreWriteCounters } from "./management/metrics.js";
 // The scripted shell the interactive SSH and Telnet honeypots present. Nothing here
 // executes anything — see the module for why it is shared between the two.
 export { FAKE_MOTD, fakeShellOutput } from "./protocols/shell.js";
@@ -235,6 +264,7 @@ export type { IpEnricher, IpEnrichment } from "./enrichment.js";
 export type { HitQuery, HitStore, HoneypotConfig, HoneypotHit, ProxyConfig, ShadowEvent } from "./types.js";
 export type { SubjectErasure, SubjectExport } from "./types.js";
 export type { HitAnnotation, ReputationLookup } from "./types.js";
+export type { HitSummary, HitSummaryScope } from "./types.js";
 // Honeytokens the operator plants in their own systems: the registry, the generators and the
 // matcher the detector runs. Material never leaves the registry beyond a fingerprint.
 export * from "./honeytokens/index.js";
@@ -298,6 +328,45 @@ export type {
   RetentionEvidence,
   SweepEvidence,
 } from "./compliance.js";
+// The signed auditor evidence bundle, and the registry other features add sections and checks to.
+export {
+  EVIDENCE_FORMAT,
+  EVIDENCE_FRAMEWORKS,
+  MAX_EVIDENCE_OPLOG_ENTRIES,
+  RETENTION_GRACE_SECONDS,
+  buildEvidenceBundle,
+  configSecretValues,
+  configuredEvidenceSigner,
+  evidencePeriod,
+  evidenceRegistry,
+  registerEvidenceCheck,
+  registerEvidenceSection,
+  verifyEvidenceBundle,
+} from "./compliance-bundle.js";
+export type {
+  EvidenceAlgorithm,
+  EvidenceBundle,
+  EvidenceBundleOptions,
+  EvidenceCheck,
+  EvidenceCheckResult,
+  EvidenceContext,
+  EvidenceControlRow,
+  EvidenceFramework,
+  EvidenceIndex,
+  EvidenceOperatorLog,
+  EvidenceSection,
+  EvidenceSigner,
+  EvidenceStatus,
+  EvidenceVerification,
+  EvidenceVerifyOptions,
+  OldestRecord,
+  ScimGroupView,
+  ScimUserView,
+} from "./compliance-bundle.js";
+export { MIN_EVIDENCE_HMAC_CHARS, defaultComplianceConfig } from "./config/compliance.js";
+export type { ComplianceConfig } from "./config/compliance.js";
+export { EvidenceRoute } from "./management/evidence-route.js";
+export type { EvidenceAnswer, EvidenceProvider, EvidenceRequest } from "./management/evidence-route.js";
 // Several replicas sharing [store.redis]: the leader lease once-only jobs run under. See docs/operations/high-availability.md.
 export {
   LEASE_LIMITS,
@@ -352,6 +421,41 @@ export type {
   PendingBlockView,
 } from "./blockpush/index.js";
 export {
+  HOLDS_FILE_FORMAT,
+  HoldError,
+  HoldService,
+  MAX_HOLDS,
+  MAX_HOLD_MEMBERS,
+  NO_HOLDS,
+  describeSelector,
+  matchesHold,
+} from "./holds/index.js";
+export type { ActiveHold, HoldCaseMembers, HoldCheck, HoldQuery, HoldSelector, HoldServiceOptions, HoldState, HoldView, LegalHold, SetHoldRequest } from "./holds/index.js";
+export { handleHoldRoute, isHoldRoute } from "./holds/routes.js";
+export type { HoldRouteAnswer, HoldRouteRequest } from "./holds/routes.js";
+export {
+  ARCHIVE_GENESIS,
+  ARCHIVE_MANIFEST_FORMAT,
+  MAX_ARCHIVE_INDEX,
+  addressTag,
+  archiveSigner,
+  archiveVerifier,
+  checkManifest,
+  indexKeyFor,
+  openObject,
+  sealObject,
+  signManifest,
+} from "./archive/format.js";
+export type { ArchiveEncryption, ArchiveManifest, ArchiveSignatureAlgorithm, ArchiveSigner, ArchiveVerifier, ManifestCheck } from "./archive/format.js";
+export { ARCHIVE_STATE_FORMAT, ArchiveService, MAX_ARCHIVE_MANIFESTS, archiveKeyring, manifestKey, objectMayBeHeld, sensorPrefix } from "./archive/service.js";
+export type { ArchiveKeyring, ArchiveKeyringOptions, ArchiveServiceOptions, ArchiveStats } from "./archive/service.js";
+export { AZURE_STORAGE_VERSION, azureBlobTarget, azureStringToSign, gcsTarget, s3Target } from "./archive/targets.js";
+export type { AzureBlobTargetOptions, GcsTargetOptions, ObjectRetention, ObjectTarget, PutObjectOptions, S3TargetOptions, TargetTransport } from "./archive/targets.js";
+export { readChain, readRecords, selectSeqs } from "./archive/reader.js";
+export type { ArchiveChain, ArchiveEntry, ArchivedRecords } from "./archive/reader.js";
+export { objectRequest, storeRefusal } from "./archive/http.js";
+export type { ObjectHttpRequest, ObjectHttpResponse } from "./archive/http.js";
+export {
   RULE_LIMITS,
   RuleError,
   SIGMA_FIELD_MAPPING,
@@ -395,3 +499,139 @@ export type {
   TarLimits,
   VerifyPackOptions,
 } from "./rules/index.js";
+// Response playbooks: ordered steps started by incidents, run off the request path. Experimental.
+// See docs/responses/playbooks.md.
+export {
+  PLAYBOOK_LIMITS,
+  PLAYBOOK_PLACEHOLDERS,
+  PLAYBOOK_RUN_OUTCOMES,
+  PLAYBOOK_STEP_KINDS,
+  PlaybookError,
+  PlaybookRunError,
+  PlaybookService,
+  dryRunPlaybook,
+  evaluatePlaybookCondition,
+  filePlaybookState,
+  handlePlaybookRoute,
+  isPlaybookRoute,
+  loadPlaybookFiles,
+  parsePlaybookFile,
+  parsePlaybooks,
+  redactPlaybookValue,
+  redisPlaybookShared,
+  triggerHitOf,
+  triggerMatches,
+} from "./playbooks/index.js";
+export type {
+  Playbook,
+  PlaybookCondition,
+  PlaybookDryRun,
+  PlaybookDryRunStep,
+  PlaybookEffects,
+  PlaybookOnFailure,
+  PlaybookRedisClient,
+  PlaybookRouteAnswer,
+  PlaybookRouteRequest,
+  PlaybookRunStatus,
+  PlaybookRunView,
+  PlaybookServiceOptions,
+  PlaybookSharedQueue,
+  PlaybookStateBackend,
+  PlaybookStep,
+  PlaybookStepKind,
+  PlaybookStepStatus,
+  PlaybookStepView,
+  PlaybookTrigger,
+  PlaybookTriggerHit,
+  PlaybookView,
+} from "./playbooks/index.js";
+export { createPlaybooks, inlinePlaybookSecrets, playbookEffects, playbookProblems, PlaybookSecrets } from "./config/playbooks.js";
+export type { PlaybookDependencies, PlaybooksConfig } from "./config/playbooks.js";
+// Four-eyes approval for protected configuration areas, time-limited elevation on the management
+// API, and the live configuration diff. Experimental. See docs/operations/change-control.md.
+export {
+  AccessGrants,
+  parseGrantDuration,
+} from "./change-control/access.js";
+export type { AccessGrant, AccessGrantsOptions, GrantStatus } from "./change-control/access.js";
+export {
+  CHANGE_AREAS,
+  CHANGE_AREA_DEFINITIONS,
+  ChangeControl,
+  ChangeControlError,
+  MAX_DIFF_ENTRIES,
+  approvedChangeControl,
+  areaOfParsedPath,
+  canonicalJson,
+  classifyConfigDiff,
+  diffConfigTrees,
+  formatClassifiedDiff,
+  protectedAreas,
+} from "./change-control/index.js";
+export type {
+  ChangeActor,
+  ChangeApproval,
+  ChangeArea,
+  ChangeAreaDefinition,
+  ChangeControlOptions,
+  ChangeDecision,
+  ChangePlan,
+  ChangeProposer,
+  ChangeStatus,
+  ChangeView,
+  ClassifiedDiffEntry,
+  ConfigDiffEntry,
+  DiffClass,
+} from "./change-control/index.js";
+export { handleChangeRoute, isChangeRoute } from "./management/change-routes.js";
+export type { ChangeRouteAnswer, ChangeRouteDependencies, ChangeRouteRequest, EffectiveConfigView } from "./management/change-routes.js";
+export { reloadClassOf } from "./config/reload.js";
+export { redactConfigValue } from "./config/load.js";
+export type { RawConfigTransform } from "./config/load.js";
+export type { AccessConfig, ChangeControlConfig } from "./config/change-control.js";
+export { PACK_LIMITS, contentFiles, signBundle, verifyBundle } from "./rules/index.js";
+export type { BundleKind } from "./rules/index.js";
+export {
+  DeceptionKits,
+  EMPTY_LAYER,
+  KIT_CONTENT_TYPES,
+  KIT_LIMITS,
+  KIT_PLACEHOLDERS,
+  KitError,
+  KitStore,
+  activeSetProblem,
+  buildLayer,
+  byPrecedence,
+  diffKits,
+  fillPlaceholders,
+  handleKitRoute,
+  isKitRoute,
+  kitMeta,
+  kitTokenRecord,
+  loadKit,
+  loadKitSource,
+  parseKit,
+  parseKitRef,
+  readKitSource,
+} from "./kits/index.js";
+export type {
+  DeceptionKit,
+  DeceptionKitsOptions,
+  DeceptionLayer,
+  KitBanners,
+  KitCounters,
+  KitDiff,
+  KitHoneytoken,
+  KitListing,
+  KitRecord,
+  KitReloadReport,
+  KitRoute,
+  KitRouteAnswer,
+  KitRouteRequest,
+  KitShellFile,
+  KitStoreState,
+  KitVerifyOptions,
+  KitVersionRecord,
+  PlaceholderValues,
+} from "./kits/index.js";
+export type { ProtocolOverlay } from "./protocols/overlay.js";

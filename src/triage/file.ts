@@ -38,7 +38,13 @@ export interface FileTriageStoreOptions {
   onError?: (error: Error) => void;
 }
 
-type Line = { op: "put"; record: TriageRecord } | { op: "remove"; targets: string[] } | { op: "suppress"; suppression: Suppression } | { op: "unsuppress"; id: string } | { op: "case"; case: CaseFile } | { op: "uncase"; ids: string[] };
+type Line = { op: "format"; format: string } | { op: "put"; record: TriageRecord } | { op: "remove"; targets: string[] } | { op: "suppress"; suppression: Suppression } | { op: "unsuppress"; id: string } | { op: "case"; case: CaseFile } | { op: "uncase"; ids: string[] };
+
+/**
+ * The format marker a later version may write as the file's first line. This version does not
+ * write it, but reads it as a no-op, so a file that carries it still opens after a rollback.
+ */
+export const TRIAGE_FILE_FORMAT = "hackerpot-triage/1";
 
 /** Lines past the live state's own size before a compaction is worth it. */
 const COMPACT_SLACK = 1000;
@@ -86,6 +92,7 @@ export class FileTriageStore implements TriageStore {
 
   private apply(line: Line | undefined): boolean {
     if (line === undefined || typeof line !== "object" || line === null) return false;
+    if (line.op === "format") return line.format === TRIAGE_FILE_FORMAT;
     if (line.op === "put") {
       const record = cleanRecord(line.record);
       if (record === undefined) return false;

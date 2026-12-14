@@ -216,7 +216,7 @@
       },
       "type": "timeseries",
       "title": "Store and operator-log failures",
-      "description": "Store latency is not exported as a metric; a slow store shows as evaluation time on the overview and as readiness failing past the 2 s check deadline.",
+      "description": "Failures only. The time to write each incident (hackerpot_store_write_duration_seconds) is on the service levels dashboard; a store slower than the 2 s check deadline also fails readiness.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

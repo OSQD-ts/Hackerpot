@@ -68,7 +68,7 @@ expires = "2027-06-30"
 
 | Scope | Routes |
 | --- | --- |
-| `incidents:read` | `/incidents`, `/incidents/:id`, `/sessions`, `/sessions/:ip`, `/actors`, `/actors/:fingerprint`, the `/stream` feed |
+| `incidents:read` | `/incidents`, `/incidents/:id`, `/sessions`, `/sessions/:ip`, `/actors`, `/actors/:fingerprint`, the `/stream` feed; and reading [playbooks](../responses/playbooks.md): `GET /playbooks`, `/playbooks/runs`, `/playbooks/runs/:id` |
 | `stats:read` | `/stats` |
 | `ioc:read` | `/ioc`, `/ioc.txt` |
 | `metrics:read` | `/metrics` |
@@ -77,9 +77,13 @@ expires = "2027-06-30"
 | `policy:write` | `POST /policy/proposals`, `/policy/proposals/:id/approve`, `/policy/proposals/:id/reject`, `/policy/rollback/:id` |
 | `honeytokens:read` | `GET /honeytokens`, `GET /honeytokens/:id` |
 | `blocks:read` | `GET /blockpush`, `/blockpush/entries`, `/blockpush/pending` |
+| `blocks:write` | `POST /blockpush/pending`, `/blockpush/pending/:id/approve`, `/blockpush/pending/:id/reject`, `DELETE /blockpush/entries/:address`; and deciding [playbook](../responses/playbooks.md) runs: `POST /playbooks/runs/:id/steps/:step/approve`, `…/reject`, `POST /playbooks/runs/:id/cancel` |
 | `blocks:write` | `POST /blockpush/pending`, `/blockpush/pending/:id/approve`, `/blockpush/pending/:id/reject`, `DELETE /blockpush/entries/:address` |
+| `tickets:sync` | [ticket sync](cases.md#ticket-sync): `GET /cases/sync`, `POST /cases/sync/poll`, `POST /cases/:id/tickets`, `DELETE /cases/:id/tickets/:system`. The inbound webhooks `POST /cases/sync/jira` and `/cases/sync/servicenow` take no key; each system's own secret verifies them |
 | `edl:read` | `GET /blockpush/edl.txt` and nothing else: the key a firewall holds |
-| `admin` | everything above, `/oplog`, creating and removing suppressions, planting and retiring honeytokens, and any route not mapped to a scope |
+| `admin` | everything above, `/oplog`, `/compliance/evidence`, creating and removing suppressions, planting and retiring honeytokens, [change control](change-control.md) (`/changes/…`), deciding elevation requests, `/config/effective`, and any route not mapped to a scope |
+| any key | `GET`/`POST /access/grants`, `GET /access/grants/:id`: asking for [time-limited elevation](change-control.md#time-limited-access) and reading one's own requests, which is for exactly the keys that lack the scope |
+| `admin` | everything above, `/oplog`, [legal holds](legal-holds.md#managing-holds) (`/holds`), creating and removing suppressions, planting and retiring honeytokens, and any route not mapped to a scope |
 | (none) | `/health` |
 
 - **The secret.** Give it as `key`, or as `key_sha256` (`printf %s "$KEY" | sha256sum`) so the
@@ -337,6 +341,7 @@ the document. A TypeScript program does not need a generated client: use
 | `GET /actors` | `{ actors: [...] }`: incidents grouped by [actor fingerprint](../concepts/actors.md), each with every address one actor used, most addresses first |
 | `GET /actors/:fingerprint` | `{ actor }`, or `404` |
 | `GET /oplog` | `{ entries: [...] }` from the [operator log](operator-log.md), newest first. Filters: `?since=<ISO 8601>`, `?actor=`, `?action=` (exact, or a prefix ending in `.` such as `auth.`), `?limit=` (default 100, max 1000). `admin` scope; `404` when the log is off |
+| `GET /compliance/evidence` | experimental: the signed [auditor evidence bundle](compliance.md#the-evidence-bundle) as `application/gzip`, with its SHA-256 in `X-Hackerpot-Evidence-Sha256`. `?framework=soc2\|iso27001` (required), `?from=`, `?to=` (ISO 8601; default the 90 days to now). `admin` scope, refused to a tenant-bound key; `404` unless `[compliance] serve = true`; `503` with `Retry-After` while another bundle is being built. Each one is recorded in the operator log as `compliance.evidence` |
 | `GET /misp/event.json` | `{ Event }`: the [MISP event](intel-export.md#misp) of every source address, `to_ids` above `[intel.export] to_ids_score`. `?min_score=` |
 | `GET /taxii2/…` | the read-only [TAXII 2.1 server](intel-export.md#taxii-21), when `[intel.export] taxii = true`; `404` otherwise |
 | `GET /privacy/subjects/:ip` | every stored record from one address, per store, for an access request; `400` for a value that is not an address. Admin |
@@ -355,6 +360,16 @@ the document. A TypeScript program does not need a generated client: use
 | `GET /honeytokens/:id` | `{ honeytoken }`, or `404`. Scope `honeytokens:read` |
 | `POST /honeytokens` | plant a token: a JSON body `{ kind, location, owner?, system?, tags?, expires?, format?, title?, engine?, database?, prefix? }`; `201` with `{ honeytoken, material, snippet, file? }`, the only time the material is sent. Admin |
 | `POST /honeytokens/:id/retire` | stop watching a token; `{ honeytoken }`, or `404`. Admin |
+| `GET /changes`, `GET /changes/:id` | `{ changes, pending?, areas, approversMin, breakGlass }` newest first, or `{ change }`: [held configuration changes](change-control.md) with their redacted diff. `404` when `[change_control]` is off. Admin |
+| `POST /changes/:id/claim`, `…/approve`, `…/reject` | `{ note?, breakGlass? }`: `200 { change }`; `403` for the proposer approving their own (unless break-glass) or for a request admitted through a grant, `409` when already decided or expired. Admin |
+| `GET /access/grants`, `GET /access/grants/:id` | `{ grants, maxDurationSeconds }` or `{ grant }`: elevation requests and grants; a key without `admin` sees only its own. `404` when `[access]` is off. Any key |
+| `POST /access/grants` | `{ scope, duration, reason }` (`duration` in seconds or as `"30m"`): `202 { grant }`, waiting for another admin. Any key |
+| `POST /access/grants/:id/approve`, `…/reject`, `…/revoke` | `{ note? }`: `200 { grant }`; approving is refused to the requester and to a request admitted through a grant. Admin |
+| `GET /config/effective` | `{ config, configHash, source, changeControl }`: the running configuration as `hackerpot config` prints it, every credential redacted, for [`hackerpot config diff --live`](change-control.md#live-configuration-diff). Admin |
+| `GET /kits` | `{ kits: [...] }`: every installed [deception kit](../detection/deception-kits.md), its versions, the active one and its history. Admin; `404` when `[kits]` is off |
+| `GET /kits/active` | `{ active, counters }`: the kits served now, in precedence order. Admin |
+| `POST /kits/activate` | `{ kit, version }`: serve that installed version now; `200 { active }`, `409` when it is not installed, no longer verifies, or plants a honeytoken another active kit plants. Admin |
+| `POST /kits/:name/rollback`, `…/deactivate` | go back to the version active before, or stop serving the kit; `200 { active }`, `409` when there is nothing to do. Admin |
 
 ```bash
 curl -H "Authorization: Bearer $KEY" "http://127.0.0.1:9500/incidents?detector=honeytoken&limit=20"
@@ -494,6 +509,30 @@ four-eyes approval compares, so each approver needs their own key with `blocks:w
 apply to the whole process, and a tenant-bound key is refused. With block push off they answer
 `404`.
 
+### Playbooks
+
+The `/playbooks…` routes list the loaded [response playbooks](../responses/playbooks.md) and their
+runs (`incidents:read`), and approve, reject or cancel a run's step (`blocks:write`). As with block
+push, the admitted key's name is the identity four-eyes approval compares, the routes apply to the
+whole process, and a tenant-bound key is refused. On a replica that does not lead a `[cluster]`, a
+decision is forwarded to the leader and answered `202`. With playbooks off they answer `404`.
+### Change control and elevation
+
+The `/changes/…` routes list and decide what [change control](change-control.md) holds: a reload
+or a restart whose file changes a protected area (keys, block push, privacy, stores…) keeps the
+approved values until a second admin approves. `/access/grants/…` is time-limited elevation: a key
+with a narrow scope asks for more, another admin approves, and every request the grant lets through
+is an `access.use` entry in the [operator log](operator-log.md) naming the grant. As with policy
+changes, the key's name is the identity compared, so each person needs a key of their own; and
+approving (a change or a grant) needs `admin` held by the key itself, never through a grant. Every
+one of these routes, and `/config/effective`, is process-wide and refused to a tenant-bound key.
+### Legal holds
+
+`GET /holds`, `POST /holds`, `GET /holds/:id` and `DELETE /holds/:id` set, read and lift
+[legal holds](legal-holds.md). They need `admin`, apply to every tenant's data, and refuse a
+tenant-bound key. With `[holds]` off they answer `404`. An erasure that reaches held records
+answers `409` with `{ error, holds }`.
+
 ## WebSocket: the live feed
 
 Connect to `GET /stream` for incidents pushed the moment they are recorded. The key goes in the
@@ -561,6 +600,7 @@ app.use(createMiddleware(engine));
 | `revealAddress` | — | `(token) => address`, so the IOC feed lists addresses when pseudonymising |
 | `outgoing` | — | `(incident) => incident`, applied before `[[management.webhooks]]` delivery |
 | `policyChanges` | — | a `PolicyChanges`, for the `/policy/…` routes; or attach one later with `usePolicyChanges(changes)` |
+| `evidence` | — | experimental: `(request) => Promise<{ bytes, sha256 }>`, building the bundle `GET /compliance/evidence` answers (usually `buildEvidenceBundle`); or attach one later with `useEvidence(provider)` |
 
 `publish(hit)` sends an incident to the live feed, the webhooks and the metrics counters;
 `announce(anomaly)` sends a traffic anomaly to the webhooks; `forwardOperatorEntry(entry)` sends

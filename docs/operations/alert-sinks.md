@@ -84,9 +84,24 @@ Attack traffic arrives in volumes ordinary alerting was not built for. The hub t
 collapses repeats of the same address and response into one event per window (60s by default),
 caps deliveries per window across all addresses (200 by default) for distributed traffic where
 every event genuinely differs, and reports **what it suppressed** when the window rolls — so a
-quiet channel is never mistaken for quiet traffic. Failures and anomalies are never
+quiet channel is never mistaken for quiet traffic. Both are counted on `/metrics` as
+`hackerpot_notify_suppressed_total{reason="dedupe"|"ceiling"}`: the alerting sinks miss those
+events, and no sink's own drop counter sees them. Failures and anomalies are never
 deduplicated: two failures with the same shape are two problems, and the audit's own cooldown
 already decided an anomaly was worth saying.
+
+These bounds are for **alerting** sinks, the ones a person reads: paging and ticketing
+(PagerDuty, Opsgenie, ServiceNow, Jira), webhooks, and chat. The **log-shipping** sinks (syslog,
+Splunk HEC, Kafka, OTel logs, Microsoft Sentinel, Google Chronicle) are not behind them: a SIEM is
+the record, and a record that kept one event a minute per address would be no record. They get
+every incident the hub's filter passes, and the window's suppression summary is not sent to them.
+What bounds them is their own queue (`max_queued`), and what it drops is counted per sink in
+`hackerpot_sink_dropped_total`. So `hackerpot_notify_suppressed_total` counts alerting suppression
+only, and stays at zero on a sensor whose only sinks ship logs. An incident
+[triage](triage.md#suppressions) marked `alert: false` is still withheld from every sink, log
+shipping included: that is an analyst's decision about the pattern, not a bound.
+
+In code, `hub.add(sink, { unbounded: true })` registers a sink of your own the same way.
 
 These bounds used to live inside the webhook dispatcher alone, which meant syslog and any sink
 you wrote had none of them.
@@ -285,9 +300,10 @@ the same for the other formats, with `{ includeBody?, maxFieldChars? }`.
 
 ## The bounds every SIEM sink holds
 
-Splunk, Kafka and the OpenTelemetry log exporter are cheaper per event in batches, so each keeps a
-queue, and a queue in front of a slow consumer is the thing this library refuses to keep without a
-ceiling. The three share one implementation, and the order of sacrifice is fixed:
+Splunk, Kafka, Sentinel, Chronicle and the OpenTelemetry log exporter are cheaper per event in
+batches, so each keeps a queue, and a queue in front of a slow consumer is the thing this library
+refuses to keep without a ceiling. They share one implementation, and the order of sacrifice is
+fixed:
 
 1. **New events are dropped first** once `max_queued` are waiting. What is already queued is older,
    and an incident from the start of an attack says more than its ten-thousandth repeat.
@@ -297,13 +313,15 @@ ceiling. The three share one implementation, and the order of sacrifice is fixed
 
 Every request has a deadline (`timeout_ms`, connect to last byte). Every loss is counted in
 [`hackerpot_sink_dropped_total{sink, reason}`](metrics.md#what-is-exposed) and reported **once** per
-outage under the sink's own log kind (`splunk-error`, `kafka-error`, `otel-error`), with a second line
+outage under the sink's own log kind (`splunk-error`, `kafka-error`, `sentinel-error`,
+`chronicle-error`, `otel-error`), with a second line
 when delivery recovers saying how many events were lost. The startup line names each sink, where it
 sends and its ceiling, and a clean shutdown sends what is queued once and logs a `sinks` line with
 the final counts.
 
-All three sit behind the notification hub, so they get its dedupe and per-window ceiling, receive
-HTTP and protocol-honeypot incidents alike, and never touch the request path. They apply the same
+All three ride the notification hub, so they receive HTTP and protocol-honeypot incidents alike and
+never touch the request path, but not its dedupe and per-window ceiling: they are
+[log-shipping sinks](#the-bounds-that-keep-alerting-from-becoming-the-outage) and get every incident. They apply the same
 gate and the same redaction as syslog:
 
 | Key | Default | |
@@ -378,6 +396,74 @@ with `plain`, the password crosses the network in the clear.
 In code, `new KafkaSink({ brokers, topic, producer })` takes any object shaped like a kafkajs
 producer (`connect`, `send`, `disconnect`), in which case the package is never loaded; `start()`
 loads and connects otherwise, and rejects with `KafkaClientMissingError` when it is not installed.
+
+## Microsoft Sentinel
+
+Experimental.
+
+```toml
+[sentinel]
+endpoint = "https://hp-dce-ab12.westeurope-1.ingest.monitor.azure.com"   # setting it turns it on
+dcr_immutable_id = "dcr-00000000000000000000000000000000"
+tenant_id = "contoso.onmicrosoft.com"
+client_id = "11111111-2222-3333-4444-555555555555"
+# client_secret from SENTINEL_CLIENT_SECRET
+```
+
+Incidents go to the Azure Monitor **Logs Ingestion API**: each batch is one
+`POST <endpoint>/dataCollectionRules/<dcr_immutable_id>/streams/<stream>?api-version=2023-01-01`
+carrying a JSON array of rows, with a bearer token from Entra ID's client-credentials grant
+(`<authority_url>/<tenant_id>/oauth2/v2.0/token`, scope `https://monitor.azure.com/.default`). The
+token is kept until a minute before it expires and asked for again at once after a 401; no Azure SDK
+is involved, only the global `fetch`. A batch is also cut at the API's 1 MB limit.
+
+Each row has fixed columns, so the analytics rules query columns rather than JSON: `TimeGenerated`,
+`Kind` (`hit`, or `oplog` for an [operator-log entry](operator-log.md#shipping-to-a-siem)),
+`IncidentId`, `SrcIp`, `Method`, `Path`, `Protocol`, `Detectors`, `Reasons`, `Score`, `TotalScore`,
+`Proof`, `Fingerprint`, `HoneytokenId`, `HoneytokenKind`, `Sensor`, `Site`, `Tenant`, `Action`,
+`Actor`, `Target`, and `Record`, the whole record in `format`. The ARM template in
+[`integrations/sentinel/dcr-table.json`](../../integrations/sentinel/dcr-table.json) creates the
+`HackerPot_CL` table and the rule; the app registration needs the **Monitoring Metrics Publisher**
+role on the rule. A sovereign cloud sets `authority_url` and `scope`.
+
+Ready-made analytics rules for the main events ship beside it: see
+[detection content](../integration/detection-content.md).
+
+In code: `notify.add(new SentinelSink({ endpoint, dcrImmutableId, tenantId, clientId, clientSecret }))`,
+or `tokens` for a token source of your own (a managed identity).
+
+## Google SecOps (Chronicle)
+
+Experimental.
+
+```toml
+[chronicle]
+customer_id = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"   # setting it turns it on
+region = "europe"
+credentials_file = "/run/secrets/chronicle-sa.json"
+```
+
+Incidents go to the Chronicle **ingestion API** at the region's endpoint
+(`https://<region>-malachiteingestion-pa.googleapis.com`, the bare host for `us`), authorised by an
+OAuth token the service account gets by signing an RS256 JWT with its own key (RFC 7523, scope
+`https://www.googleapis.com/auth/malachite-ingestion`). The key is read from `credentials_file` at
+startup, or given inline as `client_email` and `private_key` (`CHRONICLE_PRIVATE_KEY`); it never
+leaves the process. Only the global `fetch` is used.
+
+Two shapes, by `mode`:
+
+- `udm` (the default): each incident becomes a UDM event, sent to `/v2/udmevents:batchCreate`. HTTP
+  hits are `NETWORK_HTTP`, protocol-honeypot hits `USER_LOGIN` when an `*-auth-bruteforce` detector
+  fired and `NETWORK_CONNECTION` otherwise, operator-log entries `GENERIC_EVENT`. The source is
+  `principal.ip`, each detector a `security_result` with its summary, the severity (`HIGH` with
+  proof, `MEDIUM` from a total score of 40, `LOW` below) and the total score as `risk_score`, and
+  `additional` carries `proof`, `total_score`, the honeytoken, fingerprint, tenant and site. The
+  [YARA-L rules](../integration/detection-content.md) read these fields.
+- `unstructured`: the record in `format` is sent as `log_text` under your `log_type` to
+  `/v2/unstructuredlogentries:batchCreate`, for a parser you keep.
+
+`namespace` is sent on every batch when set. `region` decides where the data is stored, and the
+[residency check](residency.md) reads it from the endpoint.
 
 ## OpenTelemetry
 

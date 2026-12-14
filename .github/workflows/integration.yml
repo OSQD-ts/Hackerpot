@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Redis, Elasticsearch (security on, scoped API keys), Kafka (KRaft, plain and SASL), Keycloak,
+  # Redis, Elasticsearch (security on, scoped API keys), PostgreSQL, Kafka (KRaft, plain and SASL), Keycloak,
   # an OpenTelemetry Collector with OTLP and Splunk HEC receivers, and syslog-ng over TLS, from
   # docker-compose.integration.yml. Not GitHub `services:`: those start before the checkout, so
   # they cannot mount the realm, the collector config or the certificates from it.
@@ -42,6 +42,9 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      # The Postgres store's driver is an optional peer, not a devDependency: installed here
+      # only, the way a deployment that configures [store.postgres] installs it.
+      - run: npm install --no-save "pg@^8.13.0"
       - name: Start the backends
         run: |
           bash scripts/integration-up.sh
@@ -76,6 +79,43 @@ jobs:
         env:
           HP_IT_PINNED_TOOLS: "1"
 
+  # The operator in kind: CRDs, RBAC and the operator Deployment, a HoneypotSensor reconciled to a
+  # running, ready pod as uid 65532, its status conditions following a scale, a Honeytoken planted
+  # and retired, and the sensor's owned objects garbage-collected when it is deleted
+  # (deploy/operator/it.sh, docs/testing/kubernetes-operator.md).
+  operator:
+    runs-on: ubuntu-latest
+    name: operator (kind)
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      # The same pinned, checksum-verified kind and kubectl the helm job uses.
+      - name: Fetch the pinned tools
+        run: bash scripts/helm-it.sh --tools-only
+        env:
+          HP_IT_PINNED_TOOLS: "1"
+      - name: Install the operator into kind and check it
+        run: bash deploy/operator/it.sh
+
+  # The image for linux/arm64, built under QEMU and run under it with every check image-it.sh
+  # makes, the healthcheck included (scripts/arm64-it.sh, docs/testing/arm64.md). Nightly and on
+  # demand: an emulated build takes several minutes.
+  arm64:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    name: arm64 image (QEMU)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build for linux/arm64 and check it under emulation
+        run: bash scripts/arm64-it.sh
+        env:
+          HP_IT_WAIT: "240"
+
   # The browser suite already runs per engine on every push in ci.yml. Nightly and on demand it
   # runs here too, all three engines in one job, beside the other checks against real software.
   browsers:
@@ -101,6 +141,33 @@ jobs:
             echo "::endgroup::"
           done
           exit $status
+
+  # The previous release writes to a data directory (file store, Redis), this commit starts on
+  # it under the same config and writes more, and the previous release starts on it again.
+  # scripts/upgrade-it.sh, the same steps on a laptop; the previous release gets its own npm ci.
+  upgrade:
+    runs-on: ubuntu-latest
+    name: upgrade and rollback (previous release)
+    timeout-minutes: 30
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The previous release is the newest tag before HEAD.
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Upgrade from the previous release and roll back
+        run: bash scripts/upgrade-it.sh
+        env:
+          HP_IT_REDIS_URL: redis://127.0.0.1:6379
 
   # docker.yml signs and attests only on a push to main, so its supply-chain steps first run
   # for real on the commit that needs them. This runs the same steps — the multi-platform build

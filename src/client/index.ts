@@ -27,8 +27,11 @@ import type { SensorSummary } from "../sensor.js";
 import type { OperatorLogEntry } from "../oplog.js";
 import type { Suppression, SuppressionInput, TriageRecord, TriageStatus, TriageSummary } from "../triage/types.js";
 import type { CaseBreachEntry, CaseListing, CaseSlaState } from "../triage/case-service.js";
-import type { CaseFile, CaseSeverity } from "../triage/cases.js";
+import type { CaseFile, CaseSeverity, TicketSystem } from "../triage/cases.js";
+import type { CaseSyncState } from "../triage/ticket-sync.js";
 import type { BlockPushConnectorView, BlockPushEntryView, PendingBlockView } from "../blockpush/service.js";
+import type { PlaybookRunView, PlaybookView } from "../playbooks/service.js";
+import type { KitCounters, KitListing } from "../kits/service.js";
 import type { PolicyVersion } from "../policy/history.js";
 import type { PolicyChangeSettings, ProposalView } from "../policy/changes.js";
 import type { PolicyDiff } from "../policy/spec.js";
@@ -37,11 +40,18 @@ import type { PolicyVersionSummary } from "../management/policy-routes.js";
 import type { HoneytokenKind, HoneytokenView } from "../honeytokens/types.js";
 import type { CreatedHoneytoken } from "../honeytokens/admin.js";
 import type { SubjectErasureReport, SubjectExportReport } from "../privacy/subjects.js";
+import type { ChangeArea, ChangeView } from "../change-control/index.js";
+import type { AccessGrant } from "../change-control/access.js";
+import type { EffectiveConfigView } from "../management/change-routes.js";
+import type { HoldQuery, HoldState, HoldView } from "../holds/index.js";
 import { delay, send, TransportError, type TlsMaterial, type TransportResponse } from "./transport.js";
 
 export type { TlsMaterial } from "./transport.js";
 export type { ActorGroup, AttackSession, CreatedHoneytoken, HoneytokenView, Incident, IocEntry, OperatorLogEntry, PolicyChangeSettings, PolicyDiff, PolicyVersion, PolicyVersionSummary, ProposalView, ReadinessReport, SensorSummary, StatsSummary, SubjectErasureReport, SubjectExportReport, Suppression, SuppressionInput, TriageRecord, TriageStatus, TriageSummary };
-export type { BlockPushConnectorView, BlockPushEntryView, CaseBreachEntry, CaseFile, CaseListing, CaseSeverity, CaseSlaState, PendingBlockView };
+export type { PlaybookRunView, PlaybookView };
+export type { KitCounters, KitListing };
+export type { AccessGrant, ChangeArea, ChangeView, EffectiveConfigView };
+export type { BlockPushConnectorView, BlockPushEntryView, CaseBreachEntry, CaseFile, CaseListing, CaseSeverity, CaseSlaState, CaseSyncState, PendingBlockView, TicketSystem };
 
 /** Default per-attempt timeout. */
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -136,6 +146,15 @@ export interface OperatorLogListQuery {
   actor?: string | undefined;
   action?: string | undefined;
   limit?: number | undefined;
+}
+
+/** `GET /compliance/evidence`. @experimental */
+export interface EvidenceBundleQuery {
+  framework: "soc2" | "iso27001";
+  /** Default: 90 days before `to`. */
+  from?: string | Date | undefined;
+  /** Default: now. */
+  to?: string | Date | undefined;
 }
 
 /** `GET /triage` filters. @experimental */
@@ -270,6 +289,11 @@ export interface ManagementClient {
     link(id: string, other: string, remove?: boolean, options?: CallOptions): Promise<CaseView>;
     bulk(ids: readonly string[], change: CaseChange, options?: CallOptions): Promise<{ updated: number; missing: number }>;
     breaches(query?: { limit?: number }, options?: CallOptions): Promise<CaseBreachEntry[]>;
+    /** Opens a ticket for the case, or links the existing one `ticket` names (an issue key, a sys_id or number). */
+    linkTicket(id: string, system: TicketSystem, ticket?: string, options?: CallOptions): Promise<CaseView>;
+    unlinkTicket(id: string, system: TicketSystem, options?: CallOptions): Promise<CaseView>;
+    sync(options?: CallOptions): Promise<CaseSyncState>;
+    pollSync(options?: CallOptions): Promise<{ polled: boolean; changes: number }>;
   };
   suppressions: {
     list(options?: CallOptions): Promise<Suppression[]>;
@@ -298,12 +322,66 @@ export interface ManagementClient {
     /** `/blockpush/edl.txt`: the feed's lines. */
     feed(options?: CallOptions): Promise<string[]>;
   };
+  playbooks: {
+    /** `/playbooks`: the loaded playbooks, their run counts, and whether this replica runs them. */
+    list(options?: CallOptions): Promise<{ playbooks: PlaybookView[]; leader: boolean; approversMin: number; active: number; pendingApprovals: number; runs: Record<string, number>; stepFailures: Record<string, number>; dropped: Record<string, number> }>;
+    runs(query?: { playbook?: string; status?: string; limit?: number }, options?: CallOptions): Promise<PlaybookRunView[]>;
+    run(id: string, options?: CallOptions): Promise<PlaybookRunView>;
+    /** Undefined when a replica that does not lead forwarded it to the one that does (202). */
+    approve(run: string, step: string, note?: string, options?: CallOptions): Promise<PlaybookRunView | undefined>;
+    reject(run: string, step: string, note?: string, options?: CallOptions): Promise<PlaybookRunView | undefined>;
+    cancel(run: string, reason?: string, options?: CallOptions): Promise<PlaybookRunView | undefined>;
+  };
+  /** Change control over protected configuration areas (`admin`). @experimental */
+  changes: {
+    list(options?: CallOptions): Promise<{ changes: ChangeView[]; pending?: string; areas: ChangeArea[]; approversMin: number; breakGlass: boolean }>;
+    get(id: string, options?: CallOptions): Promise<ChangeView>;
+    claim(id: string, note: string, options?: CallOptions): Promise<ChangeView>;
+    approve(id: string, note?: string, options?: CallOptions & { breakGlass?: boolean }): Promise<ChangeView>;
+    reject(id: string, note?: string, options?: CallOptions): Promise<ChangeView>;
+  };
+  /** Time-limited elevation. Requesting and listing one's own need only a key; deciding needs `admin`. @experimental */
+  access: {
+    list(options?: CallOptions): Promise<{ grants: AccessGrant[]; maxDurationSeconds: number }>;
+    get(id: string, options?: CallOptions): Promise<AccessGrant>;
+    /** `duration`: seconds, or a string such as `"30m"`. */
+    request(scope: string, duration: number | string, reason: string, options?: CallOptions): Promise<AccessGrant>;
+    approve(id: string, note?: string, options?: CallOptions): Promise<AccessGrant>;
+    reject(id: string, note?: string, options?: CallOptions): Promise<AccessGrant>;
+    revoke(id: string, note?: string, options?: CallOptions): Promise<AccessGrant>;
+  };
+  /** The running configuration, every credential redacted (`admin`). @experimental */
+  effectiveConfig(options?: CallOptions): Promise<EffectiveConfigView>;
+  /** Deception kits (admin). Installing is `hackerpot kits install` on the sensor. @experimental */
+  kits: {
+    list(options?: CallOptions): Promise<KitListing[]>;
+    active(options?: CallOptions): Promise<{ active: Array<{ name: string; version: string; priority: number; routes: number; honeytokens: number; keyId?: string }>; counters: KitCounters }>;
+    /** Serves `version` of `kit` now; answers the `name@version` list served. */
+    activate(kit: string, version: string, options?: CallOptions): Promise<string[]>;
+    rollback(kit: string, options?: CallOptions): Promise<string[]>;
+    deactivate(kit: string, options?: CallOptions): Promise<string[]>;
+  };
+  /** Legal holds (`admin`). @experimental */
+  holds: {
+    list(query?: { state?: HoldState }, options?: CallOptions): Promise<HoldView[]>;
+    get(id: string, options?: CallOptions): Promise<HoldView>;
+    set(request: { reason: string; ips?: string[]; from?: string; to?: string; case?: string; incidents?: string[]; query?: HoldQuery; expires?: string }, options?: CallOptions): Promise<HoldView>;
+    lift(id: string, reason?: string, options?: CallOptions): Promise<HoldView>;
+  };
   honeytokens: {
     list(options?: CallOptions): Promise<HoneytokenView[]>;
     get(id: string, options?: CallOptions): Promise<HoneytokenView>;
     /** Plants a token. The material is in this answer and nowhere else, ever. */
     plant(request: HoneytokenRequest, options?: CallOptions): Promise<CreatedHoneytoken>;
     retire(id: string, options?: CallOptions): Promise<HoneytokenView>;
+  };
+  compliance: {
+    /**
+     * `GET /compliance/evidence`: the signed evidence bundle (`.tar.gz` bytes) for a period. Check it
+     * with `verifyEvidenceBundle` or `hackerpot report evidence verify`. Needs `admin`.
+     * @experimental
+     */
+    evidence(query: EvidenceBundleQuery, options?: CallOptions): Promise<{ bytes: Buffer; sha256: string | undefined }>;
   };
   privacy: {
     export(ip: string, options?: CallOptions & { by?: string }): Promise<SubjectExportReport>;
@@ -324,6 +402,8 @@ interface RequestSpec {
   accept?: readonly number[];
   /** Read the answer as text. */
   text?: boolean;
+  /** Read the answer as bytes, with its headers. */
+  binary?: boolean;
 }
 
 function wholeNumber(name: string, value: number | undefined, min: number, max: number, fallback: number): number {
@@ -376,7 +456,7 @@ export function createManagementClient(options: ManagementClientOptions): Manage
     const idempotent = spec.method === "GET";
     const url = urlFor(spec);
     const body = spec.body === undefined ? undefined : JSON.stringify(spec.body);
-    const headers: Record<string, string> = { ...authHeaders, accept: spec.text ? "text/plain, application/json" : "application/json", "user-agent": userAgent };
+    const headers: Record<string, string> = { ...authHeaders, accept: spec.binary ? "application/gzip, application/json" : spec.text ? "text/plain, application/json" : "application/json", "user-agent": userAgent };
     if (body !== undefined) headers["content-type"] = "application/json";
     let attempt = 0;
     for (;;) {
@@ -405,7 +485,7 @@ export function createManagementClient(options: ManagementClientOptions): Manage
             if (ok) throw new ManagementApiError(`${spec.method} ${spec.path}: the answer is not valid JSON`, response.status, "invalid-answer", spec.method, spec.path);
           }
         }
-        if (ok) return (spec.text ? response.body : parsed) as T;
+        if (ok) return (spec.binary ? { bytes: response.raw, headers: response.headers } : spec.text ? response.body : parsed) as T;
         const sentence = parsed !== null && typeof parsed === "object" && typeof (parsed as { error?: unknown }).error === "string" ? (parsed as { error: string }).error : `HTTP ${response.status}`;
         failure = new ManagementApiError(`${spec.method} ${spec.path}: ${response.status} ${sentence}`, response.status, "http", spec.method, spec.path, parsed);
         if (![429, 502, 503, 504].includes(response.status)) throw failure;
@@ -600,6 +680,10 @@ export function createManagementClient(options: ManagementClientOptions): Manage
       link: async (id, other, remove, o) => (await call<{ case: CaseView }>({ method: "POST", path: `/cases/${seg(id)}/links`, body: { case: other, ...(remove ? { remove: true } : {}) } }, o)).case,
       bulk: (ids, change, o) => call({ method: "POST", path: "/cases/bulk", body: { ...change, ids } }, o),
       breaches: async (query, o) => (await call<{ breaches: CaseBreachEntry[] }>({ method: "GET", path: "/cases/breaches", query: { limit: query?.limit } }, o)).breaches,
+      linkTicket: async (id, system, ticket, o) => (await call<{ case: CaseView }>({ method: "POST", path: `/cases/${seg(id)}/tickets`, body: { system, ...(ticket !== undefined ? { id: ticket } : {}) } }, o)).case,
+      unlinkTicket: async (id, system, o) => (await call<{ case: CaseView }>({ method: "DELETE", path: `/cases/${seg(id)}/tickets/${seg(system)}` }, o)).case,
+      sync: (o) => call({ method: "GET", path: "/cases/sync" }, o),
+      pollSync: (o) => call({ method: "POST", path: "/cases/sync/poll" }, o),
     },
     suppressions: {
       list: async (o) => (await call<{ suppressions: Suppression[] }>({ method: "GET", path: "/suppressions" }, o)).suppressions,
@@ -629,11 +713,55 @@ export function createManagementClient(options: ManagementClientOptions): Manage
       unblock: (address, o) => call({ method: "DELETE", path: `/blockpush/entries/${seg(address)}` }, o),
       feed: async (o) => (await call<string>({ method: "GET", path: "/blockpush/edl.txt", text: true }, o)).split("\n").filter((line) => line !== "" && !line.startsWith("#")),
     },
+    playbooks: {
+      list: (o) => call({ method: "GET", path: "/playbooks" }, o),
+      runs: async (query, o) => (await call<{ runs: PlaybookRunView[] }>({ method: "GET", path: "/playbooks/runs", query: { playbook: query?.playbook, status: query?.status, limit: query?.limit } }, o)).runs,
+      run: async (id, o) => (await call<{ run: PlaybookRunView }>({ method: "GET", path: `/playbooks/runs/${seg(id)}` }, o)).run,
+      approve: async (run, step, note, o) => (await call<{ run?: PlaybookRunView }>({ method: "POST", path: `/playbooks/runs/${seg(run)}/steps/${seg(step)}/approve`, body: note !== undefined ? { note } : {} }, o)).run,
+      reject: async (run, step, note, o) => (await call<{ run?: PlaybookRunView }>({ method: "POST", path: `/playbooks/runs/${seg(run)}/steps/${seg(step)}/reject`, body: note !== undefined ? { note } : {} }, o)).run,
+      cancel: async (run, reason, o) => (await call<{ run?: PlaybookRunView }>({ method: "POST", path: `/playbooks/runs/${seg(run)}/cancel`, body: reason !== undefined ? { reason } : {} }, o)).run,
+    },
+    changes: {
+      list: (o) => call({ method: "GET", path: "/changes" }, o),
+      get: async (id, o) => (await call<{ change: ChangeView }>({ method: "GET", path: `/changes/${seg(id)}` }, o)).change,
+      claim: async (id, note, o) => (await call<{ change: ChangeView }>({ method: "POST", path: `/changes/${seg(id)}/claim`, body: { note } }, o)).change,
+      approve: async (id, note, o) => (await call<{ change: ChangeView }>({ method: "POST", path: `/changes/${seg(id)}/approve`, body: { ...(note !== undefined ? { note } : {}), ...(o?.breakGlass === true ? { breakGlass: true } : {}) } }, o)).change,
+      reject: async (id, note, o) => (await call<{ change: ChangeView }>({ method: "POST", path: `/changes/${seg(id)}/reject`, body: note !== undefined ? { note } : {} }, o)).change,
+    },
+    access: {
+      list: (o) => call({ method: "GET", path: "/access/grants" }, o),
+      get: async (id, o) => (await call<{ grant: AccessGrant }>({ method: "GET", path: `/access/grants/${seg(id)}` }, o)).grant,
+      request: async (scope, duration, reason, o) => (await call<{ grant: AccessGrant }>({ method: "POST", path: "/access/grants", body: { scope, duration, reason }, accept: [202] }, o)).grant,
+      approve: async (id, note, o) => (await call<{ grant: AccessGrant }>({ method: "POST", path: `/access/grants/${seg(id)}/approve`, body: note !== undefined ? { note } : {} }, o)).grant,
+      reject: async (id, note, o) => (await call<{ grant: AccessGrant }>({ method: "POST", path: `/access/grants/${seg(id)}/reject`, body: note !== undefined ? { note } : {} }, o)).grant,
+      revoke: async (id, note, o) => (await call<{ grant: AccessGrant }>({ method: "POST", path: `/access/grants/${seg(id)}/revoke`, body: note !== undefined ? { note } : {} }, o)).grant,
+    },
+    effectiveConfig: (o) => call({ method: "GET", path: "/config/effective" }, o),
+    kits: {
+      list: async (o) => (await call<{ kits: KitListing[] }>({ method: "GET", path: "/kits" }, o)).kits,
+      active: (o) => call({ method: "GET", path: "/kits/active" }, o),
+      activate: async (kit, version, o) => (await call<{ active: string[] }>({ method: "POST", path: "/kits/activate", body: { kit, version } }, o)).active,
+      rollback: async (kit, o) => (await call<{ active: string[] }>({ method: "POST", path: `/kits/${seg(kit)}/rollback` }, o)).active,
+      deactivate: async (kit, o) => (await call<{ active: string[] }>({ method: "POST", path: `/kits/${seg(kit)}/deactivate` }, o)).active,
+    },
     honeytokens: {
       list: async (o) => (await call<{ honeytokens: HoneytokenView[] }>({ method: "GET", path: "/honeytokens" }, o)).honeytokens,
       get: async (id, o) => (await call<{ honeytoken: HoneytokenView }>({ method: "GET", path: `/honeytokens/${seg(id)}` }, o)).honeytoken,
       plant: (request, o) => call({ method: "POST", path: "/honeytokens", body: request }, o),
       retire: async (id, o) => (await call<{ honeytoken: HoneytokenView }>({ method: "POST", path: `/honeytokens/${seg(id)}/retire` }, o)).honeytoken,
+    },
+    compliance: {
+      evidence: async (query, o) => {
+        const answer = await call<{ bytes: Buffer; headers: Record<string, string | string[] | undefined> }>({ method: "GET", path: "/compliance/evidence", query: { framework: query.framework, from: iso(query.from), to: iso(query.to) }, binary: true }, o);
+        const sha256 = answer.headers["x-hackerpot-evidence-sha256"];
+        return { bytes: answer.bytes, sha256: typeof sha256 === "string" ? sha256 : undefined };
+      },
+    },
+    holds: {
+      list: async (query, o) => (await call<{ holds: HoldView[] }>({ method: "GET", path: "/holds", query: { state: query?.state } }, o)).holds,
+      get: async (id, o) => (await call<{ hold: HoldView }>({ method: "GET", path: `/holds/${seg(id)}` }, o)).hold,
+      set: async (request, o) => (await call<{ hold: HoldView }>({ method: "POST", path: "/holds", body: request }, o)).hold,
+      lift: async (id, reason, o) => (await call<{ hold: HoldView }>({ method: "DELETE", path: `/holds/${seg(id)}`, query: { reason } }, o)).hold,
     },
     privacy: {
       export: (ip, o) => call({ method: "GET", path: `/privacy/subjects/${seg(ip)}`, query: { by: o?.by }, tenant: true }, o),

@@ -6,6 +6,7 @@ import { DEFAULT_SWEEP_INTERVAL_MS, startSweeper, type RetentionSweep } from "./
 import type { HitAnnotation, HitQuery, HitStore, HoneypotHit, SubjectErasure, SubjectExport } from "../types.js";
 import { upgradeHit } from "../detectors/legacy.js";
 import { PSEUDONYM_TOKENS, remapPseudonymText } from "../privacy/pseudonym.js";
+import type { HoldCheck } from "../holds/index.js";
 
 export interface RedisStoreOptions {
   /** An existing ioredis client to reuse. If omitted, one is created from `redisOptions`. */
@@ -41,7 +42,46 @@ export interface RedisStoreOptions {
    * never gated. @experimental
    */
   exclusive?: ExclusiveRunner;
+  /**
+   * Legal holds: an expired entry an active hold covers is moved to `<prefix>held` rather than
+   * dropped, and released from there by a later sweep once no hold covers it. Subject exports read
+   * that list too. The count cap (`maxHits`) is not retention and still trims the hit log.
+   * @experimental
+   */
+  holds?: HoldCheck;
 }
+
+/**
+ * Pops expired entries off the head like `SWEEP_SCRIPT`, but an entry named in the arguments (a
+ * held one, matched by exact value) is pushed onto the held list instead of being dropped.
+ * Atomic for the same reason: a replica's `RPUSH` + `LTRIM` can never shift what is popped.
+ */
+const SWEEP_HOLD_SCRIPT = `
+local held = {}
+for i = 3, #ARGV do held[ARGV[i]] = true end
+local removed = 0
+local moved = 0
+local limit = tonumber(ARGV[2])
+while removed + moved < limit do
+  local head = redis.call('LINDEX', KEYS[1], 0)
+  if not head then break end
+  local ok, hit = pcall(cjson.decode, head)
+  local ts = nil
+  if ok and type(hit) == 'table' then ts = hit['timestamp'] end
+  if type(ts) == 'string' and ts >= ARGV[1] then break end
+  redis.call('LPOP', KEYS[1])
+  if held[head] then
+    redis.call('RPUSH', KEYS[2], head)
+    moved = moved + 1
+  else
+    removed = removed + 1
+  end
+end
+return {removed, moved}
+`;
+
+/** Held-list entries one sweep looks at to release. */
+const HELD_RELEASE_BATCH = 1000;
 
 /**
  * Entries one sweep pass may pop. The script runs inside Redis, which blocks every other
@@ -136,6 +176,7 @@ export class RedisStore implements HitStore {
   private readonly now: () => number;
   private readonly onSweep: ((sweep: RetentionSweep) => void) | undefined;
   private readonly stopSweeper: (() => void) | undefined;
+  private readonly holds: HoldCheck | undefined;
 
   constructor(options: RedisStoreOptions = {}) {
     // ioredis exposes many constructor overloads; narrow to the two shapes we use.
@@ -150,6 +191,7 @@ export class RedisStore implements HitStore {
     this.maxHits = options.maxHits ?? 10_000;
     this.now = options.now ?? Date.now;
     this.onSweep = options.onSweep;
+    this.holds = options.holds;
     // The hit log is shared by every replica, so with several of them only one sweeps.
     const exclusive = options.exclusive;
     if (this.retentionSeconds > 0) this.stopSweeper = startSweeper(options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS, () => (exclusive ? exclusive(() => this.sweep()) : this.sweep()), options.onError);
@@ -164,10 +206,30 @@ export class RedisStore implements HitStore {
     const cutoff = new Date(this.now() - this.retentionSeconds * 1000).toISOString();
     let removed = 0;
     for (let pass = 0; pass < MAX_SWEEP_PASSES; pass += 1) {
-      const popped = Number(await this.redis.eval(SWEEP_SCRIPT, 1, this.hitsKey, cutoff, SWEEP_BATCH)) || 0;
-      removed += popped;
+      let popped: number;
+      if (this.holds?.hasActive()) {
+        // Which of the next batch are expired and held, decided here (the predicate is not Lua),
+        // then handed to the script by exact value.
+        const held: string[] = [];
+        for (const line of await this.redis.lrange(this.hitsKey, 0, SWEEP_BATCH - 1)) {
+          try {
+            const hit = upgradeHit(JSON.parse(line) as HoneypotHit);
+            if (typeof hit.timestamp === "string" && hit.timestamp >= cutoff) break;
+            if (this.holds.isHeld(hit)) held.push(line);
+          } catch {
+            // A damaged entry is popped like any other: it names nothing a hold can match.
+          }
+        }
+        const [dropped, moved] = ((await this.redis.eval(SWEEP_HOLD_SCRIPT, 2, this.hitsKey, this.heldKey, cutoff, SWEEP_BATCH, ...held)) as [number, number]) ?? [0, 0];
+        removed += Number(dropped) || 0;
+        popped = (Number(dropped) || 0) + (Number(moved) || 0);
+      } else {
+        popped = Number(await this.redis.eval(SWEEP_SCRIPT, 1, this.hitsKey, cutoff, SWEEP_BATCH)) || 0;
+        removed += popped;
+      }
       if (popped < SWEEP_BATCH) break;
     }
+    removed += await this.releaseHeld();
     if (removed === 0) return undefined;
     const report: RetentionSweep = { store: "redis", removedHits: removed, removedScores: 0, cutoff };
     this.onSweep?.(report);
@@ -176,6 +238,32 @@ export class RedisStore implements HitStore {
 
   private scoreKey(ip: string): string {
     return `${this.prefix}score:${ip}`;
+  }
+
+  /** Expired entries kept for a legal hold. */
+  private get heldKey(): string {
+    return `${this.prefix}held`;
+  }
+
+  /**
+   * Drops held-list entries no active hold covers any more: the hold was lifted or expired, and
+   * the entry was already past retention when it was moved. Removed by exact value.
+   */
+  private async releaseHeld(): Promise<number> {
+    // Without the holds configured nothing can say what is still held, so nothing is released.
+    if (!this.holds) return 0;
+    const entries = await this.redis.lrange(this.heldKey, 0, HELD_RELEASE_BATCH - 1);
+    let released = 0;
+    for (const line of entries) {
+      let keep: boolean;
+      try {
+        keep = this.holds.isHeld(upgradeHit(JSON.parse(line) as HoneypotHit));
+      } catch {
+        keep = false;
+      }
+      if (!keep) released += Number(await this.redis.lrem(this.heldKey, 1, line)) || 0;
+    }
+    return released;
   }
 
   private get hitsKey(): string {
@@ -259,7 +347,9 @@ export class RedisStore implements HitStore {
    * whole, the same read `list()` makes.
    */
   async exportSubject(ip: string): Promise<SubjectExport[]> {
-    return [{ store: "redis", hits: (await this.list()).filter((hit) => hit.ip === ip), truncated: false }];
+    // Entries kept past retention for a legal hold are the address's records too.
+    const held = this.holds ? this.parse(await this.redis.lrange(this.heldKey, 0, -1)) : [];
+    return [{ store: "redis", hits: [...held, ...(await this.list())].filter((hit) => hit.ip === ip), truncated: false }];
   }
 
   /**
@@ -270,9 +360,14 @@ export class RedisStore implements HitStore {
   async eraseSubject(ip: string): Promise<SubjectErasure[]> {
     const raw = await this.redis.lrange(this.hitsKey, 0, -1);
     const matching = new Set<string>();
+    let held = 0;
     for (const line of raw) {
       try {
-        if ((JSON.parse(line) as HoneypotHit).ip === ip) matching.add(line);
+        const hit = JSON.parse(line) as HoneypotHit;
+        if (hit.ip !== ip) continue;
+        // Defence in depth: `SubjectRequests` refuses an erasure of held data before it gets here.
+        if (this.holds?.isHeld(upgradeHit(hit))) held += 1;
+        else matching.add(line);
       } catch {
         // A damaged entry names nobody we can match.
       }
@@ -280,7 +375,7 @@ export class RedisStore implements HitStore {
     let removed = 0;
     for (const line of matching) removed += Number(await this.redis.lrem(this.hitsKey, 0, line)) || 0;
     const scores = Number(await this.redis.del(this.scoreKey(ip))) || 0;
-    return [{ store: "redis", removed, scores }];
+    return [{ store: "redis", removed, scores, ...(held > 0 ? { errors: [`${held} record(s) under a legal hold were kept`] } : {}) }];
   }
 
   /**

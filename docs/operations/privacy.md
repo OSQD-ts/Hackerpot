@@ -22,7 +22,8 @@ Everything here is off by default and changes nothing for an existing configurat
 | --- | --- |
 | Keep addresses out of what is written down | `[privacy] pseudonymize = true` |
 | Keep them out of the SIEM and chat alerts too | `[privacy] scope = ["stores", "sinks"]` |
-| Keep records for a fixed time | `retention = "30d"` in `[store.memory]`, `[store.redis]`, `[store.elastic]`; `max_archive_age_seconds` in `[store.file]` |
+| Keep records for a fixed time | `retention = "30d"` in `[store.memory]`, `[store.redis]`, `[store.elastic]`, `[store.postgres]`; `max_archive_age_seconds` in `[store.file]` |
+| Keep records for a fixed time | `retention = "30d"` in `[store.memory]`, `[store.redis]`, `[store.elastic]`, `[store.clickhouse]`; `max_archive_age_seconds` in `[store.file]` |
 | Answer an access request | `GET /privacy/subjects/:ip`, or `hackerpot privacy export <ip>` |
 | Answer an erasure request | `DELETE /privacy/subjects/:ip`, or `hackerpot privacy erase <ip> --yes` |
 | Protect the hit log on disk and in backups | `[store.file] encrypt = true` |
@@ -125,7 +126,8 @@ to 65 536 addresses are enumerated), and every address listed in `--addresses <f
 `#` comments allowed: a firewall's block list or an incident's address list). It rewrites the file
 store's lines and archives (re-sealing encrypted lines), moves Redis score keys onto the new token
 (adding the scores, keeping the longer expiry) and rewrites the hit log entries, and rewrites the
-Elasticsearch `ip` field with `_update_by_query`. Every step is idempotent, so a run that stops
+Elasticsearch `ip` field with `_update_by_query`, and the Postgres `ip` column with the document's
+`ip` field in one `UPDATE` per 500 tokens. Every step is idempotent, so a run that stops
 part-way is finished by running it again. In Elasticsearch only the `ip` field moves: an address
 quoted inside a stored detection summary keeps its old token. The ECS schema keeps `source.ip`
 typed as an address and holds no tokens to move.
@@ -174,6 +176,8 @@ about time, set an age:
 | `[store.file]` | `max_archive_age_seconds` | archives older than this are deleted at each roll; see [stores](stores.md#rotation-and-retention) |
 | `[store.redis]` | `retention = "30d"` | a bounded Lua sweep pops expired entries off the hit log; score keys expire this long after the address's last hit |
 | `[store.elastic]` | `retention = "30d"` | a bounded `_delete_by_query` on `timestamp`; or, with `ilm = true`, an ILM policy for your template to use |
+| `[store.postgres]` | `retention = "30d"` | drops each partition once its whole range is past the age, so a row is kept up to one partition (a day, or a month) longer; with `[sensor] tenant`, deletes that tenant's older rows, 10 000 a pass |
+| `[store.clickhouse]` | `retention = "30d"` | the tables' TTL; ClickHouse drops expired rows as it merges parts. Erasure is asynchronous on disk: see [stores](stores.md#retention-erasure-tenants) |
 
 Durations take `s`, `m`, `h`, `d` or `w`, or whole seconds; `"0"` is off. Sweeps run every five
 minutes on their own unref'd timer, never on the request path and never two at once; a failed
@@ -192,6 +196,10 @@ retention age. It needs the `manage_ilm` privilege, and it is **not** attached t
 ILM deletes whole indices, so on one never-rolled index it would delete every document at once
 when the index itself reached the age. Reference it from your index template or data stream.
 `delete_by_query` is the default because it needs only write access.
+
+Records under a [legal hold](legal-holds.md) are skipped by every one of these, and by the
+[archive tier's](archive.md#expiry) expiry. An erasure that would reach held records is refused
+with `409`, and `hackerpot privacy rekey` leaves held tokens where they are.
 
 ## Access and erasure requests
 
@@ -239,6 +247,8 @@ Per store:
   be matched; it is kept, and counted in the report's errors.
 - **Redis**: the score key, and each matching hit-log entry by exact value.
 - **Elasticsearch**: a refresh, then `_delete_by_query` on the address.
+- **PostgreSQL**: `DELETE` on the address, after marking its hits still queued so they are never
+  written and waiting for a batch being written; the cached score is forgotten.
 - **Composite**: every store, each with its own report; one failing does not stop the rest.
 - **Triage**, when `[triage]` is on: an entry `{ "store": "triage", "removed": n }` for the
   [triage records](triage.md) about the address (by the address and by its token), its case, and
@@ -437,3 +447,5 @@ it.
 - [Secrets and key rotation](secrets.md) — the keys as secret references, and a runbook per secret
 - [Backup and restore](backup.md) — a verified bundle, and the restore drill
 - [Data residency](residency.md) — which endpoints data may be sent to
+- [Legal holds](legal-holds.md) — records retention and erasure must skip
+- [Archive to object storage](archive.md) — the file store's segments kept in a bucket

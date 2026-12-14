@@ -1,0 +1,34 @@
+rule hackerpot_honeytoken_use {
+
+  meta:
+    author = "HackerPot"
+    description = "A planted HackerPot honeytoken came back in a request or a protocol login. Only somebody who found the token where it was planted uses it, so the token id says where the leak is. A starting point: tune before production."
+    severity = "High"
+    priority = "High"
+    tactic = "TA0006"
+    technique = "T1552"
+    reference = "docs/integration/detection-content.md"
+
+  events:
+    $hit.metadata.product_name = "HackerPot"
+    $hit.metadata.product_event_type = "hit"
+    (
+      $hit.additional.fields["honeytoken_id"] != "" or
+      $hit.security_result.rule_name = "honeytoken"
+    )
+    $hit.principal.ip = $source
+
+  match:
+    $source over 10m
+
+  outcome:
+    $risk_score = max(90)
+    $uses = count($hit.metadata.product_log_id)
+    $tokens = array_distinct($hit.additional.fields["honeytoken_id"])
+    $token_kinds = array_distinct($hit.additional.fields["honeytoken_kind"])
+    $protocols = array_distinct($hit.network.application_protocol)
+    $sensors = array_distinct($hit.target.hostname)
+
+  condition:
+    $hit
+}

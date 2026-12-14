@@ -24,6 +24,7 @@ write_env() {
   cat >"$state/env" <<EOF
 export HP_IT_REDIS_URL=redis://127.0.0.1:16379
 export HP_IT_ELASTIC_URL=http://127.0.0.1:19200
+export HP_IT_POSTGRES_URL=postgres://hackerpot@127.0.0.1:15432/hackerpot
 export HP_IT_ELASTIC_PASSWORD=$elastic_password
 export HP_IT_KAFKA_BROKERS=127.0.0.1:19092
 export HP_IT_KAFKA_SASL_BROKERS=127.0.0.1:19093

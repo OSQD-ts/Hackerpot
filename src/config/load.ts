@@ -33,21 +33,30 @@ export function discoverConfigPath(cwd: string = process.cwd()): string | undefi
   return existsSync(SYSTEM_CONFIG_PATH) ? SYSTEM_CONFIG_PATH : undefined;
 }
 
+/**
+ * Rewrites a parsed file before the schema reads it. `[change_control]` uses this to put the
+ * approved values of a protected area back where the file changed them (see
+ * `src/change-control/index.ts`); it receives the file's text too, for the hash a change is
+ * proposed under. Throws a `ConfigError` to refuse the file.
+ * @experimental
+ */
+export type RawConfigTransform = (raw: Record<string, unknown>, text: string, source: string) => Record<string, unknown>;
+
 /** Parses TOML text. `source` is only used to label errors. */
-export function parseConfigText(text: string, source: string): HackerpotConfig {
+export function parseConfigText(text: string, source: string, transform?: RawConfigTransform): HackerpotConfig {
   let raw: Record<string, unknown>;
   try {
     raw = parseToml(text) as Record<string, unknown>;
   } catch (err) {
     throw new ConfigError(`${source}: invalid TOML — ${(err as Error).message}`);
   }
-  return parseConfig(raw, source);
+  return parseConfig(transform !== undefined ? transform(raw, text, source) : raw, source);
 }
 
-export function loadConfigFile(path: string, cwd: string = process.cwd()): HackerpotConfig {
+export function loadConfigFile(path: string, cwd: string = process.cwd(), transform?: RawConfigTransform): HackerpotConfig {
   const resolved = isAbsolute(path) ? path : resolve(cwd, path);
   if (!existsSync(resolved)) throw new ConfigError(`${resolved}: config file not found`);
-  return parseConfigText(readFileSync(resolved, "utf8"), resolved);
+  return parseConfigText(readFileSync(resolved, "utf8"), resolved, transform);
 }
 
 export interface LoadConfigOptions {
@@ -63,6 +72,8 @@ export interface LoadConfigOptions {
    * @experimental
    */
   enforceResidency?: boolean;
+  /** Rewrites the parsed file before the schema reads it. Not applied to the built-in defaults. @experimental */
+  transform?: RawConfigTransform | undefined;
 }
 
 /**
@@ -75,7 +86,7 @@ export function loadConfig(options: LoadConfigOptions = {}): HackerpotConfig {
   const env = options.env ?? process.env;
 
   const explicit = options.path ?? (env[CONFIG_PATH_ENV]?.trim() || undefined);
-  const config = explicit !== undefined ? loadConfigFile(explicit, cwd) : fromDiscovery(cwd);
+  const config = explicit !== undefined ? loadConfigFile(explicit, cwd, options.transform) : fromDiscovery(cwd, options.transform);
 
   const loaded = (options.applyEnv ?? true) ? applyEnvOverrides(config, env) : config;
   // A malformed secret reference fails here, naming the key, rather than when it is first read.
@@ -86,9 +97,9 @@ export function loadConfig(options: LoadConfigOptions = {}): HackerpotConfig {
   return loaded;
 }
 
-function fromDiscovery(cwd: string): HackerpotConfig {
+function fromDiscovery(cwd: string, transform?: RawConfigTransform): HackerpotConfig {
   const discovered = discoverConfigPath(cwd);
-  return discovered !== undefined ? loadConfigFile(discovered, cwd) : parseConfig({}, "<defaults>");
+  return discovered !== undefined ? loadConfigFile(discovered, cwd, transform) : parseConfig({}, "<defaults>");
 }
 
 /** Placeholder shown in place of a secret. Non-empty secrets only, so "set" vs "unset" stays visible. */
@@ -97,8 +108,9 @@ const REDACTED = "«redacted»";
 /**
  * Config keys whose values are credentials. Matched on the key name alone, so a key
  * added later to any section is covered without anyone remembering to update a path.
+ * `tokens` is `[service-tokens] tokens` (name → secret) and the honeytoken detector's bait.
  */
-const SECRET_KEYS = new Set(["apikey", "apikeys", "password", "secret", "token", "headers", "key", "keysha256", "clientsecret", "oldkeys", "routingkey", "apitoken", "pat"]);
+const SECRET_KEYS = new Set(["apikey", "apikeys", "password", "secret", "token", "tokens", "headers", "key", "keysha256", "clientsecret", "oldkeys", "previouskeys", "routingkey", "apitoken", "pat"]);
 
 /**
  * Replaces the userinfo in a connection URL, keeping scheme, host, port and path so the
@@ -140,18 +152,29 @@ export function describeConfig(config: HackerpotConfig): string {
     config,
     (key, value: unknown) => {
       if (value instanceof RegExp) return `/${value.source}/${value.flags}`;
-      const name = key.toLowerCase();
-      // A reference says where a secret lives, not what it is, and is what an operator reviews.
-      if (name === "url" && typeof value === "string") return isSecretReference(value) ? value : redactUrlCredentials(value);
-      if (!isSecretKey(name)) return value;
-      if (typeof value === "string") return value === "" || isSecretReference(value) ? value : REDACTED;
-      // Keep the shape so the count/keys stay reviewable; replace only the values.
-      if (Array.isArray(value)) return value.map((entry: unknown) => (isSecretReference(entry) ? entry : REDACTED));
-      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, entry]) => [k, isSecretReference(entry) ? entry : REDACTED]));
-      return value;
+      return redactConfigValue(key, value);
     },
     2,
   );
+}
+
+/**
+ * One value as `describeConfig` shows it: a credential redacted by its key's name, a URL's
+ * userinfo replaced, anything else as it is. Key names are compared without case or
+ * underscores, so the TOML spelling (`api_keys`, `client_secret`) and the resolved one
+ * (`apiKeys`, `clientSecret`) are redacted alike.
+ * @experimental
+ */
+export function redactConfigValue(key: string, value: unknown): unknown {
+  const name = key.toLowerCase().replace(/_/g, "");
+  // A reference says where a secret lives, not what it is, and is what an operator reviews.
+  if (name === "url" && typeof value === "string") return isSecretReference(value) ? value : redactUrlCredentials(value);
+  if (!isSecretKey(name)) return value;
+  if (typeof value === "string") return value === "" || isSecretReference(value) ? value : REDACTED;
+  // Keep the shape so the count/keys stay reviewable; replace only the values.
+  if (Array.isArray(value)) return value.map((entry: unknown) => (isSecretReference(entry) ? entry : REDACTED));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, entry]) => [k, isSecretReference(entry) ? entry : REDACTED]));
+  return value;
 }
 
 /**

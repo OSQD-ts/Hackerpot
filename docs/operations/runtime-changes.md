@@ -66,6 +66,7 @@ needs a restart.
 | `[splunk] token`, `[otel.headers]` | swapped into the running sink, its queue kept, when nothing else in the section changed |
 | top-level `[[webhooks]]` `url`, `secret`, `headers` | swapped into the running dispatcher, when nothing else about the hooks changed |
 | `[dashboard]` `token`, `password`, `[dashboard.oidc] client_secret` | swapped into the running dashboard; open streams and signed-in sessions are kept |
+| the [deception kit](../detection/deception-kits.md) store's active set | read again on every `SIGHUP`, whatever happens to the file: new routes and honeytokens are live on the next request, banners and shell files on the next connection. See [below](#deception-kits) |
 
 | Needs a restart | Why |
 | --- | --- |
@@ -86,7 +87,10 @@ needs a restart.
 | `[audit]` | its windows and timer are built at startup |
 | `[oplog]` | the operator log is opened at startup, and its chain continues in one file |
 | `[policy.change]`, `[policy.history]` | the policy change controller and its history are built at startup |
+| `[change_control]`, `[access]` | the change controller, its state file and the grant store are opened at startup |
 | `[detectors.crawler-verification] published_ranges`, `ranges_refresh_hours` | the refresher is started at startup |
+| `[kits]` | the kit store and its trusted keys are opened at startup (the active set itself reloads, above) |
+| a kit's `[ssh] ident` | ssh2 fixes the identification string when the listener is built; a reload logs `reload-requires-restart` with key `kits.ssh.ident` |
 
 The deciding principle: anything that holds **live state an attacker has accrued** (scores, blocks,
 windows) or a **bound socket** is not rebuilt, because rebuilding it would hand every attacker a clean
@@ -96,6 +100,25 @@ Every reload, applied, unchanged or failed, is also an entry in the
 [operator log](operator-log.md), with what changed: the policy before and after, allowlist
 entries added and removed, detectors switched on and off, management key names added and
 removed.
+
+### Protected areas: change control
+
+With [`[change_control]`](change-control.md) on, a reload that changes a protected area (management
+keys and other authentication settings, block push, privacy and retention, rule packs, cluster,
+stores, the operator log) does not apply that area. It is held as a pending change, the rest of the
+reload applies as described above, and the area keeps its last approved values:
+
+```json
+{"ts":"…","kind":"change-held","held":["auth"],"change":"ch_5e0c2a91b7d4","status":"pending","note":"the file changes these protected areas; they keep their approved values until a second person approves"}
+{"ts":"…","kind":"reload","config":"/app/hackerpot.toml","applied":["detectors"],"requiresRestart":[],"held":["auth"],"detectors":23}
+```
+
+Once a second admin approves (`hackerpot changes approve <id>`), the service reads the file again,
+as a reload by the approver: the parts a reload can take apply at once, and the rest are named as
+needing a restart. A restart with a change still pending starts with the approved values and logs a
+warning saying so; it never applies what nobody approved. `hackerpot config diff --live` shows what
+the next reload would apply, what needs a restart and what change control holds. See
+[change control](change-control.md).
 
 ### The policy and the file
 
@@ -117,6 +140,27 @@ Secret references are read again on every `SIGHUP`. One that fails keeps the val
 key and logs `secret-refresh-failed`; `[secrets] refresh_seconds` repeats the same read on a
 schedule and applies what rotated through this same table. See
 [secrets and key rotation](secrets.md#when-references-are-read).
+
+### Deception kits
+
+Which version of each [deception kit](../detection/deception-kits.md) is active lives in the kit
+store (`[kits] dir`), not in the config file, so it changes without an edit:
+
+```bash
+hackerpot kits install internal-wiki-1.1.0.tgz
+hackerpot kits activate internal-wiki@1.1.0
+kill -HUP "$(pidof hackerpot)"              # served from here
+hackerpot kits rollback internal-wiki       # and back, with another SIGHUP
+```
+
+`POST /kits/activate`, `POST /kits/<name>/rollback` and `POST /kits/<name>/deactivate` on the
+management API change the store and apply it at once, without a signal. Either way the detectors are
+rebuilt with the new routes and honeytokens, protocol connections opened from then on see the new
+banners and files, connections already open keep what they opened with, and the change is written to
+the operator log (`kit.install`, `kit.activate`, `kit.rollback`, `kit.deactivate`; for a command-line
+change, at the `SIGHUP` that picks it up). A kit that fails verification or validation is refused
+whole: the version already running stays, `hackerpot_kit_load_failures_total` counts it, and `kit.load`
+records why.
 
 `planReload(running, next)` is the pure function behind this, and it is exported: it returns
 `{ applied, requiresRestart, unchanged }` without applying anything.
@@ -156,3 +200,4 @@ this reason.
 - [Stores](stores.md) — why the store is fixed
 - [The operator log](operator-log.md) — the record of every reload and runtime change
 - [Controlled policy changes](../responses/policy-changes.md) — versions, approval and rollback of the policy
+- [Change control](change-control.md) — a second person approves changes to protected areas; `config diff --live`

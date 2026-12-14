@@ -1,0 +1,86 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "HackerPot analytics rule: HackerPot: proof-guarded hit. A starting point; tune the thresholds in the query before production."
+  },
+  "parameters": {
+    "workspace": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Log Analytics workspace Sentinel runs on."
+      }
+    },
+    "ruleId": {
+      "type": "string",
+      "defaultValue": "[guid(parameters('workspace'), 'hackerpot-proof-guarded-hit')]",
+      "metadata": {
+        "description": "Id of the rule; stable per workspace so a redeploy updates it."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2023-02-01",
+      "name": "[concat(parameters('workspace'), '/Microsoft.SecurityInsights/', parameters('ruleId'))]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "HackerPot: proof-guarded hit",
+        "description": "A HackerPot detection carried proof: a request no legitimate client sends (a decoy path, a planted credential, a trap). Proof is what the honeypot blocks on, so each one is worth a look. One alert per source and sensor per run.",
+        "severity": "High",
+        "enabled": true,
+        "query": "// Proof-guarded hits: one row per source and sensor in the window.\nlet minTotalScore = 0;      // raise to see only sources already well past the blocking score\nlet ignoredDetectors = dynamic([]);   // e.g. dynamic([\"robots-disallow\"]) while tuning\nHackerPot_CL\n| where Kind == \"hit\" and Proof == true\n| where TotalScore >= minTotalScore\n| mv-expand Detector = Detectors to typeof(string)\n| where Detector !in (ignoredDetectors)\n| summarize FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated), Hits = dcount(IncidentId), Detectors = make_set(Detector, 20), Paths = make_set(Path, 10), MaxTotalScore = max(TotalScore), Incidents = make_set(IncidentId, 20) by SrcIp, Sensor, Site, Tenant",
+        "queryFrequency": "PT5M",
+        "queryPeriod": "PT10M",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionDuration": "PT1H",
+        "suppressionEnabled": false,
+        "tactics": [
+          "Reconnaissance",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1595",
+          "T1190"
+        ],
+        "entityMappings": [
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "SrcIp"
+              }
+            ]
+          },
+          {
+            "entityType": "Host",
+            "fieldMappings": [
+              {
+                "identifier": "HostName",
+                "columnName": "Sensor"
+              }
+            ]
+          }
+        ],
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT6H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        },
+        "eventGroupingSettings": {
+          "aggregationKind": "AlertPerResult"
+        }
+      }
+    }
+  ]
+}

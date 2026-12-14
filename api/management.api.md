@@ -42,6 +42,11 @@ Every route the management API serves with the scope it needs, the shape of each
 | GET | `/^\/cases\/c_[^/]+$/` | incidents:read | experimental |
 | PATCH | `/^\/cases\/c_[^/]+$/` | triage:write | experimental |
 | POST | `/^\/cases\/c_[^/]+\/(merge|split|links)$/` | triage:write | experimental |
+| POST | `/^\/cases\/sync\/(jira|servicenow)$/` | public | experimental |
+| GET | `/cases/sync` | tickets:sync | experimental |
+| POST | `/cases/sync/poll` | tickets:sync | experimental |
+| POST | `/^\/cases\/c_[^/]+\/tickets$/` | tickets:sync | experimental |
+| DELETE | `/^\/cases\/c_[^/]+\/tickets\/[^/]+$/` | tickets:sync | experimental |
 | GET | `/policy/versions` | policy:read | experimental |
 | GET | `/^\/policy\/versions\/[^/]+$/` | policy:read | experimental |
 | GET | `/policy/diff` | policy:read | experimental |
@@ -62,6 +67,28 @@ Every route the management API serves with the scope it needs, the shape of each
 | POST | `/^\/blockpush\/pending\/[^/]+\/(approve|reject)$/` | blocks:write | experimental |
 | DELETE | `/^\/blockpush\/entries\/[^/]+$/` | blocks:write | experimental |
 | GET | `/blockpush/edl.txt` | edl:read | experimental |
+| GET | `/playbooks` | incidents:read | experimental |
+| GET | `/playbooks/runs` | incidents:read | experimental |
+| GET | `/^\/playbooks\/runs\/[^/]+$/` | incidents:read | experimental |
+| POST | `/^\/playbooks\/runs\/[^/]+\/steps\/[^/]+\/(approve|reject)$/` | blocks:write | experimental |
+| POST | `/^\/playbooks\/runs\/[^/]+\/cancel$/` | blocks:write | experimental |
+| GET | `/compliance/evidence` | admin | experimental |
+| GET | `/changes` | admin | experimental |
+| GET | `/^\/changes\/[^/]+$/` | admin | experimental |
+| POST | `/^\/changes\/[^/]+\/(claim|approve|reject)$/` | admin | experimental |
+| GET | `/access/grants` | authenticated | experimental |
+| POST | `/access/grants` | authenticated | experimental |
+| GET | `/^\/access\/grants\/[^/]+$/` | authenticated | experimental |
+| POST | `/^\/access\/grants\/[^/]+\/(approve|reject|revoke)$/` | admin | experimental |
+| GET | `/config/effective` | admin | experimental |
+| GET | `/kits` | admin | experimental |
+| GET | `/kits/active` | admin | experimental |
+| POST | `/kits/activate` | admin | experimental |
+| POST | `/^\/kits\/[^/]+\/(rollback|deactivate)$/` | admin | experimental |
+| GET | `/holds` | admin | experimental |
+| POST | `/holds` | admin | experimental |
+| GET | `/^\/holds\/[^/]+$/` | admin | experimental |
+| DELETE | `/^\/holds\/[^/]+$/` | admin | experimental |
 
 ## Answers
 
